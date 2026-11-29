@@ -1822,12 +1822,12 @@ def test_redact_secret_lines_is_linear_on_every_hostile_shape():
         cw.redact_secret_lines(payload)
         return time.perf_counter() - start
 
-    def ratio_of(small_payload: str, large_payload: str) -> tuple[float, float]:
+    def ratio_of(small_payload: str, large_payload: str) -> tuple[float, float, float]:
         # Small and large runs alternate, so a load change on a shared CI runner hits both.
         small = timed(small_payload)
         large = timed(large_payload)
         # The 2 ms floor keeps a near-zero denominator from inflating the ratio.
-        return large / max(small, 0.002), large
+        return large / max(small, 0.002), small, large
 
     for label, (full, make) in shapes.items():
         small_payload, large_payload = make(full // 4), make(full)
@@ -1838,15 +1838,25 @@ def test_redact_secret_lines_is_linear_on_every_hostile_shape():
         # "flow key run"), so on a loaded runner their ratio only measures the large run.
         # Every quadratic this test records cost seconds at these sizes.
         ratios = []
+        # Each try's small and large time goes into the failure message (TASK-593): a ratio
+        # alone cannot tell a noisy short small run from a large run that really grew.
+        tries = []
         for _ in range(3):
-            ratio, large = ratio_of(small_payload, large_payload)
+            ratio, small, large = ratio_of(small_payload, large_payload)
             ratios.append(ratio)
+            tries.append(f"{small * 1000:.1f} ms -> {large * 1000:.1f} ms")
             if ratio < 9.0 or large < 0.05:
                 break
             if large > 30.0:  # already failing: another try would only spend the suite timeout
-                pytest.fail(f"{label}: 4x the input cost {ratio:.1f}x in {large:.0f}s")
+                pytest.fail(
+                    f"{label}: 4x the input cost {ratio:.1f}x in {large:.0f}s "
+                    f"(small -> large: {'; '.join(tries)})"
+                )
         else:
-            pytest.fail(f"{label}: 4x the input cost {min(ratios):.1f}x on 3 tries — not linear")
+            pytest.fail(
+                f"{label}: 4x the input cost {min(ratios):.1f}x on 3 tries — not linear "
+                f"(small -> large: {'; '.join(tries)})"
+            )
 
 
 # --- TASK-449.6: the YAML 1.1 (PyYAML) vs YAML 1.2 (CLI) differences, at the shared seam ----
