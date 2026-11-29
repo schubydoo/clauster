@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import weakref
 from pathlib import Path
 
 import pytest
@@ -157,6 +159,68 @@ def test_count_ops_restores_the_previous_tracer(failing: bool) -> None:
         sys.settrace(previous)
 
 
+class _SlowFinalizer:
+    """Leave garbage whose ``__del__`` runs many Python lines when the collector frees it."""
+
+    def __del__(self) -> None:
+        for _ in range(600):
+            pass
+
+
+def test_count_ops_does_not_count_a_finalizer_that_a_collection_runs() -> None:
+    def walk() -> None:
+        keep = []
+        for value in range(400):
+            keep.append([value])  # containers that survive fill the youngest generation
+
+    baseline = count_ops(walk)
+    thresholds = gc.get_threshold()
+    gc.collect()  # reset the generation counts, so no collection frees the cycle too early
+    garbage = _SlowFinalizer()
+    garbage.me = garbage  # type: ignore[attr-defined]  # a cycle: only the collector frees it
+    alive = weakref.ref(garbage)
+    del garbage
+    gc.set_threshold(50)
+    try:
+        assert count_ops(walk) == baseline
+        assert alive() is not None  # the control: no collection ran, so the test can fail
+    finally:
+        gc.set_threshold(*thresholds)
+        gc.collect()
+
+
+def _raise_boom() -> None:
+    raise ValueError("boom")
+
+
+def _run_away() -> None:
+    for _ in range(10**9):
+        pass
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("path", ["returns", "raises", "budget"])
+def test_count_ops_restores_the_collector(enabled: bool, path: str) -> None:
+    seen: list[bool] = []
+    if enabled:
+        gc.enable()
+    else:
+        gc.disable()
+    try:
+        if path == "returns":
+            count_ops(lambda: seen.append(gc.isenabled()))
+            assert seen == [False]
+        elif path == "raises":
+            with pytest.raises(ValueError, match="boom"):
+                count_ops(_raise_boom)
+        else:
+            with pytest.raises(pytest.fail.Exception, match="past its budget"):
+                count_ops(_run_away, budget=10)
+        assert gc.isenabled() is enabled
+    finally:
+        gc.enable()
+
+
 def test_assert_linear_time_passes_a_linear_scan() -> None:
     def make(size: int):
         text = "a" * size
@@ -182,8 +246,6 @@ def test_assert_linear_time_fails_a_quadratic_scan() -> None:
 
 
 def test_assert_linear_time_restores_the_collector_and_tracer() -> None:
-    import gc
-
     previous = sys.gettrace()
     assert gc.isenabled()
     calls: list[int] = []
