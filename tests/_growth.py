@@ -37,7 +37,7 @@ def count_ops(call: Callable[[], object], *, budget: int | None = None) -> int:
 
     The garbage collector is off during the call. A collection runs the finalizers of
     garbage that earlier tests left, and the tracer would count their lines as work of the
-    call (TASK-595).
+    call (TASK-595). A cycle that the call itself makes is freed after the call.
 
     On Python 3.13 and lower, this tracer replaces coverage's tracer for the whole call, so
     coverage records no line that the call runs. If the call is the only test of a code path,
