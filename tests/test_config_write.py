@@ -1839,23 +1839,22 @@ def test_redact_secret_lines_is_linear_on_every_hostile_shape():
         # Every quadratic this test records cost seconds at these sizes.
         ratios = []
         # Each try's small and large time goes into the failure message (TASK-593): a ratio
-        # alone cannot tell a noisy short small run from a large run that really grew.
+        # alone cannot tell a noisy short small run from a large run that really grew. A `*`
+        # marks a small time under the 2 ms floor, which the ratio replaces with 2 ms.
         tries = []
         for _ in range(3):
             ratio, small, large = ratio_of(small_payload, large_payload)
             ratios.append(ratio)
-            tries.append(f"{small * 1000:.1f} ms -> {large * 1000:.1f} ms")
+            floored = "*" if small < 0.002 else ""
+            tries.append(f"{small * 1000:.1f} ms{floored} -> {large * 1000:.1f} ms")
+            timings = f"(small -> large: {'; '.join(tries)})"
             if ratio < 9.0 or large < 0.05:
                 break
             if large > 30.0:  # already failing: another try would only spend the suite timeout
-                pytest.fail(
-                    f"{label}: 4x the input cost {ratio:.1f}x in {large:.0f}s "
-                    f"(small -> large: {'; '.join(tries)})"
-                )
+                pytest.fail(f"{label}: 4x the input cost {ratio:.1f}x in {large:.0f}s {timings}")
         else:
             pytest.fail(
-                f"{label}: 4x the input cost {min(ratios):.1f}x on 3 tries — not linear "
-                f"(small -> large: {'; '.join(tries)})"
+                f"{label}: 4x the input cost {min(ratios):.1f}x on 3 tries — not linear {timings}"
             )
 
 
