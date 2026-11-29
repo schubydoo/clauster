@@ -246,7 +246,6 @@ def test_assert_linear_time_fails_a_quadratic_scan() -> None:
 
 
 def test_assert_linear_time_restores_the_collector_and_tracer() -> None:
-
     previous = sys.gettrace()
     assert gc.isenabled()
     calls: list[int] = []
