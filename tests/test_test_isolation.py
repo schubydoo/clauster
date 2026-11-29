@@ -157,6 +157,50 @@ def test_count_ops_restores_the_previous_tracer(failing: bool) -> None:
         sys.settrace(previous)
 
 
+class _SlowFinalizer:
+    """Leave garbage whose ``__del__`` runs many Python lines when the collector frees it."""
+
+    def __del__(self) -> None:
+        for _ in range(600):
+            pass
+
+
+def test_count_ops_does_not_count_a_finalizer_that_a_collection_runs() -> None:
+    import gc
+
+    def walk() -> None:
+        keep = []
+        for value in range(400):
+            keep.append([value])  # containers that survive fill the youngest generation
+
+    baseline = count_ops(walk)
+    thresholds = gc.get_threshold()
+    garbage = _SlowFinalizer()
+    garbage.me = garbage  # type: ignore[attr-defined]  # a cycle: only the collector frees it
+    del garbage
+    gc.set_threshold(50)
+    try:
+        assert count_ops(walk) == baseline
+    finally:
+        gc.set_threshold(*thresholds)
+        gc.collect()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_count_ops_restores_the_collector(enabled: bool) -> None:
+    import gc
+
+    seen: list[bool] = []
+    if not enabled:
+        gc.disable()
+    try:
+        count_ops(lambda: seen.append(gc.isenabled()))
+        assert seen == [False]
+        assert gc.isenabled() is enabled
+    finally:
+        gc.enable()
+
+
 def test_assert_linear_time_passes_a_linear_scan() -> None:
     def make(size: int):
         text = "a" * size

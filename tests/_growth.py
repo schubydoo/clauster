@@ -35,6 +35,10 @@ def count_ops(call: Callable[[], object], *, budget: int | None = None) -> int:
     can expand the same hostile input that the budget stopped (a pydantic error in the chain
     prints its input).
 
+    The garbage collector is off during the call. A collection runs the finalizers of
+    garbage that earlier tests left, and the tracer would count their lines as work of the
+    call (TASK-595).
+
     On Python 3.13 and lower, this tracer replaces coverage's tracer for the whole call, so
     coverage records no line that the call runs. If the call is the only test of a code path,
     run it again outside this helper.
@@ -50,12 +54,16 @@ def count_ops(call: Callable[[], object], *, budget: int | None = None) -> int:
                 raise pytest.fail.Exception(message, pytrace=False) from None
         return trace
 
+    gc_was_enabled = gc.isenabled()
     previous = sys.gettrace()
+    gc.disable()
     sys.settrace(trace)
     try:
         call()
     finally:
         sys.settrace(previous)
+        if gc_was_enabled:
+            gc.enable()
     if budget is not None and count > budget:
         pytest.fail(message, pytrace=False)
     return count
