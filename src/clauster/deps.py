@@ -526,7 +526,7 @@ _SHAWL_VERSION = "v1.9.0"
 # are the release's checksums.txt asset digests (refreshed by scripts/check_binary_dep_pins.py and
 # fail-closed at install, exactly like Shawl above). Same `# renovate:` customManager pattern.
 # renovate: datasource=github-releases depName=schubydoo/claustrum
-_CLAUSTRUM_VERSION = "v1.22.0"
+_CLAUSTRUM_VERSION = "v1.23.0"
 _CLAUSTRUM_VER_BARE = _CLAUSTRUM_VERSION.removeprefix("v")  # tag "v1.7.1" -> asset infix "1.7.1"
 
 # (platform_marker, GoReleaser OS token, arch_marker, archive ext, sha256 of the archive)
@@ -536,42 +536,42 @@ _CLAUSTRUM_VARIANTS: tuple[tuple[str, str, str, str, str], ...] = (
         "Linux",
         "x86_64",
         "tar.gz",
-        "aadf7dccaf4e97cf5ce4897879af28fe872d2d2e754a1b3eebfefe7141dfd866",
+        "1fe8f281c812f93cf730c0399a09094dad56a5b5fe1fc69012ec51d43cbff1b9",
     ),
     (
         "linux",
         "Linux",
         "arm64",
         "tar.gz",
-        "eca4a39c980f3ef9ed1c2935a2376bbcaf579dac5e249693cd50817a5d8f1249",
+        "5a0bff67385a16289b43f5ca3e1cf7809eb0607315a87a1edd940810abe25ab5",
     ),
     (
         "darwin",
         "Darwin",
         "x86_64",
         "tar.gz",
-        "5c5bde03fb83dc3f4be52af03538cea2bc6a3e47b0275e7bf23afe72beebb63a",
+        "b546614dda32afdd484ea395e01612d3854894a947bbc6d9826eb80404321d7e",
     ),
     (
         "darwin",
         "Darwin",
         "arm64",
         "tar.gz",
-        "61dfd90b30b87e3ea4c6b32d8fce83de35906813f0a7d4f2c2948ca7e8725c0e",
+        "9236ba224a1a722d467fcf9360573e1f0ed71a5d35170c4b96ddb5c8a7908cd7",
     ),
     (
         "win32",
         "Windows",
         "x86_64",
         "zip",
-        "ebd05ba606fd6bae01ee50dfb38016e3119275939dba91d5f07507553abe083c",
+        "e2c8912e04fc4c3ea07f01a055972bf9e5e3fc93ef8be3fd403887b554062ce5",
     ),
     (
         "win32",
         "Windows",
         "arm64",
         "zip",
-        "90255a528e4c13ba0f2b0a4248bda87d5373081fdaef6b2a32dfa290f504c847",
+        "b222aba66e7dd537ef92c916d0126c6b152ffa7674ce671f80692f87f7bfff06",
     ),
 )
 
