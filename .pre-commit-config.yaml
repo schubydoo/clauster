@@ -99,7 +99,7 @@ repos:
         # run in CI only. Install shellcheck on PATH for the `run:` shell linting; without
         # it jactionlint prints a note and skips only that part. Runs over the whole tree
         # when any input changes.
-        entry: uvx --from jactionlint==2.6.0 jactionlint --strict-exit --no-online
+        entry: uvx --from jactionlint==2.7.0 jactionlint --strict-exit --no-online
         language: system
         pass_filenames: false
         files: '^\.github/(workflows/.+\.ya?ml|actions/.+/action\.ya?ml|jactionlint\.yaml)$'
