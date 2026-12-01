@@ -526,7 +526,7 @@ _SHAWL_VERSION = "v1.9.0"
 # are the release's checksums.txt asset digests (refreshed by scripts/check_binary_dep_pins.py and
 # fail-closed at install, exactly like Shawl above). Same `# renovate:` customManager pattern.
 # renovate: datasource=github-releases depName=schubydoo/claustrum
-_CLAUSTRUM_VERSION = "v1.23.0"
+_CLAUSTRUM_VERSION = "v1.23.1"
 _CLAUSTRUM_VER_BARE = _CLAUSTRUM_VERSION.removeprefix("v")  # tag "v1.7.1" -> asset infix "1.7.1"
 
 # (platform_marker, GoReleaser OS token, arch_marker, archive ext, sha256 of the archive)
@@ -536,42 +536,42 @@ _CLAUSTRUM_VARIANTS: tuple[tuple[str, str, str, str, str], ...] = (
         "Linux",
         "x86_64",
         "tar.gz",
-        "1fe8f281c812f93cf730c0399a09094dad56a5b5fe1fc69012ec51d43cbff1b9",
+        "659831f0b8fd9871227173d4b719bfb1c3bedfe3277cb8d76469b6ccd34431a2",
     ),
     (
         "linux",
         "Linux",
         "arm64",
         "tar.gz",
-        "5a0bff67385a16289b43f5ca3e1cf7809eb0607315a87a1edd940810abe25ab5",
+        "40fc448235254dc6f1961e57f35bf7e23457be702908b378b06c1b8aaa120dcf",
     ),
     (
         "darwin",
         "Darwin",
         "x86_64",
         "tar.gz",
-        "b546614dda32afdd484ea395e01612d3854894a947bbc6d9826eb80404321d7e",
+        "c1484ff7d06d4f4b3c1b276805fe02d550b31a4e68bf0ab45fbe6f1187e33285",
     ),
     (
         "darwin",
         "Darwin",
         "arm64",
         "tar.gz",
-        "9236ba224a1a722d467fcf9360573e1f0ed71a5d35170c4b96ddb5c8a7908cd7",
+        "7facf4fd3a709cbbba187a8c37a8377b07da0d5473b5307f6c22be7f64d8606b",
     ),
     (
         "win32",
         "Windows",
         "x86_64",
         "zip",
-        "e2c8912e04fc4c3ea07f01a055972bf9e5e3fc93ef8be3fd403887b554062ce5",
+        "b4696cdc0b8dafff1d9353262fca408b5c3433b84ccd37ddd01b3081d76796b3",
     ),
     (
         "win32",
         "Windows",
         "arm64",
         "zip",
-        "b222aba66e7dd537ef92c916d0126c6b152ffa7674ce671f80692f87f7bfff06",
+        "350738b6e843a3099c80932a29809aa60178c66f3f3933adf569a9a2ea9dfd98",
     ),
 )
 
