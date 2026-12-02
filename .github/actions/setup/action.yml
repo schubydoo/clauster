@@ -25,13 +25,13 @@ runs:
   using: composite
   steps:
     - name: Set up uv
-      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
       with:
         # Pin uv so setup-uv skips its "latest" lookup + version-manifest fetch (a per-runner
         # network call that flakes). Renovate's github-actions manager tracks this `version:`
         # input for astral-sh/setup-uv and opens a bump PR — keep the pin in the other workflows
         # (build-binaries, security, release, knope-*, nightly) in step with this one.
-        version: "0.13.10"
+        version: "0.13.12"
         enable-cache: ${{ inputs.enable-cache }}
     # The version flows through an env var (not inlined into `run:`) so zizmor's
     # template-injection analysis stays quiet; the value is always a hard-coded
