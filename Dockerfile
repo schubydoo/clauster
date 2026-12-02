@@ -7,13 +7,15 @@
 # in — provide it at runtime (mount it onto PATH, or build a derived image that
 # installs it) along with ~/.claude credentials and your projects dir.
 #
-# OS packages are pinned to a PATCH version (no `-rN` revision), each ARG carrying
-# a `# renovate:` comment so Renovate tracks the version via repology. The apk
-# specs use the fuzzy operator (`=~`), so any Alpine package revision (-rN) of that
-# version installs: an Alpine -rN rebuild no longer 404s the build, and Renovate —
-# which only ever sees the -rN-stripped version through repology — bumps the patch
-# cleanly (e.g. 3.14.7 -> 3.14.8). Reseed a pin's value with:
-#   docker run --rm alpine:3.24.1 sh -c 'apk update >/dev/null && apk policy <pkg>'
+# OS packages are pinned to a minimum version, each ARG carrying a `# renovate:`
+# comment so Renovate tracks the version via repology. Repology reports the Alpine
+# revision, so most values carry an `-rN`. The apk specs use `>=`, a floor: Alpine
+# keeps only the newest build of a package in its index, so an exact or `~` pin
+# fails the build as soon as Alpine ships a new revision or patch (openssl
+# 3.5.9-r1 -> r2 -> 3.5.10-r0 on 2026-12-01, PR 1990). A floor installs the
+# newest build at or above the value, and still upgrades a package the base image
+# ships at an older version. Renovate keeps raising the floor. Reseed a pin's value with:
+#   docker run --rm alpine:3.24.4 sh -c 'apk update >/dev/null && apk policy <pkg>'
 # On an Alpine MINOR bump (3.24 -> 3.25), also update every `depName=alpine_3_24/…`
 # suffix below to the new release, or Renovate resolves pins against the wrong
 # repology repo — this is one reason a minor base bump stays a manual, reviewed PR.
@@ -28,7 +30,7 @@ ARG PYTHON3_VERSION=3.14.10-r2
 # System python3 is the interpreter uv builds the venv against; it must exist at
 # the same path in runtime (the copied venv points back at /usr/bin/python3). All
 # native deps ship musllinux wheels, so uv installs binaries — no compiler needed.
-RUN apk add --no-cache uv="~${UV_VERSION}" python3="~${PYTHON3_VERSION}"
+RUN apk add --no-cache uv=">=${UV_VERSION}" python3=">=${PYTHON3_VERSION}"
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -48,11 +50,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
 
 # openssl - for CVE mitigation
-# zlib - for CVE mitigation (CVE-2026-85091). The base image ships 1.3.2-r0, and apk
-#   keeps an installed package that already satisfies the spec, so this pin carries
-#   the `-rN` on purpose: `~1.3.2` alone leaves the vulnerable r0 in place. Drop the
-#   pin once the base image itself ships zlib 1.3.2-r1 or later.
-# python3 — runs the copied venv (same version as builder).
+# zlib - for CVE mitigation (CVE-2026-85091). apk keeps an installed package that
+#   already satisfies the spec, so the floor must be above the base image's zlib
+#   (1.3.2-r1 in alpine:3.24.4) for the upgrade to happen.
+# python3 — runs the copied venv (same minor version as builder).
 # git — provisioning (create --git-init / clone).
 # shadow — groupmod/usermod/useradd/groupadd for the PUID/PGID remap (busybox lacks them).
 # su-exec — musl-native privilege-drop in the entrypoint (replaces gosu; no Go CVE surface).
@@ -69,12 +70,12 @@ ARG SHADOW_VERSION=4.20.4-r0
 # renovate: datasource=repology depName=alpine_3_24/su-exec versioning=loose
 ARG SU_EXEC_VERSION=0.3
 RUN apk add --no-cache \
-        openssl="~${OPENSSL_VERSION}" \
-        zlib="~${ZLIB_VERSION}" \
-        python3="~${PYTHON3_VERSION}" \
-        git="~${GIT_VERSION}" \
-        shadow="~${SHADOW_VERSION}" \
-        su-exec="~${SU_EXEC_VERSION}"
+        openssl=">=${OPENSSL_VERSION}" \
+        zlib=">=${ZLIB_VERSION}" \
+        python3=">=${PYTHON3_VERSION}" \
+        git=">=${GIT_VERSION}" \
+        shadow=">=${SHADOW_VERSION}" \
+        su-exec=">=${SU_EXEC_VERSION}"
 
 # Default identity; remappable to the host's PUID/PGID at runtime.
 RUN groupadd -g 1000 clauster \
