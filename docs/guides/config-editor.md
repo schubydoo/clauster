@@ -300,8 +300,9 @@ is not secret-named either. These `args` forms are masked:
   `API_KEY=abc` shows as `API_KEY=********`, `--env=GH_TOKEN=abc` shows as
   `--env=GH_TOKEN=********`, and `Authorization: Bearer abc` shows as
   `Authorization: ********`.
-- A URL with a user name or password anywhere in an item: its `scheme://user`
-  part shows as `********`, and the `@` and the host stay visible. On the MCP
+- A URL with a user name or password anywhere in an item: its
+  `scheme://user:password` part shows as `********`, and the `@` and the host
+  stay visible. On the MCP
   tab, an item that starts with such a URL shows as one `********`.
 - An item that holds a known token shape, such as a GitHub token (`ghp_...`) or
   an `sk-...` key, also with no flag: the whole item shows as `********`.
@@ -662,8 +663,8 @@ Each field is masked as the tab that owns its shape masks it:
   [Hooks tab](#the-hooks-tab) masks are masked.
 - Every non-empty `env` value is masked.
 - In every field, a value with a secret-shaped key, a `${...}` reference, or a
-  URL with a user name or password is masked. Outside an `mcpServers` or
-  `hooks` mapping or list, a value that holds such a URL anywhere, such as
+  URL with a user name or password is masked. Outside an `mcpServers` mapping
+  or list and a `hooks` mapping, a value that holds such a URL anywhere, such as
   `model: see https://user:pw@host/x`, shows as one `********`. This includes a
   value written as `!!binary`. The `description` in the list of subagents is
   masked in the same way. Inside `mcpServers` and `hooks`, only the rules of

@@ -1487,9 +1487,9 @@ def frontmatter_view(frontmatter: dict[str, Any]) -> dict[str, Any]:
     * ``hooks``: the Hooks tab's masking (:func:`clauster.config_write_hooks._redact_hooks`:
       every ``headers`` value, URL credentials and token-like URL parts, ``input``);
     * ``env``: every non-empty string value, as on the MCP tab;
-    * every other field, and a ``mcpServers`` or ``hooks`` field that is not a mapping or a
-      list: a string with a credential URL anywhere in it is masked whole
-      (:func:`_mask_url_cred_values`, TASK-572).
+    * every other field, a ``mcpServers`` field that is not a mapping or a list, and a
+      ``hooks`` field that is not a mapping: a string with a credential URL anywhere in it
+      is masked whole (:func:`_mask_url_cred_values`, TASK-572).
 
     :func:`_merge_frontmatter` is the write-side twin. Whole keys are replaced on the copy,
     never a nested value in place (``redact_secrets`` may share nested objects).
@@ -1497,7 +1497,10 @@ def frontmatter_view(frontmatter: dict[str, Any]) -> dict[str, Any]:
     view = cw.redact_secrets(frontmatter)
     memo: dict[int, Any] = {}
     for key, value in view.items():
-        if key not in _OWN_MERGE_FIELDS or not isinstance(value, dict | list):
+        tab_owned = (key == "mcpServers" and isinstance(value, dict | list)) or (
+            key == "hooks" and isinstance(value, dict)
+        )
+        if not tab_owned:
             view[key] = _mask_url_cred_values(value, memo)
     servers = frontmatter.get("mcpServers")
     if isinstance(servers, dict):

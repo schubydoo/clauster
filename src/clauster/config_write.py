@@ -1019,7 +1019,8 @@ def _arg_item_view(item: str) -> str:
       the item shows as the sentinel. So ``API_KEY=x`` shows as ``API_KEY=********`` and
       ``--token=ab(cd)ef`` as ``--token=********``: nothing in the value ends the mask.
     * A credential URL anywhere in the item (``--db=postgres://u:pw@h``) shows its
-      ``scheme://user@`` part as the sentinel, as the line masker shows it.
+      ``scheme://user:password`` part as the sentinel and keeps the ``@`` and the host, as
+      the line masker shows it.
     * If the text left visible still holds a known token shape
       (:func:`clauster.redact.redact_secrets`, for example ``ghp_...`` or ``sk-...``), the
       whole item shows as the sentinel. This catches a positional secret.

@@ -385,12 +385,22 @@ def test_a_subagent_masks_a_credential_url_in_a_binary_value(tmp_path: Path) -> 
     assert path.read_bytes() == _agent_with(f"x-note: !!binary {encoded}\n", "new").encode()
 
 
-@pytest.mark.parametrize("field", ["hooks", "mcpServers"])
-def test_a_tab_owned_field_that_is_a_string_is_masked(tmp_path: Path, field: str) -> None:
-    # Only a mapping or a list under these fields keeps its own tab's rules.
-    root, _path = _place_agent(tmp_path, _agent_with(f"{field}: {_URL_VALUE}\n"))
+@pytest.mark.parametrize(
+    ("field", "value", "shown"),
+    [
+        ("hooks", _URL_VALUE, MASK),
+        ("mcpServers", _URL_VALUE, MASK),
+        # The Hooks tab masks only a mapping, so a `hooks` list is walked as well.
+        ("hooks", f"[{json.dumps(_URL_VALUE)}]", [MASK]),
+    ],
+)
+def test_a_tab_owned_field_of_another_shape_is_masked(
+    tmp_path: Path, field: str, value: str, shown: Any
+) -> None:
+    # Only an `mcpServers` mapping or list and a `hooks` mapping keep their own tab's rules.
+    root, _path = _place_agent(tmp_path, _agent_with(f"{field}: {value}\n"))
     doc = sub._read_agent(root, "my-agent", "project")
-    assert doc["frontmatter"][field] == MASK
+    assert doc["frontmatter"][field] == shown
     assert HELD not in doc["content"]
 
 
