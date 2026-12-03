@@ -491,8 +491,8 @@ Four shape layers, on top of the exact values in
       quoted comma (`{"--token": "abc"}`, `--token: abc`).
     - The rest of an unquoted value from a quote in it on
       (`--password=ab"cd` shows `"cd`).
-    - An unquoted value after a space that starts with `-`, and the value after
-      a `--no-...` flag.
+    - An unquoted value that starts with `-`, and the value of a `--no-...`
+      flag, unless the value follows `=`.
     - The rest of a quoted value after an escaped quote (`"ab\"cd"` shows `cd"`).
     - The last `]` or `)` of an unquoted value, when the flag comes after `[` or
       `(` (`[--token ab]]` shows one `]`).
