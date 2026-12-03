@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -148,13 +149,13 @@ def test_cache_hit_skips_rescan(projects_root, tmp_path, monkeypatch):
     import clauster.discovery as disc
 
     calls = {"n": 0}
-    real_scan = disc.discover_projects
+    real_scan = disc._scan
 
     def _counting_scan(*a, **k):
         calls["n"] += 1
         return real_scan(*a, **k)
 
-    monkeypatch.setattr(disc, "discover_projects", _counting_scan)
+    monkeypatch.setattr(disc, "_scan", _counting_scan)
     cache = _DiscoveryCache(ttl_seconds=60.0)
     claude_json = tmp_path / ".claude.json"
     first = cache.get(projects_root, claude_json)
@@ -227,13 +228,13 @@ def test_module_cache_invalidate_forces_rescan(projects_root, tmp_path, monkeypa
     import clauster.discovery as disc
 
     calls = {"n": 0}
-    real_scan = disc.discover_projects
+    real_scan = disc._scan
 
     def _counting_scan(*a, **k):
         calls["n"] += 1
         return real_scan(*a, **k)
 
-    monkeypatch.setattr(disc, "discover_projects", _counting_scan)
+    monkeypatch.setattr(disc, "_scan", _counting_scan)
     claude_json = tmp_path / ".claude.json"
     invalidate_discovery_cache()
     discover_projects_cached(projects_root, claude_json)
@@ -429,34 +430,36 @@ def test_hung_entry_blocks_the_event_loop_at_most_once(projects_root, tmp_path, 
     release, _ = _hold(monkeypatch, type(hung), "is_dir", {hung})
     cache = _DiscoveryCache(ttl_seconds=0.0)  # every poll rescans, as after the TTL
 
-    async def _run() -> list[float]:
-        gaps: list[float] = []
-        beat = time.monotonic()
+    async def _run() -> tuple[list[float], int]:
+        beats = 0
 
         async def _heartbeat() -> None:
-            nonlocal beat
+            nonlocal beats
             while True:
                 await asyncio.sleep(0.01)
-                now = time.monotonic()
-                gaps.append(now - beat)
-                beat = now
+                beats += 1
 
         task = asyncio.create_task(_heartbeat())
+        ticks: list[float] = []
         for _ in range(5):  # five poll ticks, each a synchronous scan on the loop
             await asyncio.sleep(0.05)
+            started = time.monotonic()
             names = [p.name for p in cache.get(projects_root, tmp_path / "nope.json")]
+            ticks.append(time.monotonic() - started)
             assert names == ["alpha", "beta", "gamma"]
         await asyncio.sleep(0.05)
         task.cancel()
-        return gaps
+        return ticks, beats
 
     try:
-        gaps = asyncio.run(_run())
+        ticks, beats = asyncio.run(_run())
     finally:
         release.set()
-    long_gaps = [g for g in gaps if g > _HOLD_TIMEOUT / 2]
-    assert len(long_gaps) == 1  # the first tick only
-    assert long_gaps[0] < 5
+    # The first tick holds the loop for about one bound; the later ticks skip the hung
+    # entry at once, and the heartbeat keeps running between them.
+    assert ticks[0] < 2 * _HOLD_TIMEOUT
+    assert all(tick < _HOLD_TIMEOUT / 2 for tick in ticks[1:])
+    assert beats > 0
 
 
 def test_trusted_paths_under_a_hung_entry_cost_no_wait(projects_root, tmp_path, monkeypatch):
@@ -553,3 +556,94 @@ def test_answer_that_lands_as_the_wait_times_out_still_counts(tmp_path, monkeypa
     prober = disc._BoundedProber(_HOLD_TIMEOUT)
     assert prober.map(lambda p: p.name, [tmp_path]) == {tmp_path: tmp_path.name}
     assert prober.stuck_paths() == []
+
+
+def test_hung_path_in_the_middle_skips_its_subtree_and_probes_the_rest(tmp_path, monkeypatch):
+    # One map call over [a, hung, hung/sub, c]: the lane blocks on hung, a new lane
+    # probes c, and hung/sub (under the hung path) is never probed.
+    prober = _fresh_prober(monkeypatch)
+    a, hung, c = tmp_path / "a", tmp_path / "hung", tmp_path / "c"
+    sub = hung / "sub"
+    release = threading.Event()
+    probed: list[Path] = []
+
+    def _probe(path: Path) -> str:
+        probed.append(path)
+        if path == hung:
+            release.wait(timeout=60)
+        return path.name
+
+    try:
+        assert prober.map(_probe, [a, hung, sub, c, a]) == {a: "a", c: "c"}
+        assert probed == [a, hung, c]  # the duplicate a is probed once
+        assert prober.stuck_paths() == [hung]
+    finally:
+        release.set()
+
+
+def test_lane_that_exits_before_its_next_probe_is_not_recorded(tmp_path, monkeypatch):
+    # The wait can time out while the lane finishes path A; the lane then sees the
+    # abandon flag before it probes B and exits. B never hung, so it is probed again
+    # on a new lane and not recorded as stuck.
+    import queue
+    from types import SimpleNamespace
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    gate = threading.Event()
+    before = {t for t in threading.enumerate() if t.name == _PROBE_THREAD}
+
+    class _TimeoutFirstQueue(queue.SimpleQueue):
+        timed_out = False
+
+        def get(self, block=True, timeout=None):
+            if timeout is not None and not _TimeoutFirstQueue.timed_out:
+                _TimeoutFirstQueue.timed_out = True
+                raise queue.Empty
+            return super().get(block, timeout)
+
+    class _AbandonEvent(threading.Event):
+        def set(self):
+            super().set()
+            gate.set()  # let the lane finish A, then wait until it has exited
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and any(
+                t.name == _PROBE_THREAD and t not in before for t in threading.enumerate()
+            ):
+                time.sleep(0.01)
+
+    def _probe(path: Path) -> str:
+        if path == a:
+            gate.wait(timeout=5)
+        return path.name
+
+    fake_threading = SimpleNamespace(
+        Lock=threading.Lock, Thread=threading.Thread, Event=_AbandonEvent
+    )
+    monkeypatch.setattr(disc, "threading", fake_threading)
+    monkeypatch.setattr(
+        disc, "queue", SimpleNamespace(SimpleQueue=_TimeoutFirstQueue, Empty=queue.Empty)
+    )
+    prober = disc._BoundedProber(_HOLD_TIMEOUT)
+    assert prober.map(_probe, [a, b]) == {a: "a", b: "b"}
+    assert prober.stuck_paths() == []
+
+
+def test_slow_entry_still_counts_as_unanswered_while_cached(projects_root, tmp_path, monkeypatch):
+    # An entry that answers after the bound is no longer stuck, but the cached scan still
+    # leaves it out. The fork-ownership gate must keep counting it until the next rescan.
+    prober = _fresh_prober(monkeypatch)
+    monkeypatch.setattr(disc, "_DISCOVERY_CACHE", _DiscoveryCache(ttl_seconds=60.0))
+    hung = projects_root / "hung"
+    hung.mkdir()
+    release, _ = _hold(monkeypatch, type(hung), "is_dir", {hung})
+    try:
+        names = [p.name for p in discover_projects_cached(projects_root, tmp_path / "x.json")]
+        assert names == ["alpha", "beta", "gamma"]
+    finally:
+        release.set()
+    for lane in prober._stuck[hung]:
+        lane.join(timeout=5)
+    assert prober.stuck_paths() == []
+    assert disc.unanswered_entries(projects_root) == [hung]
+    invalidate_discovery_cache()
+    assert disc.unanswered_entries(projects_root) == []

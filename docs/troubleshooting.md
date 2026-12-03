@@ -478,7 +478,8 @@ folder out. Usually the folder is a network or FUSE mount (NFS, SMB, sshfs) that
 hangs. The other projects keep working. Clauster does not check the folder, or any
 path under it, again until the first check returns. So the folder holds one
 background thread, not one for each poll. When the check returns, the project shows
-again within a few seconds.
+again within a few seconds. A mount that answers but always takes more than 1 second
+stays hidden.
 
 Some other cases follow the same rules:
 
@@ -492,7 +493,8 @@ Some other cases follow the same rules:
   folder can share.
 
 This protects the project list only. If a session runs in the folder that hangs,
-Clauster can still wait on that folder when it checks the session.
+Clauster can still wait on that folder when it checks the session, and the dashboard
+can then stop answering until the folder answers.
 
 **Fix:**
 

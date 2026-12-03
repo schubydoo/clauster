@@ -526,7 +526,7 @@ class SpawnCoordinator:
         if colliding:  # pragma: skip-on-win
             raise InvalidSpawnOption(
                 f"cannot fork a conversation for {name!r}: its transcript directory "
-                f"is shared with project(s) {sorted(colliding)!r} (paths differing only "
+                f"is shared with project(s) {sorted(set(colliding))!r} (paths differing only "
                 "in punctuation), so conversation ownership is ambiguous"
             )
         resolved_transcript = await asyncio.to_thread(  # pragma: skip-on-win

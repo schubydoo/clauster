@@ -52,8 +52,8 @@ DISCOVERY_CACHE_TTL_SECONDS = 2.0
 
 # How long one filesystem probe may take before discovery treats its path as hung
 # (TASK-586). A FUSE or network mount that never answers made a plain stat block the
-# event loop for minutes. A healthy local or LAN stat answers in milliseconds, so a slow
-# but working mount that misses this bound only drops out of one scan, with a warning.
+# event loop for minutes. A healthy local or LAN stat answers in milliseconds. A slow but
+# working mount that misses this bound drops out of each scan it misses, with a warning.
 PROBE_TIMEOUT_SECONDS = 1.0
 
 
@@ -93,8 +93,9 @@ class _BoundedProber:
     def map(self, probe: Callable[[Path], _T], paths: Iterable[Path]) -> dict[Path, _T]:
         """Return ``{path: probe(path)}`` for each path that answered in time."""
         stuck = self.stuck_paths()
-        # A lexical check only: a path under a hung mount point would hang too.
-        todo = [p for p in paths if not any(p.is_relative_to(s) for s in stuck)]
+        # A lexical check only: a path under a hung mount point would hang too. A path
+        # given twice is probed once, so a hang on it is always recorded.
+        todo = [p for p in dict.fromkeys(paths) if not any(p.is_relative_to(s) for s in stuck)]
         results: dict[Path, _T] = {}
         while todo:
             todo = self._run_lane(probe, todo, results)
@@ -148,17 +149,21 @@ class _BoundedProber:
                 take(*answers.get_nowait())
             except queue.Empty:
                 break
-        if blocked not in results:
-            with self._lock:
-                self._stuck.setdefault(blocked, []).append(thread)
-            _log.warning(
-                "discovery: %s did not answer within %.1fs (a hung mount?); "
-                "skipping it until it answers",
-                blocked,
-                self._timeout,
-            )
-        rest = todo[todo.index(blocked) + 1 :]
-        return [p for p in rest if p not in results and not p.is_relative_to(blocked)]
+        rest = [p for p in todo[todo.index(blocked) + 1 :] if p not in results]
+        if blocked in results:  # it answered late: nothing is stuck
+            return rest
+        if not thread.is_alive():
+            # The lane saw `abandoned` before it probed `blocked` and exited: probe it again.
+            return [blocked, *rest]
+        with self._lock:
+            self._stuck.setdefault(blocked, []).append(thread)
+        _log.warning(
+            "discovery: %s did not answer within %.1fs (a hung mount?); "
+            "skipping it until it answers",
+            blocked,
+            self._timeout,
+        )
+        return [p for p in rest if not p.is_relative_to(blocked)]
 
 
 _PROBER = _BoundedProber(PROBE_TIMEOUT_SECONDS)
@@ -294,8 +299,10 @@ def _scan(projects_root: Path, claude_json: Path) -> tuple[list[Project], list[P
         if not entry.name.startswith(".") and is_valid_project_name(entry.name)
     ]
     probed = _PROBER.map(_probe_entry, candidates)
-    # Resolve the trusted set once for the whole scan, not once per project.
-    resolved_trusted = _resolve_trusted(_load_trusted_paths(claude_json))
+    # Read and resolve the trusted set once for the whole scan, not once per project. A
+    # claude_json that does not answer trusts nothing (the deny direction).
+    trusted = _PROBER.map(_load_trusted_paths, [claude_json]).get(claude_json, set())
+    resolved_trusted = _resolve_trusted(trusted)
     projects: list[Project] = []
     for entry in candidates:
         probe = probed.get(entry)
@@ -351,7 +358,10 @@ def unanswered_entries(projects_root: Path) -> list[Path]:
     check, adds these to the discovered projects so that a hung entry cannot let it
     pass (fail closed).
     """
-    return [path for path in _PROBER.stuck_paths() if path.parent == projects_root]
+    stuck = [path for path in _PROBER.stuck_paths() if path.parent == projects_root]
+    # A slow entry that answered after the bound is no longer stuck, but the cached scan
+    # still leaves it out until the next rescan, so it still counts.
+    return list(dict.fromkeys([*stuck, *_DISCOVERY_CACHE.unanswered(projects_root)]))
 
 
 def _path_mtime(path: Path) -> float:
@@ -382,6 +392,18 @@ class _DiscoveryCache:
         self._lock = threading.Lock()
         # key -> (expires_at, root_mtime, claude_json_mtime, projects)
         self._entries: dict[tuple[str, str], tuple[float, float, float, list[Project]]] = {}
+        # key -> the entries the latest scan left out as hung (TASK-586)
+        self._unanswered: dict[tuple[str, str], list[Path]] = {}
+
+    def unanswered(self, projects_root: Path) -> list[Path]:
+        """Return the entries the latest cached scans of ``projects_root`` left out."""
+        with self._lock:
+            return [
+                path
+                for (root, _), paths in self._unanswered.items()
+                if root == str(projects_root)
+                for path in paths
+            ]
 
     def get(self, projects_root: Path, claude_json: Path) -> list[Project]:
         """Return cached projects when fresh, else rescan, cache, and return.
@@ -394,8 +416,6 @@ class _DiscoveryCache:
         key = (str(projects_root), str(claude_json))
         # Both stats run through the bounded prober in one lane. A hung projects_root
         # reads as -1.0 here, and the scan below then raises without a second wait.
-        # Only the stat of claude_json is bounded: the scan still reads the file inline,
-        # because it lives in the home directory, not under projects_root.
         stamps = _PROBER.map(_path_mtime, [projects_root, claude_json])
         root_mtime = stamps.get(projects_root, -1.0)
         json_mtime = stamps.get(claude_json, -1.0)
@@ -411,15 +431,17 @@ class _DiscoveryCache:
                 return [p.model_copy() for p in entry[3]]
         # Scan outside the lock — the fs work must not serialize concurrent callers
         # for *different* roots, and a duplicate scan on a race is harmless.
-        projects = discover_projects(projects_root, claude_json)
+        projects, unanswered = _scan(projects_root, claude_json)
         with self._lock:
             self._entries[key] = (now + self._ttl, root_mtime, json_mtime, projects)
+            self._unanswered[key] = unanswered
         return [p.model_copy() for p in projects]
 
     def clear(self) -> None:
         """Drop all cached entries (used by tests and after a mutating trust write)."""
         with self._lock:
             self._entries.clear()
+            self._unanswered.clear()
 
 
 _DISCOVERY_CACHE = _DiscoveryCache()
