@@ -244,6 +244,17 @@ class AdoptionUnavailable(RuntimeError):
     """
 
 
+class BridgeFolderUnanswered(AdoptionUnavailable, SpawnError):
+    """A live standard bridge's folder, or the project's, did not answer in time (TASK-602).
+
+    Raised by the external-bridge take-over that both adopt() and the standard spawn path
+    run. A hung mount must not read as "no bridge here": on the spawn path that would
+    launch a second standard bridge beside the live one once the mount answers. So both
+    callers refuse. It subclasses both bases, like :class:`BridgeHeldByAnotherProject`, so
+    the adopt route and the spawn and resume routes each answer 409.
+    """
+
+
 # Cap on the operator-supplied custom bridge/session display name (#780). Generous
 # enough for a real label, small enough to keep argv/log lines and the dashboard's
 # name chip sane; the bridge binary itself imposes no documented limit on --name.
@@ -2603,9 +2614,10 @@ class SessionRunner:
             except (ProcessLookupError, OSError) as exc:
                 _log.debug("force-kill of poisoned bridge %s was a no-op: %s", proc.pid, exc)
         # Bounded, on the event loop (TASK-602): a folder that does not answer is logged
-        # like the OSError below, and the pointer stays.
-        resolved = resolve_paths([project_path]).get(project_path)
+        # like the OSError below, and the pointer stays. Inside the `try`, as the inline
+        # resolve was, so an OSError from the resolve itself is logged too.
         try:
+            resolved = resolve_paths([project_path]).get(project_path)
             if resolved is None:
                 raise TimeoutError(f"{project_path} did not answer (a hung mount?)")
             await asyncio.to_thread(

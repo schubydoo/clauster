@@ -38,7 +38,7 @@ def _live_session_uuids(
     so their captured session uuid is folded in by project name, status-filtered
     to RUNNING/STARTING (``_instances`` is not pruned on session end). The hosted
     half is a pure in-memory read; the runner half also does a little ``Path.resolve``
-    work on disk, each call of which is OSError-guarded — so this liveness join can't
+    work on disk, bounded per path (TASK-602) and OSError-guarded — so this liveness join can't
     fail a transcript listing or tail; at worst a just-started/just-stopped session
     flips a poll late. Shared by the list (#614 Part 1) and tail (#614 Part 2)
     routes so they agree on exactly which sessions are live.

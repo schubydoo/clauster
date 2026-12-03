@@ -251,6 +251,46 @@ async def test_prune_project_cwd_on_a_hung_folder_is_bounded_on_the_loop(
         release.set()
 
 
+def _prune_setup(runner_config, monkeypatch) -> tuple[SessionRunner, RemoteControlInstance]:
+    """Return a runner with a STOPPED alpha card and an unmanaged bridge's session at alpha."""
+    config = runner_config[0]
+    alpha = config.projects_root / "alpha"
+    runner = _poll_runner(runner_config, monkeypatch, lambda *a, **k: [_session(20, alpha)])
+    card = RemoteControlInstance(project="alpha", label="alpha", status=InstanceStatus.STOPPED)
+    runner._instances[card.instance_id] = card
+    monkeypatch.setattr("clauster.poll_loop.procutil.bridge_ancestor", lambda pid: 777)
+    return runner, card
+
+
+async def test_prune_control_an_unmanaged_bridge_at_the_cwd_prunes_the_card(
+    runner_config, monkeypatch
+):
+    # The control for the two tests below: with every path answering, this setup prunes.
+    runner, card = _prune_setup(runner_config, monkeypatch)
+    await runner.poll_once()
+    assert card.instance_id not in runner._instances
+
+
+@pytest.mark.parametrize("unanswered_in", ["evidence worker", "project cwd on the loop"])
+async def test_each_prune_guard_alone_keeps_the_card(runner_config, monkeypatch, unanswered_in):
+    # Each prune input stands on its own: an unanswered session cwd is no evidence, and
+    # an unanswered project folder is no candidate. Only one of the two drops the path,
+    # so neither guard can hide behind the other's shared stuck record.
+    from clauster import poll_loop
+
+    runner, card = _prune_setup(runner_config, monkeypatch)
+    real = poll_loop.resolve_paths
+
+    def _resolve(paths):
+        answers = real(paths)
+        in_worker = threading.current_thread() is not threading.main_thread()
+        return {} if in_worker == (unanswered_in == "evidence worker") else answers
+
+    monkeypatch.setattr(poll_loop, "resolve_paths", _resolve)
+    await runner.poll_once()
+    assert card.instance_id in runner._instances
+
+
 # ----- the runner's views, called from routes on the event loop -------------------------
 
 
@@ -309,12 +349,17 @@ def test_live_session_uuids_bounded_and_not_live(runner_config, monkeypatch, han
         release.set()
 
 
-def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch):
+@pytest.mark.parametrize("side", ["bridge cwd", "both"])
+def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch, side):
     # Called in a worker: a hung cwd must not hold a default-executor thread, and an
-    # unanswered cwd is not adoptable (fail closed).
+    # unanswered cwd is not adoptable (fail closed). "both": the bridge's cwd IS the
+    # project folder, the common case, so neither side answers. Two missing answers
+    # must never compare equal.
     _fresh_prober(monkeypatch)
+    monkeypatch.setattr(disc._DISCOVERY_CACHE, "_ttl", 3600.0)
     config = runner_config[0]
     runner = SessionRunner(config, claude_json=runner_config[1])
+    runner._discovered()
     alpha = config.projects_root / "alpha"
     runner._sessions = [_session(11, alpha, Attribution.EXTERNAL)]
     hung = tmp_path / "mnt" / "hung"
@@ -324,8 +369,12 @@ def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch)
     monkeypatch.setattr("clauster.runner.procutil.is_live_standard_bridge", lambda *a, **k: True)
     monkeypatch.setattr("clauster.runner.procutil.proc_cwd", lambda pid: cwd["path"])
     assert runner.adoptable_external_projects() == {"alpha"}
-    cwd["path"] = hung
-    release, calls = _hold(monkeypatch, type(hung), "resolve", {hung})
+    if side == "bridge cwd":
+        cwd["path"] = hung
+    # The grouping is tested above; here only the attribution compare may meet the hang.
+    grouped = runner.external_sessions_by_project()
+    monkeypatch.setattr(runner, "external_sessions_by_project", lambda: grouped)
+    release, calls = _hold(monkeypatch, type(hung), "resolve", {cwd["path"]})
     try:
         started = time.monotonic()
         assert runner.adoptable_external_projects() == set()
@@ -335,29 +384,71 @@ def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch)
         release.set()
 
 
-async def test_reattach_take_over_refuses_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch):
-    # adopt() and the standard spawn path run this take-over on the event loop. A cwd
-    # that does not answer is the unreadable-cwd case: no take-over, and no wait.
+@pytest.mark.parametrize("side", ["bridge cwd", "both"])
+async def test_reattach_take_over_refuses_a_hung_folder(
+    runner_config, tmp_path, monkeypatch, side
+):
+    # adopt() and the standard spawn path run this take-over on the event loop. A live
+    # standard bridge whose folder does not answer cannot be attributed, but it is
+    # there: the take-over refuses (it never reads as "no bridge"), with no second wait.
+    from clauster.runner import AdoptionUnavailable, BridgeFolderUnanswered, SpawnError
+
     _fresh_prober(monkeypatch)
     config = runner_config[0]
     runner = SessionRunner(config, claude_json=runner_config[1])
     proj = runner._resolve_project("alpha")
     hung = tmp_path / "mnt" / "hung"
     hung.mkdir(parents=True)
+    bridge_cwd = hung if side == "bridge cwd" else proj.path
     monkeypatch.setattr("clauster.pointers.pointer_for_project", lambda path: _FakePtr())
     monkeypatch.setattr("clauster.runner.procutil.is_live_standard_bridge", lambda *a, **k: True)
-    monkeypatch.setattr("clauster.runner.procutil.proc_cwd", lambda pid: hung)
-    release, calls = _hold(monkeypatch, type(hung), "resolve", {hung})
+    monkeypatch.setattr("clauster.runner.procutil.proc_cwd", lambda pid: bridge_cwd)
+    release, calls = _hold(monkeypatch, type(hung), "resolve", {bridge_cwd})
+
+    async def _refused() -> None:
+        with pytest.raises(BridgeFolderUnanswered, match="did not answer"):
+            await runner._reattach_external_standard(proj)
+
     try:
-        ticks, worst = await _ticks_with_heartbeat(
-            lambda: runner._reattach_external_standard(proj), 2
-        )
+        ticks, worst = await _ticks_with_heartbeat(_refused, 2)
         assert ticks[0] < 2 * _HOLD_TIMEOUT
         assert ticks[1] < _HOLD_TIMEOUT / 2
         assert worst < 2 * _HOLD_TIMEOUT
-        assert await runner._reattach_external_standard(proj) is None
         assert runner.get_instance_for_project("alpha") is None
         assert calls["n"] == 1
+    finally:
+        release.set()
+    # The adopt route catches AdoptionUnavailable, the spawn routes SpawnError: both 409.
+    assert issubclass(BridgeFolderUnanswered, AdoptionUnavailable)
+    assert issubclass(BridgeFolderUnanswered, SpawnError)
+
+
+async def test_standard_spawn_refuses_while_the_live_bridge_folder_hangs(
+    runner_config, tmp_path, monkeypatch
+):
+    # The cross-process idempotency check of a standard spawn: a live bridge whose
+    # folder does not answer must not read as "nothing there", or the spawn would
+    # start a second standard bridge beside it once the mount answers.
+    from clauster.runner import BridgeFolderUnanswered
+
+    _fresh_prober(monkeypatch)
+    config = runner_config[0]
+    runner = SessionRunner(config, claude_json=runner_config[1])
+    hung = tmp_path / "mnt" / "hung"
+    hung.mkdir(parents=True)
+    monkeypatch.setattr("clauster.pointers.pointer_for_project", lambda path: _FakePtr())
+    monkeypatch.setattr("clauster.runner.procutil.is_live_standard_bridge", lambda *a, **k: True)
+    monkeypatch.setattr("clauster.runner.procutil.proc_cwd", lambda pid: hung)
+
+    def _no_popen(*_a, **_k):
+        raise AssertionError("must not start a second bridge beside a live one")
+
+    monkeypatch.setattr(runner._launch, "_popen", _no_popen)
+    release, _ = _hold(monkeypatch, type(hung), "resolve", {hung})
+    try:
+        with pytest.raises(BridgeFolderUnanswered):
+            await runner.spawn_detailed("alpha")
+        assert runner.get_instance_for_project("alpha") is None
     finally:
         release.set()
 

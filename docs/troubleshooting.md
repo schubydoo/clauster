@@ -498,8 +498,11 @@ The same bound applies to these cases:
   can share.
 - The warning can name the folder of a running session, inside or outside
   `projects_root`. Clauster leaves that session out of the dashboard counts until
-  the folder answers. It never shows it as an external session, and never offers to
-  adopt it. It also never takes it as a reason to remove a stopped card.
+  the folder answers. It does not show the session as external, does not offer to
+  adopt it, and does not take it as a reason to remove a stopped card.
+- If the folder of a live standard bridge does not answer, **Start** and **Adopt**
+  for that project fail with `did not answer (a hung mount?); try again when it
+  answers`. Clauster does not start a second bridge beside the live one.
 - `clauster doctor` and the dashboard checks show `projects_root did not answer
   within 1.0s (a hung mount?)` when `projects_root` hangs. A config load and a
   config write fail with the same message. So if `projects_root` hangs when

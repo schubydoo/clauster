@@ -230,8 +230,10 @@ def reconcile(
     Every path resolves through discovery's bounded prober, because the poll loop calls
     this on the event loop (TASK-602). A path that does not answer matches nothing: a
     managed, hosted or worktree root that hangs claims no session, and a session whose cwd
-    hangs stays UNTRACKED. So a hung mount never makes a session read as owned or as an
-    external bridge (the prune's evidence), only as not attributed.
+    hangs stays UNTRACKED, never EXTERNAL (the prune's evidence). One edge remains: when a
+    managed root misses the bound but its session's cwd, spelled differently (a symlinked
+    ``projects_root``), answers, that session reads EXTERNAL for the tick. That is display
+    only: the prune excludes the pids of our own bridges.
     """
     # `is None` (not `or {}`): the contract is about an omitted arg, not an empty one,
     # and a fresh local avoids rebinding the parameter.
@@ -243,8 +245,11 @@ def reconcile(
     }
     # Only a session that reaches the cwd join below needs its cwd resolved.
     joining = [s for s in sessions if s.pid not in hosted_by_pid and s.kind in _BRIDGE_KINDS]
-    real = resolve_paths(
-        [*managed_cwds, *hosted_cwd_map, *worktree_map, *(s.cwd for s in joining)]
+    # No session to join: no root needs resolving either, so no probe lane starts.
+    real = (
+        resolve_paths([*managed_cwds, *hosted_cwd_map, *worktree_map, *(s.cwd for s in joining)])
+        if joining
+        else {}
     )
     resolved = {real[p]: list(inst_ids) for p, inst_ids in managed_cwds.items() if p in real}
     hosted_by_cwd = {real[p]: hid for p, hid in hosted_cwd_map.items() if p in real}
