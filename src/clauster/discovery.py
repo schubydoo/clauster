@@ -61,32 +61,40 @@ class _BoundedProber:
     """Run discovery's filesystem probes on a daemon thread, bounded per path.
 
     :meth:`map` probes its paths in order on one *lane* thread and waits at most the
-    timeout for each answer. A path that does not answer in time is left out of the
-    result and recorded as stuck together with the lane that is blocked on it; the
-    caller moves on with a new lane for the remaining paths. While that lane is still
-    blocked, every later :meth:`map` skips the path without starting a thread, so a
-    stat that never returns holds exactly one thread, never one per poll. Once the
+    timeout for each answer. When an answer does not come in time, the path the lane is
+    blocked on is left out of the result and recorded as stuck, together with that lane;
+    the caller moves on with a new lane for the remaining paths. While a stuck path's
+    lane is still blocked, every later :meth:`map` skips that path, and every path under
+    it, without starting a thread. So a stat that never returns holds one thread, never
+    one per poll, and the paths below a hung mount point cost no wait at all. Once the
     stat returns, the lane exits (it is marked abandoned) and the path is probed again
     on the next scan.
 
     A probe that raises ends its lane and re-raises in the caller, as the inline stat
-    did before. Two scans that hit a newly hung path at the same moment can each leave
-    one thread on it; after that the record stops further ones.
+    did before. Two callers that hit a newly hung path at the same moment can each leave
+    one thread on it. The record keeps both and expires only when both are gone.
     """
 
     def __init__(self, timeout_seconds: float) -> None:
         """Create a prober that waits ``timeout_seconds`` for each probe."""
         self._timeout = timeout_seconds
         self._lock = threading.Lock()
-        self._stuck: dict[Path, threading.Thread] = {}
+        self._stuck: dict[Path, list[threading.Thread]] = {}
+
+    def stuck_paths(self) -> list[Path]:
+        """Return the paths whose probe is still blocked (no I/O)."""
+        with self._lock:
+            for path, lanes in list(self._stuck.items()):
+                lanes[:] = [lane for lane in lanes if lane.is_alive()]
+                if not lanes:
+                    del self._stuck[path]
+            return list(self._stuck)
 
     def map(self, probe: Callable[[Path], _T], paths: Iterable[Path]) -> dict[Path, _T]:
         """Return ``{path: probe(path)}`` for each path that answered in time."""
-        with self._lock:
-            for path, lane in list(self._stuck.items()):
-                if not lane.is_alive():
-                    del self._stuck[path]
-            todo = [p for p in paths if p not in self._stuck]
+        stuck = self.stuck_paths()
+        # A lexical check only: a path under a hung mount point would hang too.
+        todo = [p for p in paths if not any(p.is_relative_to(s) for s in stuck)]
         results: dict[Path, _T] = {}
         while todo:
             todo = self._run_lane(probe, todo, results)
@@ -95,43 +103,62 @@ class _BoundedProber:
     def _run_lane(
         self, probe: Callable[[Path], _T], todo: list[Path], results: dict[Path, _T]
     ) -> list[Path]:
-        """Probe ``todo`` on one new lane; return the paths after a hung one, else ``[]``."""
-        # Each answer is a 1-tuple holding the probe's value, or the exception it raised.
-        answers: queue.SimpleQueue[tuple[_T] | Exception] = queue.SimpleQueue()
+        """Probe ``todo`` on one new lane; return the paths still to probe, else ``[]``."""
+        # Each answer names its path and holds a 1-tuple with the probe's value, or the
+        # exception the probe raised.
+        answers: queue.SimpleQueue[tuple[Path, tuple[_T] | Exception]] = queue.SimpleQueue()
         abandoned = threading.Event()
+        current: list[Path] = [todo[0]]  # the path the lane works on
 
         def lane() -> None:
             """Probe ``todo`` in order until done, a probe raises, or the caller gives up."""
             for path in todo:
+                # Publish the path before the check, so a caller that gives up after the
+                # check reads the path this lane is really blocked on.
+                current[0] = path
                 if abandoned.is_set():
                     return
                 try:
                     value = probe(path)
                 except Exception as exc:
-                    answers.put(exc)
+                    answers.put((path, exc))
                     return
-                answers.put((value,))
+                answers.put((path, (value,)))
 
-        thread = threading.Thread(target=lane, name="clauster-discovery-probe", daemon=True)
-        thread.start()
-        for index, path in enumerate(todo):
-            try:
-                answer = answers.get(timeout=self._timeout)
-            except queue.Empty:
-                abandoned.set()
-                with self._lock:
-                    self._stuck[path] = thread
-                _log.warning(
-                    "discovery: %s did not answer within %.1fs (a hung mount?); "
-                    "skipping it until it answers",
-                    path,
-                    self._timeout,
-                )
-                return todo[index + 1 :]
+        def take(path: Path, answer: tuple[_T] | Exception) -> None:
+            """Store one answer, or re-raise the exception it carries."""
             if isinstance(answer, Exception):
                 raise answer
             results[path] = answer[0]
-        return []
+
+        thread = threading.Thread(target=lane, name="clauster-discovery-probe", daemon=True)
+        thread.start()
+        for _ in todo:
+            try:
+                take(*answers.get(timeout=self._timeout))
+            except queue.Empty:
+                break
+        else:
+            return []
+        abandoned.set()
+        blocked = current[0]
+        # Answers the lane posted between the timeout and `abandoned` still count.
+        while True:
+            try:
+                take(*answers.get_nowait())
+            except queue.Empty:
+                break
+        if blocked not in results:
+            with self._lock:
+                self._stuck.setdefault(blocked, []).append(thread)
+            _log.warning(
+                "discovery: %s did not answer within %.1fs (a hung mount?); "
+                "skipping it until it answers",
+                blocked,
+                self._timeout,
+            )
+        rest = todo[todo.index(blocked) + 1 :]
+        return [p for p in rest if p not in results and not p.is_relative_to(blocked)]
 
 
 _PROBER = _BoundedProber(PROBE_TIMEOUT_SECONDS)
@@ -250,15 +277,13 @@ def _probe_entry(entry: Path) -> tuple[bool, bool, bool, Path] | None:
     )
 
 
-def discover_projects(projects_root: Path, claude_json: Path = CLAUDE_JSON) -> list[Project]:
-    """Scan one level under projects_root; one Project per safe-named directory.
+def _scan(projects_root: Path, claude_json: Path) -> tuple[list[Project], list[Path]]:
+    """Scan ``projects_root``; return the projects and the entries that did not answer.
 
-    Each filesystem probe runs through the bounded prober (TASK-586). An entry that does
-    not answer in time is left out of the result. A ``projects_root`` that does not
-    answer raises :class:`TimeoutError`, an ``OSError`` like a missing root.
+    Each filesystem probe runs through the bounded prober (TASK-586). The root and its
+    entries are probed before the trusted paths, so a trusted path under a hung entry
+    or a hung root is skipped without a wait of its own.
     """
-    # Resolve the trusted set once for the whole scan, not once per project.
-    resolved_trusted = _resolve_trusted(_load_trusted_paths(claude_json))
     listing = _PROBER.map(_list_root, [projects_root])
     if projects_root not in listing:
         raise TimeoutError(f"projects_root {projects_root} did not answer (a hung mount?)")
@@ -269,6 +294,8 @@ def discover_projects(projects_root: Path, claude_json: Path = CLAUDE_JSON) -> l
         if not entry.name.startswith(".") and is_valid_project_name(entry.name)
     ]
     probed = _PROBER.map(_probe_entry, candidates)
+    # Resolve the trusted set once for the whole scan, not once per project.
+    resolved_trusted = _resolve_trusted(_load_trusted_paths(claude_json))
     projects: list[Project] = []
     for entry in candidates:
         probe = probed.get(entry)
@@ -287,7 +314,44 @@ def discover_projects(projects_root: Path, claude_json: Path = CLAUDE_JSON) -> l
                 ),
             )
         )
+    return projects, [entry for entry in candidates if entry not in probed]
+
+
+def discover_projects(projects_root: Path, claude_json: Path = CLAUDE_JSON) -> list[Project]:
+    """Scan one level under projects_root; one Project per safe-named directory.
+
+    An entry that does not answer in time is left out of the result (TASK-586). A
+    ``projects_root`` that does not answer raises :class:`TimeoutError`, an ``OSError``
+    like a missing root. A caller that must see every project uses
+    :func:`discover_projects_complete` instead.
+    """
+    return _scan(projects_root, claude_json)[0]
+
+
+def discover_projects_complete(
+    projects_root: Path, claude_json: Path = CLAUDE_JSON
+) -> list[Project]:
+    """Like :func:`discover_projects`, but raise when any entry did not answer.
+
+    For a caller that treats the result as the complete set, such as the ghost reaper's
+    live set: a project left out there would read as "no live bridge" (fail open).
+    Raises :class:`TimeoutError` (an ``OSError``) that names the entries.
+    """
+    projects, unanswered = _scan(projects_root, claude_json)
+    if unanswered:
+        names = ", ".join(entry.name for entry in unanswered)
+        raise TimeoutError(f"projects under {projects_root} did not answer: {names}")
     return projects
+
+
+def unanswered_entries(projects_root: Path) -> list[Path]:
+    """Return the entries of ``projects_root`` that discovery skips as hung (no I/O).
+
+    A gate that must see every project name, such as the fork-ownership collision
+    check, adds these to the discovered projects so that a hung entry cannot let it
+    pass (fail closed).
+    """
+    return [path for path in _PROBER.stuck_paths() if path.parent == projects_root]
 
 
 def _path_mtime(path: Path) -> float:
@@ -330,6 +394,8 @@ class _DiscoveryCache:
         key = (str(projects_root), str(claude_json))
         # Both stats run through the bounded prober in one lane. A hung projects_root
         # reads as -1.0 here, and the scan below then raises without a second wait.
+        # Only the stat of claude_json is bounded: the scan still reads the file inline,
+        # because it lives in the home directory, not under projects_root.
         stamps = _PROBER.map(_path_mtime, [projects_root, claude_json])
         root_mtime = stamps.get(projects_root, -1.0)
         json_mtime = stamps.get(claude_json, -1.0)

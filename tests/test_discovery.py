@@ -275,7 +275,9 @@ def test_load_trusted_paths_skips_non_dict_and_untrusted_entries(tmp_path):
 # patch goes on the concrete class of the path (PosixPath or WindowsPath), so it works on
 # every OS and Python version, and every other path still runs the real method.
 
-_HOLD_TIMEOUT = 0.2  # the probe bound for these tests; production uses 1.0 s
+# The probe bound for these tests (production uses 1.0 s). It is large, so that a healthy
+# probe on a loaded CI runner never reaches it and drops a project by mistake.
+_HOLD_TIMEOUT = 2.0
 _PROBE_THREAD = "clauster-discovery-probe"
 
 
@@ -323,9 +325,10 @@ def test_hung_entry_is_skipped_bounded_and_holds_one_thread(projects_root, tmp_p
         projects = discover_projects(projects_root, claude_json=tmp_path / "nope.json")
         # The held stat would never return: the scan comes back after about one bound,
         # with the other projects and without the hung entry.
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < 2 * _HOLD_TIMEOUT
         assert [p.name for p in projects] == ["alpha", "beta", "gamma"]
         assert calls["n"] == 1
+        assert disc.unanswered_entries(projects_root) == [hung]
 
         # Every later scan skips the hung entry at once and starts no thread on it: many
         # polls still leave exactly one thread held, never one per poll.
@@ -340,7 +343,8 @@ def test_hung_entry_is_skipped_bounded_and_holds_one_thread(projects_root, tmp_p
         release.set()
 
     # Once the stat answers, the held lane exits and the next scan finds the entry again.
-    prober._stuck[hung].join(timeout=5)
+    for lane in prober._stuck[hung]:
+        lane.join(timeout=5)
     recovered = discover_projects(projects_root, claude_json=tmp_path / "nope.json")
     assert [p.name for p in recovered] == ["alpha", "beta", "gamma", "hung"]
     assert _alive_probe_threads(baseline) == baseline
@@ -453,3 +457,99 @@ def test_hung_entry_blocks_the_event_loop_at_most_once(projects_root, tmp_path, 
     long_gaps = [g for g in gaps if g > _HOLD_TIMEOUT / 2]
     assert len(long_gaps) == 1  # the first tick only
     assert long_gaps[0] < 5
+
+
+def test_trusted_paths_under_a_hung_entry_cost_no_wait(projects_root, tmp_path, monkeypatch):
+    # Many trusted paths under one hung mount point: the entry is probed first, and the
+    # trusted paths under it are skipped by a path check alone. One wait, one thread.
+    prober = _fresh_prober(monkeypatch)
+    hung = projects_root / "hung"
+    hung.mkdir()
+    under = [hung / f"sub{i}" for i in range(10)]
+    claude_json = tmp_path / "trust.json"
+    claude_json.write_text(
+        json.dumps({"projects": {str(p): {"hasTrustDialogAccepted": True} for p in under}})
+    )
+    baseline = _alive_probe_threads(0)
+    release, dir_calls = _hold(monkeypatch, type(hung), "is_dir", {hung})
+    _, resolve_calls = _hold(monkeypatch, type(hung), "resolve", set(under))
+    try:
+        started = time.monotonic()
+        projects = discover_projects(projects_root, claude_json)
+        assert time.monotonic() - started < 2 * _HOLD_TIMEOUT
+        assert [p.name for p in projects] == ["alpha", "beta", "gamma"]
+        assert dir_calls["n"] == 1
+        assert resolve_calls["n"] == 0
+        assert list(prober._stuck) == [hung]
+        assert _alive_probe_threads(baseline + 1) == baseline + 1
+    finally:
+        release.set()
+
+
+def test_concurrent_scans_of_a_hung_entry_then_none(projects_root, tmp_path, monkeypatch):
+    # The loop thread and a to_thread worker can scan at the same moment. Each may leave
+    # one thread on a newly hung entry; the record keeps both, and later scans add none.
+    prober = _fresh_prober(monkeypatch)
+    hung = projects_root / "hung"
+    hung.mkdir()
+    release, calls = _hold(monkeypatch, type(hung), "is_dir", {hung})
+    start = threading.Barrier(2)
+    names: list[list[str]] = []
+
+    def _scan() -> None:
+        start.wait()
+        found = discover_projects(projects_root, claude_json=tmp_path / "nope.json")
+        names.append([p.name for p in found])
+
+    try:
+        scanners = [threading.Thread(target=_scan) for _ in range(2)]
+        for scanner in scanners:
+            scanner.start()
+        for scanner in scanners:
+            scanner.join(timeout=4 * _HOLD_TIMEOUT)
+        assert names == [["alpha", "beta", "gamma"]] * 2
+        first = calls["n"]
+        assert 1 <= first <= 2
+        assert len(prober._stuck[hung]) == first
+        for _ in range(5):
+            discover_projects(projects_root, claude_json=tmp_path / "nope.json")
+        assert calls["n"] == first
+    finally:
+        release.set()
+
+
+def test_complete_scan_raises_on_a_hung_entry(projects_root, tmp_path, monkeypatch):
+    # The ghost reaper treats the scan as the complete live set, so a hung entry must
+    # raise there (the reaper then refuses), never drop out (fail open).
+    prober = _fresh_prober(monkeypatch)
+    hung = projects_root / "hung"
+    hung.mkdir()
+    release, _ = _hold(monkeypatch, type(hung), "is_dir", {hung})
+    try:
+        with pytest.raises(TimeoutError, match="did not answer: hung"):
+            disc.discover_projects_complete(projects_root, claude_json=tmp_path / "nope.json")
+    finally:
+        release.set()
+    for lane in prober._stuck[hung]:
+        lane.join(timeout=5)
+    names = disc.discover_projects_complete(projects_root, claude_json=tmp_path / "nope.json")
+    assert [p.name for p in names] == ["alpha", "beta", "gamma", "hung"]
+
+
+def test_answer_that_lands_as_the_wait_times_out_still_counts(tmp_path, monkeypatch):
+    # The wait for an answer can time out just as the lane posts it. That path answered,
+    # so it lands in the result and is not recorded as stuck.
+    import queue
+    from types import SimpleNamespace
+
+    class _LateQueue(queue.SimpleQueue):
+        def get(self, block=True, timeout=None):
+            if timeout is None:
+                return super().get(block)
+            super().put(super().get(timeout=5))  # wait until the answer is there...
+            raise queue.Empty  # ...and still report the timeout
+
+    monkeypatch.setattr(disc, "queue", SimpleNamespace(SimpleQueue=_LateQueue, Empty=queue.Empty))
+    prober = disc._BoundedProber(_HOLD_TIMEOUT)
+    assert prober.map(lambda p: p.name, [tmp_path]) == {tmp_path: tmp_path.name}
+    assert prober.stuck_paths() == []

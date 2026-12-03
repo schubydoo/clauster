@@ -363,11 +363,13 @@ def live_bridge_directories(binary: str, projects_root: Path | None = None) -> s
     :func:`find_ghosts` therefore also requires containment in ``projects_root``.
     """
     from . import inspector, pointers
-    from .discovery import discover_projects
+    from .discovery import discover_projects_complete
 
     dirs = {str(s.cwd) for s in inspector.list_working_sessions(binary)}
     if projects_root is not None:
-        for proj in discover_projects(projects_root):
+        # The complete scan: a project whose folder did not answer raises (TASK-586)
+        # instead of dropping out, so its live pointer can never read as "not live".
+        for proj in discover_projects_complete(projects_root):
             ptr = pointers.pointer_for_project(proj.path)
             if ptr is not None and pointers.is_live(ptr):
                 dirs.add(str(proj.path))

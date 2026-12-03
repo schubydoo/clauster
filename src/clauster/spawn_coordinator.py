@@ -83,7 +83,7 @@ from .config import (
     ResumeMode,
     SpawnMode,
 )
-from .discovery import invalidate_discovery_cache
+from .discovery import invalidate_discovery_cache, unanswered_entries
 from .field_decode import _row_int, _sidecar_notice
 from .models import InstanceStatus, Project, RemoteControlInstance
 from .recap import ensure_recap_hook_installed
@@ -515,6 +515,13 @@ class SpawnCoordinator:
             other.name
             for other in self._discovered().values()
             if other.name != proj.name and pointers.sanitize_cwd(other.path) == proj_dir
+        ]
+        # A folder that discovery skips as hung (TASK-586) still counts: it is left out
+        # of the projects above, so it must not let a collision through (fail closed).
+        colliding += [  # pragma: skip-on-win
+            hung.name
+            for hung in unanswered_entries(proj.path.parent)
+            if hung.name != proj.name and pointers.sanitize_cwd(hung) == proj_dir
         ]
         if colliding:  # pragma: skip-on-win
             raise InvalidSpawnOption(

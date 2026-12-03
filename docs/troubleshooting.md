@@ -475,15 +475,24 @@ skipping it until it answers
 **Cause:** Clauster checks each folder in `projects_root` when it lists the
 projects. The check of this folder took more than 1 second, so Clauster left the
 folder out. Usually the folder is a network or FUSE mount (NFS, SMB, sshfs) that
-hangs. The other projects and the dashboard keep working. Clauster does not check
-the folder again until the first check returns, so one hung mount holds one
+hangs. The other projects keep working. Clauster does not check the folder, or any
+path under it, again until the first check returns. So the folder holds one
 background thread, not one for each poll. When the check returns, the project shows
-again within a few seconds. A path in `~/.claude.json` that gives trust and does not
-answer is skipped the same way. The projects under it then show as not trusted until
-it answers.
+again within a few seconds.
 
-If `projects_root` itself does not answer, the project list fails, the same as for a
-missing `projects_root`. The error in the log says `projects_root ... did not answer`.
+Some other cases follow the same rules:
+
+- A path in `~/.claude.json` that gives trust and does not answer is skipped. The
+  projects under it then show as not trusted until it answers.
+- If `projects_root` itself does not answer, the project list fails, the same as for
+  a missing `projects_root`. The error in the log says `projects_root ... did not
+  answer`.
+- While a folder does not answer, the ghost-environment reaper refuses to run, and a
+  fork of a conversation is refused for a project whose transcript directory that
+  folder can share.
+
+This protects the project list only. If a session runs in the folder that hangs,
+Clauster can still wait on that folder when it checks the session.
 
 **Fix:**
 
