@@ -1397,6 +1397,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-project-is-missing-from-the-dashboard-and-the-log-says-it-did-not-answer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A project is missing from the dashboard, and the log says it "did not answer"
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-fork-from-the-claude-desktop-app-shows-as-a-background-agent-and-it-stops-after-an-idle-hour" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2264,6 +2275,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-project-is-missing-from-the-dashboard-and-the-log-says-it-did-not-answer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A project is missing from the dashboard, and the log says it "did not answer"
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-fork-from-the-claude-desktop-app-shows-as-a-background-agent-and-it-stops-after-an-idle-hour" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2981,6 +3003,47 @@ writes.</p>
 <li>Repair or remount that folder.</li>
 <li>Click <strong>Resume</strong> again.</li>
 </ol>
+<h3 id="a-project-is-missing-from-the-dashboard-and-the-log-says-it-did-not-answer">A project is missing from the dashboard, and the log says it "did not answer"<a class="headerlink" href="#a-project-is-missing-from-the-dashboard-and-the-log-says-it-did-not-answer" title="Permanent link">&para;</a></h3>
+<p><strong>What you see:</strong> a folder in <code>projects_root</code> does not show as a project. The
+Clauster log has a warning like this:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>discovery: /path/to/projects/&lt;name&gt; did not answer within 1.0s (a hung mount?);
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>skipping it until it answers
+</code></pre></div>
+<p><strong>Cause:</strong> Clauster checks each folder in <code>projects_root</code> when it lists the
+projects. The check of this folder took more than 1 second, so Clauster left the
+folder out. Usually the folder is a network or FUSE mount (NFS, SMB, sshfs) that
+hangs. The other projects keep working. Clauster logs the warning once, when the
+check first fails. It does not check the folder, or any path under it, again until
+the first check returns. So the folder holds one background thread, not one for each
+poll. When the check returns, the project shows again within a few seconds. A mount
+that answers but always takes more than 1 second stays hidden.</p>
+<p>The same bound applies to these cases:</p>
+<ul>
+<li>The warning can name a path from <code>~/.claude.json</code> that gives trust. Clauster skips
+  that path, so the projects under it show as not trusted until it answers.</li>
+<li>The warning can name <code>~/.claude.json</code> itself. Then Clauster trusts no project until
+  the file answers. Do not click <strong>Trust all</strong> in that state. It writes a trust key
+  for each project, and the keys stay after the file answers again.</li>
+<li>If <code>projects_root</code> itself does not answer, <code>/api/projects</code> fails with a 500. The
+  log has a traceback that ends with
+  <code>TimeoutError: projects_root &lt;path&gt; did not answer (a hung mount?)</code>.</li>
+<li>While a folder does not answer, the ghost-environment reaper refuses to run. A fork
+  of a conversation is refused for a project whose transcript directory that folder
+  can share.</li>
+<li>A bridge that runs in the folder shows its sessions as external until the folder
+  answers.</li>
+</ul>
+<p>This protects the project list only. If a session runs in the folder that hangs,
+Clauster can still wait on that folder when it checks the session, and the dashboard
+can then stop answering until the folder answers.</p>
+<p><strong>Fix:</strong></p>
+<ol>
+<li>On the Clauster host, run <code>ls</code> on the folder as the user that runs Clauster. If
+   the command does not return, the mount is hung.</li>
+<li>Repair or remount that folder. The project shows again a few seconds after the
+   check returns.</li>
+<li>If the project stays missing after the folder answers, restart Clauster.</li>
+</ol>
 <h3 id="a-fork-from-the-claude-desktop-app-shows-as-a-background-agent-and-it-stops-after-an-idle-hour">A fork from the Claude desktop app shows as a background agent, and it stops after an idle hour<a class="headerlink" href="#a-fork-from-the-claude-desktop-app-shows-as-a-background-agent-and-it-stops-after-an-idle-hour" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> you fork an Interactive Session (pty) in the Claude desktop app.
 The fork shows on the dashboard as a background agent, with the <strong>background</strong> and
@@ -3143,7 +3206,7 @@ each old one:</p>
 </ol>
 <p>To see if one process still has the old environment, run this on the Linux host.
 No output means that the process is clean:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>tr<span class="w"> </span><span class="s1">'\0'</span><span class="w"> </span><span class="s1">'\n'</span><span class="w"> </span>&lt;<span class="w"> </span>/proc/&lt;pid&gt;/environ<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^(LD_LIBRARY_PATH=(.*:)?[^:]*/_MEI|_PYI_)'</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>tr<span class="w"> </span><span class="s1">'\0'</span><span class="w"> </span><span class="s1">'\n'</span><span class="w"> </span>&lt;<span class="w"> </span>/proc/&lt;pid&gt;/environ<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^(LD_LIBRARY_PATH=(.*:)?[^:]*/_MEI|_PYI_)'</span>
 </code></pre></div>
 <p>Do not run this check on a pty keeper's own pid. In the binary, a current keeper
 always has these variables: on Linux and macOS it runs as its own copy of the
@@ -3154,7 +3217,7 @@ starts. Check the bridge pid instead.</p>
 <p><strong>What you see:</strong> the dashboard's live log view stops updating.</p>
 <p><strong>Most likely cause:</strong> the WebSocket stream died, not the bridge. Check
 whether the on-disk log is still growing:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>tail<span class="w"> </span>-f<span class="w"> </span>~/.clauster/logs/&lt;label&gt;-*.log
+<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>tail<span class="w"> </span>-f<span class="w"> </span>~/.clauster/logs/&lt;label&gt;-*.log
 </code></pre></div>
 <p>If it grows, the bridge is fine — reload the dashboard to reconnect the
 stream. If it is silent too, treat it as a wedged bridge: stop and resume it
@@ -3166,9 +3229,9 @@ its keeper) still running with no project card that controls it.</p>
 survive a <code>systemctl restart</code> under the shipped unit's <code>KillMode=process</code>;
 normally Clauster reattaches to them at startup. One that was orphaned
 instead is cleaned up with:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>clauster<span class="w"> </span>keepers<span class="w">                      </span><span class="c1"># list orphaned pty keepers (no project card)</span>
-<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>clauster<span class="w"> </span>keepers<span class="w"> </span>--kill<span class="w"> </span>&lt;pid&gt;<span class="w">         </span><span class="c1"># stop one by its keeper PID</span>
-<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>clauster<span class="w"> </span>keepers<span class="w"> </span>--kill<span class="w"> </span>&lt;pid&gt;<span class="w"> </span>--force<span class="w"> </span><span class="c1"># stop a keeper still on a project card (recovery path)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>clauster<span class="w"> </span>keepers<span class="w">                      </span><span class="c1"># list orphaned pty keepers (no project card)</span>
+<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>clauster<span class="w"> </span>keepers<span class="w"> </span>--kill<span class="w"> </span>&lt;pid&gt;<span class="w">         </span><span class="c1"># stop one by its keeper PID</span>
+<a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>clauster<span class="w"> </span>keepers<span class="w"> </span>--kill<span class="w"> </span>&lt;pid&gt;<span class="w"> </span>--force<span class="w"> </span><span class="c1"># stop a keeper still on a project card (recovery path)</span>
 </code></pre></div>
 <p><strong>Mechanism:</strong> <a href="../reference/cli/#clauster-keepers-stop-an-orphaned-pty-keeper"><code>clauster keepers</code></a>
 · <a href="../operations/#restart">the <code>KillMode</code> / restart caveat</a>.</p>
@@ -3219,7 +3282,7 @@ bridge's log, and Clauster lifts it onto the card. The exact fault is also
 logged on a line that begins with <code>clauster.pty_keeper:</code>. The three faults log
 <code>screen could not be rendered</code>, <code>rejected an escape sequence</code> (once for each
 error type), and <code>failed and was disabled</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>grep<span class="w"> </span>clauster.pty_keeper<span class="w"> </span>~/.clauster/logs/&lt;label&gt;-*.keeper.log
+<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>grep<span class="w"> </span>clauster.pty_keeper<span class="w"> </span>~/.clauster/logs/&lt;label&gt;-*.keeper.log
 </code></pre></div>
 <h2 id="everything-looks-fine-but-the-session-never-responds">Everything looks fine but the session never responds<a class="headerlink" href="#everything-looks-fine-but-the-session-never-responds" title="Permanent link">&para;</a></h2>
 <h3 id="hosted-direct-session-cannot-connect-to-claustrum">Hosted / Direct Session: "cannot connect to claustrum"<a class="headerlink" href="#hosted-direct-session-cannot-connect-to-claustrum" title="Permanent link">&para;</a></h3>
@@ -3228,9 +3291,9 @@ error type), and <code>failed and was disabled</code>:</p>
 API returns <code>hosted channel unavailable: claustrum daemon not connected</code>.</p>
 <p><strong>Most likely cause:</strong> the claustrum daemon is not running (or not installed —
 it is an optional dependency), or its socket path is wrong.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7621/healthz<span class="w">      </span><span class="c1"># the claustrum block names the reason</span>
-<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>clauster<span class="w"> </span>deps<span class="w"> </span>list<span class="w">                         </span><span class="c1"># is claustrum installed?</span>
-<a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>tail<span class="w"> </span>~/.clauster/claustrum/daemon.log<span class="w">      </span><span class="c1"># what did the daemon last say?</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7621/healthz<span class="w">      </span><span class="c1"># the claustrum block names the reason</span>
+<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>clauster<span class="w"> </span>deps<span class="w"> </span>list<span class="w">                         </span><span class="c1"># is claustrum installed?</span>
+<a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>tail<span class="w"> </span>~/.clauster/claustrum/daemon.log<span class="w">      </span><span class="c1"># what did the daemon last say?</span>
 </code></pre></div>
 <p>Start with <code>/healthz</code>: its <code>claustrum</code> block carries an <code>error</code> describing why
 the last start attempt failed — including the commonest case, the binary not
@@ -3368,11 +3431,11 @@ Before that the server logged at <code>info</code> in every deployment.</p>
 </blockquote>
 <p>Set <code>log_level</code> (default <code>info</code>) to raise the server's own verbosity — it
 covers Clauster's loggers and uvicorn's alike:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="nt">log_level</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">debug</span><span class="w">   </span><span class="c1"># debug | info | warning | error</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="nt">log_level</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">debug</span><span class="w">   </span><span class="c1"># debug | info | warning | error</span>
 </code></pre></div>
 <p>For a one-shot run, or in a container or unit file, use the env override
 instead of editing the config:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="nv">CLAUSTER_LOG_LEVEL</span><span class="o">=</span>debug<span class="w"> </span>clauster<span class="w"> </span>run<span class="w"> </span>-c<span class="w"> </span>clauster.yml
+<div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="nv">CLAUSTER_LOG_LEVEL</span><span class="o">=</span>debug<span class="w"> </span>clauster<span class="w"> </span>run<span class="w"> </span>-c<span class="w"> </span>clauster.yml
 </code></pre></div>
 <p>Either way the level is read <strong>once at startup</strong>, so restart Clauster after
 changing it. What <code>debug</code> mostly adds is <strong>uvicorn's own</strong> debug records —
