@@ -110,6 +110,7 @@ class _BoundedProber:
         answers: queue.SimpleQueue[tuple[Path, tuple[_T] | Exception]] = queue.SimpleQueue()
         abandoned = threading.Event()
         current: list[Path] = [todo[0]]  # the path the lane works on
+        stopped: list[bool] = [False]  # the lane gave up before it probed `current`
 
         def lane() -> None:
             """Probe ``todo`` in order until done, a probe raises, or the caller gives up."""
@@ -118,6 +119,7 @@ class _BoundedProber:
                 # check reads the path this lane is really blocked on.
                 current[0] = path
                 if abandoned.is_set():
+                    stopped[0] = True
                     return
                 try:
                     value = probe(path)
@@ -152,7 +154,7 @@ class _BoundedProber:
         rest = [p for p in todo[todo.index(blocked) + 1 :] if p not in results]
         if blocked in results:  # it answered late: nothing is stuck
             return rest
-        if not thread.is_alive():
+        if stopped[0]:
             # The lane saw `abandoned` before it probed `blocked` and exited: probe it again.
             return [blocked, *rest]
         with self._lock:

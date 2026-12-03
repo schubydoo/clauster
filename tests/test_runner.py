@@ -4864,6 +4864,32 @@ def test_resolve_bridge_id_does_not_treat_an_idle_project_name_as_a_prefix(
     assert runner.resolve_bridge_id("cafe0") == other, "the id stays reachable"
 
 
+def test_resolve_bridge_id_does_not_treat_a_hung_project_name_as_a_prefix(
+    runner_config, projects_root, monkeypatch
+):
+    # TASK-586: discovery leaves a project folder that does not answer out of
+    # `_discovered()`. Its name is still a project name, so an idle hung "cafe" must not
+    # fall through to prefix matching and hand stop/forget an unrelated cafe0000-… bridge.
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    other = "cafe0000-2222-2222-2222-222222222222"  # belongs to alpha, not to cafe
+    runner._instances[other] = RemoteControlInstance(
+        instance_id=other, project="alpha", label="alpha", status=InstanceStatus.RUNNING
+    )
+    asked: list[Path] = []
+
+    def _unanswered(root: Path) -> list[Path]:
+        asked.append(root)
+        return [root / "cafe"]
+
+    monkeypatch.setattr("clauster.runner.unanswered_entries", _unanswered)
+    assert "cafe" not in runner._discovered(), "fixture: cafe is left out as hung"
+    assert runner.resolve_bridge_id("cafe") is None, "a hung project must not borrow a bridge"
+    assert runner.bridge_id_candidates("cafe") == []
+    assert asked and all(root == config.projects_root for root in asked)
+    assert runner.resolve_bridge_id("cafe0") == other, "the id stays reachable"
+
+
 async def test_poll_prune_spares_a_live_bridges_card_when_its_own_pid_is_the_evidence(
     runner_config, monkeypatch
 ):

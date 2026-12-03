@@ -647,3 +647,20 @@ def test_slow_entry_still_counts_as_unanswered_while_cached(projects_root, tmp_p
     assert disc.unanswered_entries(projects_root) == [hung]
     invalidate_discovery_cache()
     assert disc.unanswered_entries(projects_root) == []
+
+
+def test_reaper_live_set_raises_on_a_hung_entry(projects_root, monkeypatch):
+    # The ghost reaper's live set must be complete: a hung project folder raises, and
+    # both reaper callers turn the raise into a refusal. It never reads as "not live".
+    from clauster import environments
+
+    _fresh_prober(monkeypatch)
+    monkeypatch.setattr("clauster.inspector.list_working_sessions", lambda binary: [])
+    hung = projects_root / "hung"
+    hung.mkdir()
+    release, _ = _hold(monkeypatch, type(hung), "is_dir", {hung})
+    try:
+        with pytest.raises(TimeoutError, match="did not answer: hung"):
+            environments.live_bridge_directories("claude", projects_root)
+    finally:
+        release.set()

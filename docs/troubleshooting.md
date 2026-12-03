@@ -475,22 +475,27 @@ skipping it until it answers
 **Cause:** Clauster checks each folder in `projects_root` when it lists the
 projects. The check of this folder took more than 1 second, so Clauster left the
 folder out. Usually the folder is a network or FUSE mount (NFS, SMB, sshfs) that
-hangs. The other projects keep working. Clauster does not check the folder, or any
-path under it, again until the first check returns. So the folder holds one
-background thread, not one for each poll. When the check returns, the project shows
-again within a few seconds. A mount that answers but always takes more than 1 second
-stays hidden.
+hangs. The other projects keep working. Clauster logs the warning once, when the
+check first fails. It does not check the folder, or any path under it, again until
+the first check returns. So the folder holds one background thread, not one for each
+poll. When the check returns, the project shows again within a few seconds. A mount
+that answers but always takes more than 1 second stays hidden.
 
-Some other cases follow the same rules:
+The same bound applies to these cases:
 
-- A path in `~/.claude.json` that gives trust and does not answer is skipped. The
-  projects under it then show as not trusted until it answers.
-- If `projects_root` itself does not answer, the project list fails, the same as for
-  a missing `projects_root`. The error in the log says `projects_root ... did not
-  answer`.
-- While a folder does not answer, the ghost-environment reaper refuses to run, and a
-  fork of a conversation is refused for a project whose transcript directory that
-  folder can share.
+- The warning can name a path from `~/.claude.json` that gives trust. Clauster skips
+  that path, so the projects under it show as not trusted until it answers.
+- The warning can name `~/.claude.json` itself. Then Clauster trusts no project until
+  the file answers. Do not click **Trust all** in that state. It writes a trust key
+  for each project, and the keys stay after the file answers again.
+- If `projects_root` itself does not answer, `/api/projects` fails with a 500. The
+  log has a traceback that ends with
+  `TimeoutError: projects_root <path> did not answer (a hung mount?)`.
+- While a folder does not answer, the ghost-environment reaper refuses to run. A fork
+  of a conversation is refused for a project whose transcript directory that folder
+  can share.
+- A bridge that runs in the folder shows its sessions as external until the folder
+  answers.
 
 This protects the project list only. If a session runs in the folder that hangs,
 Clauster can still wait on that folder when it checks the session, and the dashboard
@@ -498,9 +503,11 @@ can then stop answering until the folder answers.
 
 **Fix:**
 
-1. On the Clauster host, run `ls` on the folder as the user that runs Clauster. A
-   command that does not return confirms the hung mount.
-2. Repair or remount that folder. You do not have to restart Clauster.
+1. On the Clauster host, run `ls` on the folder as the user that runs Clauster. If
+   the command does not return, the mount is hung.
+2. Repair or remount that folder. The project shows again a few seconds after the
+   check returns.
+3. If the project stays missing after the folder answers, restart Clauster.
 
 ### A fork from the Claude desktop app shows as a background agent, and it stops after an idle hour
 
