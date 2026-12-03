@@ -507,6 +507,47 @@ def test_config_mgmt_settings_failed_load_clears_previous_env_rows(
     assert not user_settings.exists()
 
 
+# --- TASK-491: the Settings loader's expired login, and the Settings save warnings ------
+
+
+def test_config_mgmt_settings_load_with_an_expired_login_goes_to_login(
+    browser: AgentBrowser, config_mgmt_server: Server
+) -> None:
+    """A Settings load that answers 401 sends the page to /login, not to an error banner."""
+    _seed_alpha_settings(config_mgmt_server, {"env": {"ALPHA_VAR": "alpha-only"}})
+    user_settings = (
+        Path(config_mgmt_server.state_dir).parent / "home" / ".claude" / "settings.json"
+    )
+
+    _open_modal(browser, config_mgmt_server)
+    browser.select('[data-test="cm-project"]', "alpha")
+    browser.click('[data-test="cm-surface-settings"]')
+    browser.expect_value('[data-test="cm-settings-env-key"]', "ALPHA_VAR")  # alpha loaded
+    expired = 'Promise.resolve(new Response("{}", { status: 401 }))'
+    assert browser.eval_json(_FAIL_USER_SETTINGS_GET % expired) == "stubbed"
+    browser.click('[data-test="cm-scope-user"]')
+    # The loader hands the 401 to _authExpired, which opens /login. Without that branch
+    # the load shows "Failed to load" under the open modal and the page stays.
+    browser.expect_url(f"{config_mgmt_server.url}/login")
+    assert not user_settings.exists()
+
+
+def test_config_mgmt_settings_save_shows_a_scope_value_warning(
+    browser: AgentBrowser, config_mgmt_server: Server
+) -> None:
+    """A Settings save keeps a value Claude Code ignores at Project scope, and warns."""
+    _seed_alpha_settings(config_mgmt_server, {"forceLoginMethod": "gateway", "verbose": True})
+    _open_settings_rows(browser, config_mgmt_server)
+    browser.click(_row("verbose", "cm-settings-bool"))
+    _save_alpha(browser)
+    browser.expect_text(
+        '[data-test="cm-save-warnings"]',
+        'Claude Code ignores forceLoginMethod: "gateway" in project settings',
+    )
+    stored = json.loads(_alpha_settings_path(config_mgmt_server).read_text(encoding="utf-8"))
+    assert stored == {"forceLoginMethod": "gateway", "verbose": False}
+
+
 # --- TASK-512: a failed load shows the server's reason ----------------------------------
 
 

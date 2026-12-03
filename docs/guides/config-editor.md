@@ -448,8 +448,9 @@ except the keys that another tab writes. These are `permissions` and `autoMode`
 (the Permissions tab), `hooks` (the Hooks tab), `enabledPlugins` (the Plugins
 tab) and `skillOverrides` (the Skills tab). A save that names one of them is
 refused (`422`), and the error names the tab to use. The Settings tab does not
-show these keys, and a Settings save keeps their stored values. Clauster checks
-the shape of `env` only. It does not run or interpret any other value. Claude
+show these keys, and a Settings save keeps their stored values. Clauster refuses
+a wrong shape of `env` only. Some other values save with a warning (see below).
+It does not run or interpret any value. Claude
 Code reads the values when a session starts. A save whose objects and lists nest
 more than 64 levels deep is refused (`422`, "settings is nested too deeply"). The
 settings object itself is level 1.
@@ -549,9 +550,27 @@ The settings reference gives `bashEditDiffEnabled` and
 every scope. Of the three files, Claude Code reads `true` for them only from
 user settings, so the tab refuses `true` at Project and Local scope. If a project or local file
 already holds `true` for one of them, change it to `false` or remove it before
-you save. Clauster checks no other values, so it does not refuse a `mask` entry
-of `sandbox.credentials.envVars` in a project file, although Claude Code drops
-that entry.
+you save.
+
+Claude Code reads some other values only from user or managed settings and
+ignores them in a project or local file, although it reads their keys at every
+scope. The tab saves these values at Project and Local scope, and a warning
+under the **Saved** message names each one:
+
+- A `mask` entry of `sandbox.credentials.envVars` or
+  `sandbox.credentials.files`. Claude Code drops the entry.
+- A tip object in `spinnerTipsOverride.tips`, and the `tipsFile`, `label` and
+  `excludeDefault` fields of `spinnerTipsOverride`. Claude Code reads only plain
+  text tips there.
+- `forceLoginMethod: "gateway"`. Claude Code treats it as unset there.
+- A self-hosted environment ID (one that starts with `ccpool_`) in
+  `remote.defaultEnvironmentId`.
+
+To make one of these values take effect, move it to User scope. The warning
+shows only when you save the file. The merged view still shows these values.
+The save also warns when `enabledMcpjsonServers` or `disabledMcpjsonServers` is
+not a list of server names as text, at every scope. The MCP tab reads only the
+text entries of such a list.
 
 Some keys are Desktop-only: only Claude Desktop reads them, and the Claude Code
 CLI ignores them. The tab keeps the scope that the settings reference gives
@@ -568,8 +587,9 @@ Claude Code applies from the three files. Local settings override project
 settings, and project settings override user settings. Claude Code merges an
 object such as `env` key by key and combines the lists from each file. A plain
 value from a higher scope replaces the lower one, and `fallbackModel` comes
-whole from one file. A key or value that a file is not allowed to set is left
-out. When more than one file makes up a value, the **From** column names each file.
+whole from one file. A key or value that the tab refuses at a scope is left
+out of that file's part. A value that only warns, such as a `mask` entry, is not
+left out. When more than one file makes up a value, the **From** column names each file.
 Managed settings and the `--settings` flag are not part of the view. The keys
 that another tab writes, such as `skillOverrides`, are not part of it either.
 

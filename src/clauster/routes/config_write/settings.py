@@ -101,6 +101,7 @@ async def api_config_write_settings_read(
 
 
 @router.put("/api/config-write/settings")
+@_base.reports_value_warnings
 async def api_config_write_settings_write(
     config: ConfigDep, runner: RunnerOrNoneDep, body: dict
 ) -> dict:
