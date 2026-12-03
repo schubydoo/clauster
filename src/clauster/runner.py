@@ -2046,7 +2046,8 @@ class SessionRunner:
         The bridge keeps the file open and redraws its status screen on stdout for as long as
         it runs, so the poll loop calls this on each tick. Over
         ``bridge_launch.STDERR_LOG_MAX_BYTES`` the file is cut back to its startup output; the
-        bridge appends after that. A pty bridge has no such file. Best-effort like the
+        bridge appends after that. A file that ``bridge_launch.open_capture_fd`` did not open
+        (no ``CAPTURE_HEADER``) is left alone. A pty bridge has no such file. Best-effort like the
         redacted-mirror flush: an FS error is logged and never breaks the poll loop.
         """
         log_path = instance.bridge_debug_log_path
@@ -2643,13 +2644,11 @@ class SessionRunner:
         if log_path is None:
             return
         try:
-            text = (
-                cls._stderr_path_for(log_path)
-                .read_text(encoding="utf-8", errors="replace")
-                .strip()
-            )
+            text = cls._stderr_path_for(log_path).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return
+        # Clauster's own first line (TASK-592) is not the bridge's account of anything.
+        text = text.removeprefix(bridge_launch.CAPTURE_HEADER.decode()).strip()
         if text:
             # Redact before storing: this tail is surfaced inline in the UI, and the bridge's
             # startup banner prints env_/session_/cse_ bearer-credential ids — same posture as

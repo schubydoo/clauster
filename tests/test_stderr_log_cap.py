@@ -25,6 +25,7 @@ from clauster.runner import SessionRunner
 
 _CAP = 64 * 1024
 _HEAD = 4 * 1024
+_H = bridge_launch.CAPTURE_HEADER
 
 
 @pytest.fixture
@@ -34,7 +35,7 @@ def small_cap(monkeypatch):
     monkeypatch.setattr(bridge_launch, "STDERR_LOG_KEEP_HEAD_BYTES", _HEAD)
 
 
-def _instance(log: Path, **kw) -> RemoteControlInstance:
+def _instance(log: Path | None, **kw) -> RemoteControlInstance:
     return RemoteControlInstance(project="x", label="x", bridge_debug_log_path=log, **kw)
 
 
@@ -53,31 +54,41 @@ async def _wait_for(path: Path, needle: bytes, timeout: float = 30.0) -> bytes:
 
 def test_trim_leaves_a_file_under_the_cap_alone(tmp_path, small_cap):
     path = tmp_path / "b.stderr.log"
-    path.write_bytes(b"x\n" * (_CAP // 2))
+    path.write_bytes(_H + b"x\n" * (_CAP // 4))
     assert bridge_launch.trim_capture_log(path) is False
-    assert path.stat().st_size == _CAP
+    assert path.stat().st_size == len(_H) + _CAP // 2
 
 
 def test_trim_keeps_the_head_up_to_a_line_end_and_a_note(tmp_path, small_cap):
     path = tmp_path / "b.stderr.log"
-    head = b"Error: the reason a start failed\n"
+    head = _H + b"Error: the reason a start failed\n"
     line = b"Capacity: 1/32 " + b"." * 40 + b"\n"
     path.write_bytes(head + line * (_CAP // len(line) + 10))
     assert bridge_launch.trim_capture_log(path) is True
     data = path.read_bytes()
     assert data.startswith(head)
-    kept, note = data.split(b"[clauster]", 1)
-    assert len(kept) <= _HEAD
+    kept, note = data[len(_H) :].split(b"[clauster]", 1)
+    assert len(_H) + len(kept) <= _HEAD
     assert kept.endswith(b"\n")  # never a half line in front of the note
     assert b"limit" in note and note.endswith(b"\n")
     assert len(data) < _HEAD + 200
 
 
-def test_trim_with_no_line_end_in_the_head_keeps_only_the_note(tmp_path, small_cap):
+def test_trim_with_no_line_end_after_the_header_keeps_the_header(tmp_path, small_cap):
+    # A spinner of carriage returns has no line end: the cut still keeps the header line.
     path = tmp_path / "b.stderr.log"
-    path.write_bytes(b"x" * (_CAP + 1))
+    path.write_bytes(_H + b"spin\r" * _CAP)
     assert bridge_launch.trim_capture_log(path) is True
-    assert path.read_bytes().startswith(b"[clauster]")
+    assert path.read_bytes().startswith(_H + b"[clauster] This log reached")
+
+
+def test_trim_leaves_a_file_without_the_header_alone(tmp_path, small_cap):
+    # A bridge that an older Clauster started holds a plain descriptor. A cut would make it
+    # write at its old offset, behind a hole of zeros, so its file is not touched.
+    path = tmp_path / "b.stderr.log"
+    path.write_bytes(b"y\n" * _CAP)
+    assert bridge_launch.trim_capture_log(path) is False
+    assert path.stat().st_size == 2 * _CAP
 
 
 def test_trim_of_a_missing_file_raises_file_not_found(tmp_path):
@@ -85,28 +96,41 @@ def test_trim_of_a_missing_file_raises_file_not_found(tmp_path):
         bridge_launch.trim_capture_log(tmp_path / "gone.stderr.log")
 
 
-def test_trim_after_a_trim_does_not_stack_notes(tmp_path, small_cap):
+def test_trim_note_never_recreates_a_file_deleted_after_the_cut(tmp_path, small_cap, monkeypatch):
+    # Retention can delete the file between the cut and the note: the note must not bring
+    # back a file that holds only the note.
     path = tmp_path / "b.stderr.log"
-    path.write_bytes(b"head\n" + b"y\n" * _CAP)
-    bridge_launch.trim_capture_log(path)
-    with path.open("ab") as fh:
-        fh.write(b"z\n" * _CAP)
-    bridge_launch.trim_capture_log(path)
-    assert path.read_bytes().count(b"[clauster]") == 1
+    path.write_bytes(_H + b"y\n" * _CAP)
+    real = bridge_launch.os.truncate
+
+    def cut_then_deleted(p, length):
+        real(p, length)
+        os.unlink(p)
+
+    monkeypatch.setattr(bridge_launch.os, "truncate", cut_then_deleted)
+    with pytest.raises(FileNotFoundError):
+        bridge_launch.trim_capture_log(path)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("line", [b"y\n", b"w" * 300 + b"\n"], ids=["short", "long"])
+def test_trim_after_a_trim_does_not_stack_notes(tmp_path, small_cap, line):
+    # With lines longer than the note, the kept head plus the note fits in the next read.
+    path = tmp_path / "b.stderr.log"
+    path.write_bytes(_H + b"head\n" + line * (_CAP // len(line) + 1))
+    for _ in range(4):
+        assert bridge_launch.trim_capture_log(path) is True
+        with path.open("ab") as fh:
+            fh.write(line * (_CAP // len(line) + 1))
+    assert path.read_bytes().count(b"[clauster] This log reached") == 1
 
 
 # ----- the append-only descriptor -------------------------------------------
 
 
-def test_capture_fd_appends_after_a_trim_from_a_child_process(tmp_path, small_cap):
-    # The real shape on every OS: a child holds the descriptor and keeps writing while this
-    # process cuts the file. Only an append-only descriptor writes after the cut; a plain one
-    # writes at its old offset and leaves a hole or zeros in front (TASK-592).
-    path = tmp_path / "b.stderr.log"
-    go = tmp_path / "go"
-    fd = bridge_launch.open_capture_fd(path)
+def _child_script(go: Path) -> str:
     # Bytes through `sys.stdout.buffer`, so Windows text mode adds no carriage returns.
-    script = (
+    return (
         "import os, sys, time\n"
         "out = sys.stdout.buffer\n"
         f"out.write(b'first\\n' + (b'r' * 99 + b'\\n') * {_CAP // 50})\n"
@@ -117,8 +141,12 @@ def test_capture_fd_appends_after_a_trim_from_a_child_process(tmp_path, small_ca
         "    time.sleep(0.05)\n"
         "out.write(b'AFTER-TRIM\\n'); out.flush()\n"
     )
+
+
+def _run_child_and_trim(path: Path, fd: int, go: Path) -> bool:
+    """Let a child write past the cap on ``fd``, trim once, then let it write one more line."""
     try:
-        child = subprocess.Popen([sys.executable, "-c", script], stdout=fd)
+        child = subprocess.Popen([sys.executable, "-c", _child_script(go)], stdout=fd)
     finally:
         os.close(fd)
     try:
@@ -127,46 +155,78 @@ def test_capture_fd_appends_after_a_trim_from_a_child_process(tmp_path, small_ca
             assert time.monotonic() < deadline, "the child never wrote its first phase"
             time.sleep(0.05)
         assert path.stat().st_size > _CAP
-        assert bridge_launch.trim_capture_log(path) is True
+        trimmed = bridge_launch.trim_capture_log(path)
         go.touch()
         assert child.wait(timeout=30) == 0
     finally:
         if child.poll() is None:
             child.kill()
             child.wait()
+    return trimmed
+
+
+def test_capture_fd_appends_after_a_trim_from_a_child_process(tmp_path, small_cap):
+    # The real shape on every OS: a child holds the descriptor and keeps writing while this
+    # process cuts the file. Only an append-only descriptor writes after the cut; a plain one
+    # writes at its old offset and leaves a hole or zeros in front (TASK-592).
+    path = tmp_path / "b.stderr.log"
+    assert _run_child_and_trim(path, bridge_launch.open_capture_fd(path), tmp_path / "go")
     data = path.read_bytes()
     assert b"\x00" not in data
     assert data.endswith(b"AFTER-TRIM\n")
-    assert data.startswith(b"first\n")
+    assert data.startswith(_H + b"first\n")
     assert len(data) < _HEAD + 300
 
 
-def test_capture_fd_on_windows_opens_append_only(monkeypatch, tmp_path):
+def test_a_plain_descriptor_from_an_older_clauster_is_never_cut(tmp_path, small_cap):
+    # The upgrade path: a bridge that survives the restart holds the old `open("wb")` fd. The
+    # cap leaves its file alone, so it grows as before and never fills with zeros.
+    path = tmp_path / "b.stderr.log"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    assert _run_child_and_trim(path, fd, tmp_path / "go") is False
+    data = path.read_bytes()
+    assert b"\x00" not in data
+    assert data.endswith(b"AFTER-TRIM\n")
+
+
+class _FakeWin:
+    """Stand-ins for `_winapi` and `msvcrt` that record the calls."""
+
+    def __init__(self) -> None:
+        self.calls: dict = {}
+        self.winapi = types.SimpleNamespace(
+            CreateFile=lambda *a: self.calls.setdefault("create", a) and 1234,
+            CloseHandle=lambda h: self.calls.setdefault("closed", h),
+        )
+        self.msvcrt = types.SimpleNamespace(
+            open_osfhandle=lambda h, flags: self.calls.setdefault("osf", (h, flags)) and 7
+        )
+
+
+@pytest.mark.parametrize(("create", "disposition"), [(True, 4), (False, 3)])
+def test_append_fd_on_windows_opens_append_only(monkeypatch, tmp_path, create, disposition):
     # The Windows leg, on any OS: the handle must carry FILE_APPEND_DATA and NOT
     # FILE_WRITE_DATA (0x2), or the OS writes the child's output at its old offset.
-    calls: dict = {}
-    fake_winapi = types.SimpleNamespace(
-        CreateFile=lambda *a: calls.setdefault("create", a) and 1234,
-        CloseHandle=lambda h: calls.setdefault("closed", h),
-    )
-    fake_msvcrt = types.SimpleNamespace(
-        open_osfhandle=lambda h, flags: calls.setdefault("osf", (h, flags)) and 7
-    )
-    monkeypatch.setitem(sys.modules, "_winapi", fake_winapi)
-    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+    # OPEN_ALWAYS (4) to make the file, OPEN_EXISTING (3) for the note: no overwrite
+    # disposition, which would imply FILE_WRITE_DATA.
+    fake = _FakeWin()
+    monkeypatch.setitem(sys.modules, "_winapi", fake.winapi)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake.msvcrt)
     monkeypatch.setattr(bridge_launch.sys, "platform", "win32")
-    assert bridge_launch.open_capture_fd(tmp_path / "b.stderr.log") == 7
-    name, access, share, _sa, disposition, _flags, _tmpl = calls["create"]
+    assert bridge_launch._append_fd(tmp_path / "b.stderr.log", create=create) == 7
+    name, access, share, _sa, disp, _flags, _tmpl = fake.calls["create"]
     assert name == str(tmp_path / "b.stderr.log")
     assert access & 0x0004  # FILE_APPEND_DATA
     assert not access & 0x0002  # no FILE_WRITE_DATA
     assert share == 0x0003  # read + write sharing, as the C runtime's open had
-    assert disposition == 4  # OPEN_ALWAYS: no implied FILE_WRITE_DATA for an overwrite
-    assert calls["osf"][0] == 1234
-    assert "closed" not in calls
+    assert disp == disposition
+    handle, flags = fake.calls["osf"]
+    assert handle == 1234
+    assert flags & os.O_APPEND
+    assert "closed" not in fake.calls
 
 
-def test_capture_fd_on_windows_closes_the_handle_when_wrapping_fails(monkeypatch, tmp_path):
+def test_append_fd_on_windows_closes_the_handle_when_wrapping_fails(monkeypatch, tmp_path):
     closed: list[int] = []
 
     def boom(_h, _flags):
@@ -180,8 +240,26 @@ def test_capture_fd_on_windows_closes_the_handle_when_wrapping_fails(monkeypatch
     monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(open_osfhandle=boom))
     monkeypatch.setattr(bridge_launch.sys, "platform", "win32")
     with pytest.raises(OSError, match="no fd"):
-        bridge_launch.open_capture_fd(tmp_path / "b.stderr.log")
+        bridge_launch._append_fd(tmp_path / "b.stderr.log", create=True)
     assert closed == [99]
+
+
+def test_open_capture_fd_closes_the_fd_when_the_header_write_fails(monkeypatch, tmp_path):
+    closed: list[int] = []
+    real_close = os.close
+
+    def no_space(_fd, _data):
+        raise OSError("no space left on device")
+
+    def close(fd):
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(bridge_launch.os, "write", no_space)
+    monkeypatch.setattr(bridge_launch.os, "close", close)
+    with pytest.raises(OSError, match="no space"):
+        bridge_launch.open_capture_fd(tmp_path / "b.stderr.log")
+    assert len(closed) == 1
 
 
 # ----- the runner's per-instance cap ----------------------------------------
@@ -190,7 +268,7 @@ def test_capture_fd_on_windows_closes_the_handle_when_wrapping_fails(monkeypatch
 def test_cap_stderr_log_trims_a_standard_bridges_file(tmp_path, small_cap):
     log = tmp_path / "b.log"
     stderr = tmp_path / "b.stderr.log"
-    stderr.write_bytes(b"z\n" * _CAP)
+    stderr.write_bytes(_H + b"z\n" * _CAP)
     SessionRunner._cap_stderr_log(_instance(log))
     assert stderr.stat().st_size < _HEAD + 200
 
@@ -198,16 +276,18 @@ def test_cap_stderr_log_trims_a_standard_bridges_file(tmp_path, small_cap):
 def test_cap_stderr_log_skips_pty_and_logless_rows(tmp_path, small_cap):
     log = tmp_path / "b.log"
     stderr = tmp_path / "b.stderr.log"
-    stderr.write_bytes(b"z\n" * _CAP)
+    stderr.write_bytes(_H + b"z\n" * _CAP)
     SessionRunner._cap_stderr_log(_instance(log, resume_mode="pty"))
     SessionRunner._cap_stderr_log(_instance(None))
-    assert stderr.stat().st_size == 2 * _CAP
+    assert stderr.stat().st_size == len(_H) + 2 * _CAP
 
 
 def test_cap_stderr_log_is_best_effort(tmp_path, small_cap, caplog, monkeypatch):
     log = tmp_path / "b.log"
-    SessionRunner._cap_stderr_log(_instance(log))  # no file yet: silent no-op
-    (tmp_path / "b.stderr.log").write_bytes(b"z\n" * _CAP)
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        SessionRunner._cap_stderr_log(_instance(log))  # no file yet: a silent no-op
+    assert not caplog.records
+    (tmp_path / "b.stderr.log").write_bytes(_H + b"z\n" * _CAP)
 
     def refused(_path, _length):
         raise PermissionError("read-only file system")
@@ -216,6 +296,18 @@ def test_cap_stderr_log_is_best_effort(tmp_path, small_cap, caplog, monkeypatch)
     with caplog.at_level("WARNING", logger="clauster.runner"):
         SessionRunner._cap_stderr_log(_instance(log))
     assert any("could not cap the stderr log" in r.message for r in caplog.records)
+
+
+def test_capture_error_detail_leaves_out_the_header(tmp_path):
+    log = tmp_path / "b.log"
+    stderr = tmp_path / "b.stderr.log"
+    stderr.write_bytes(_H)
+    inst = _instance(log)
+    SessionRunner._capture_error_detail(inst)
+    assert inst.error_detail is None  # the bridge wrote nothing: no reason to show
+    stderr.write_bytes(_H + b"Error: refused (HTTP 409)\n")
+    SessionRunner._capture_error_detail(inst)
+    assert inst.error_detail == "Error: refused (HTTP 409)"
 
 
 async def test_poll_loop_caps_a_chatty_live_bridge(
@@ -245,6 +337,31 @@ async def test_poll_loop_caps_a_chatty_live_bridge(
         assert b"\x00" not in data
         assert data.rstrip().endswith(b"AFTER-TRIM")
         assert len(data) < _CAP
+    finally:
+        await runner.stop(inst.instance_id)
+
+
+async def test_poll_loop_leaves_the_file_alone_while_the_startup_watch_owns_it(
+    runner_config, monkeypatch, small_cap
+):
+    # The watch reads this file for the reason of a failed start. A cut during that read
+    # would replace the reason with the startup head, so the poll loop waits until the watch
+    # is done.
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "stall")
+    monkeypatch.setattr("clauster.spawn_coordinator._READY_TIMEOUT", 0.2)
+    config, claude_json = runner_config
+    config.claude.startup_grace_seconds = 30
+    runner = SessionRunner(config, claude_json=claude_json)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.STARTING
+    assert inst.bridge_debug_log_path is not None
+    stderr = SessionRunner._stderr_path_for(inst.bridge_debug_log_path)
+    try:
+        with stderr.open("ab") as fh:
+            fh.write(b"redraw\n" * _CAP)
+        await runner.poll_once()
+        assert inst.status is InstanceStatus.STARTING
+        assert stderr.stat().st_size > _CAP
     finally:
         await runner.stop(inst.instance_id)
 
@@ -286,6 +403,7 @@ async def test_startup_watch_death_shows_the_stderr_reason(
     await runner._startup_watches[inst.instance_id]
     assert inst.status is end
     assert "HTTP 409" in (inst.error_detail or "")
+    assert "[clauster]" not in (inst.error_detail or "")
     # The reason was on the row the moment its status changed (the TASK-544 rule).
     assert seen and seen[0][0] is end and "HTTP 409" in (seen[0][1] or "")
 

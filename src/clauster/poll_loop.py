@@ -451,8 +451,13 @@ class PollLoop:
                     await asyncio.to_thread(self._flush_redacted_mirror, instance)
                     # The bridge's captured stdout+stderr has no size limit of its own: the
                     # status screen redraws there all the time (TASK-592). Skipped when
-                    # observing, for the same reason as the flush.
-                    await asyncio.to_thread(self._cap_stderr_log, instance)
+                    # observing, for the same reason as the flush. Skipped while the spawn or
+                    # its startup watch owns the row: they read this file for the reason of a
+                    # failed start, and a cut in that read would replace the reason. Once neither
+                    # owns it, nothing reads this file for this row again (a resume makes a new
+                    # row with a new log stem).
+                    if not self._startup_owned(instance):
+                        await asyncio.to_thread(self._cap_stderr_log, instance)
 
         if stamped and side_effects:
             # At most once per tick-less row, ever: after this the row carries ticks and the
