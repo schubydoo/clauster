@@ -1,18 +1,29 @@
 """Project discovery (feature 1) and workspace-trust resolution.
 
-Pure/synchronous: the app layer is responsible for running these off the event
-loop via ``asyncio.to_thread`` (spec §10).
+Synchronous: the app layer runs the route paths off the event loop via
+``asyncio.to_thread`` (spec §10), but the runner's ``_discovered`` helper calls in from
+the loop itself. So every filesystem probe under ``projects_root`` runs on a probe
+thread with a time bound (:class:`_BoundedProber`): a hung mount costs a caller at most
+:data:`PROBE_TIMEOUT_SECONDS` once, and is then skipped until it answers (TASK-586).
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import queue
 import re
 import threading
 import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import TypeVar
 
 from .models import Project, TrustState
+
+_log = logging.getLogger("clauster.discovery")
+
+_T = TypeVar("_T")
 
 # Path-traversal defense (spec §9): a directory is only usable as a project if
 # its name is a safe single path component.
@@ -38,6 +49,143 @@ CLAUDE_JSON = Path("~/.claude.json").expanduser()
 # project added/removed) or the ~/.claude.json mtime (a trust change), so a bridge
 # or trust state appearing/disappearing is never served stale past the TTL.
 DISCOVERY_CACHE_TTL_SECONDS = 2.0
+
+# How long one filesystem probe may take before discovery treats its path as hung
+# (TASK-586). A FUSE or network mount that never answers made a plain stat block the
+# event loop for minutes. A healthy local or LAN stat answers in milliseconds. A slow but
+# working mount that misses this bound drops out of each scan it misses, with a warning.
+PROBE_TIMEOUT_SECONDS = 1.0
+
+
+class _BoundedProber:
+    """Run discovery's filesystem probes on a daemon thread, bounded per path.
+
+    :meth:`map` probes its paths in order on one *lane* thread and waits at most the
+    timeout for each answer. When an answer does not come in time, the path the lane is
+    blocked on is left out of the result and recorded as stuck, together with that lane;
+    the caller moves on with a new lane for the remaining paths. If the awaited path
+    answered just late and the lane already moved on, the path it moved on to had no full
+    wait yet, so the new lane probes it again instead. While a stuck path's
+    lane is still blocked, every later :meth:`map` skips that path, and every path under
+    it, without starting a thread. So a stat that never returns holds one thread, never
+    one per poll, and the paths below a hung mount point cost no wait at all. Once the
+    stat returns, the lane exits (it is marked abandoned) and the path is probed again
+    on the next scan.
+
+    A probe that raises ends its lane and re-raises in the caller, as the inline stat
+    did before. Two callers that hit a newly hung path at the same moment can each leave
+    one thread on it. The record keeps both and expires only when both are gone. A path
+    probed again after a late answer can also hold the old lane's thread, which is not
+    recorded; it still costs one thread per hang, never one per poll.
+    """
+
+    def __init__(self, timeout_seconds: float) -> None:
+        """Create a prober that waits ``timeout_seconds`` for each probe."""
+        self._timeout = timeout_seconds
+        self._lock = threading.Lock()
+        self._stuck: dict[Path, list[threading.Thread]] = {}
+
+    def stuck_paths(self) -> list[Path]:
+        """Return the paths whose probe is still blocked (no I/O)."""
+        with self._lock:
+            for path, lanes in list(self._stuck.items()):
+                lanes[:] = [lane for lane in lanes if lane.is_alive()]
+                if not lanes:
+                    del self._stuck[path]
+            return list(self._stuck)
+
+    def map(self, probe: Callable[[Path], _T], paths: Iterable[Path]) -> dict[Path, _T]:
+        """Return ``{path: probe(path)}`` for each path that answered in time."""
+        stuck = self.stuck_paths()
+        # A lexical check only: a path under a hung mount point would hang too. A path
+        # given twice is probed once, so a hang on it is always recorded.
+        todo = [p for p in dict.fromkeys(paths) if not any(p.is_relative_to(s) for s in stuck)]
+        results: dict[Path, _T] = {}
+        while todo:
+            todo = self._run_lane(probe, todo, results)
+        return results
+
+    def _run_lane(
+        self, probe: Callable[[Path], _T], todo: list[Path], results: dict[Path, _T]
+    ) -> list[Path]:
+        """Probe ``todo`` on one new lane; return the paths still to probe, else ``[]``."""
+        # Each answer names its path and holds a 1-tuple with the probe's value, or the
+        # exception the probe raised.
+        answers: queue.SimpleQueue[tuple[Path, tuple[_T] | Exception]] = queue.SimpleQueue()
+        abandoned = threading.Event()
+        current: list[Path] = [todo[0]]  # the path the lane works on
+        stopped: list[bool] = [False]  # the lane gave up before it probed `current`
+
+        def lane() -> None:
+            """Probe ``todo`` in order until done, a probe raises, or the caller gives up."""
+            for path in todo:
+                # Publish the path before the check, so a caller that gives up after the
+                # check reads the path this lane is really blocked on.
+                current[0] = path
+                if abandoned.is_set():
+                    stopped[0] = True
+                    return
+                try:
+                    value = probe(path)
+                except Exception as exc:
+                    answers.put((path, exc))
+                    return
+                answers.put((path, (value,)))
+
+        def take(path: Path, answer: tuple[_T] | Exception) -> None:
+            """Store one answer, or re-raise the exception it carries."""
+            if isinstance(answer, Exception):
+                raise answer
+            results[path] = answer[0]
+
+        thread = threading.Thread(target=lane, name="clauster-discovery-probe", daemon=True)
+        thread.start()
+        for _ in todo:
+            try:
+                take(*answers.get(timeout=self._timeout))
+            except queue.Empty:
+                break
+        else:
+            return []
+        # The path whose answer the caller waited for when the bound ran out.
+        waited = next(p for p in todo if p not in results)
+        abandoned.set()
+        blocked = current[0]
+        # Answers the lane posted between the timeout and `abandoned` still count.
+        while True:
+            try:
+                take(*answers.get_nowait())
+            except queue.Empty:
+                break
+        rest = [p for p in todo[todo.index(blocked) + 1 :] if p not in results]
+        if blocked in results:  # it answered late: nothing is stuck
+            return rest
+        if stopped[0] or blocked != waited:
+            # Either the lane saw `abandoned` before it probed `blocked` and exited, or
+            # the waited-for path answered just late and the lane moved on to `blocked`,
+            # which had no full bound yet. Probe it again on a new lane.
+            return [blocked, *rest]
+        with self._lock:
+            self._stuck.setdefault(blocked, []).append(thread)
+        _log.warning(
+            "discovery: %s did not answer within %.1fs (a hung mount?); "
+            "skipping it until it answers",
+            blocked,
+            self._timeout,
+        )
+        return [p for p in rest if not p.is_relative_to(blocked)]
+
+
+_PROBER = _BoundedProber(PROBE_TIMEOUT_SECONDS)
+
+
+def _resolve_trusted(trusted: Iterable[Path]) -> set[Path]:
+    """Resolve each trusted path through the prober; a hung one is left out.
+
+    Leaving a path out can only make a project read as untrusted, never trusted, so
+    a hung mount degrades trust in the deny direction.
+    """
+    return set(_PROBER.map(lambda path: path.resolve(), trusted).values())
 
 
 def is_valid_project_name(name: str) -> bool:
@@ -112,38 +260,118 @@ def trust_state_for(path: Path, trusted: set[Path]) -> TrustState:
     A git repository is trusted only by its own accepted trust dialog (Claude Code
     2.1.232+); a non-repo directory inherits from any trusted ancestor. See
     :func:`_trust_state_against_resolved`.
+
+    The trusted paths resolve through the bounded prober, so a hung mount among them
+    reads as not trusted instead of blocking (TASK-586).
     """
     return _trust_state_against_resolved(
         path.resolve(),
-        {p.resolve() for p in trusted},
+        _resolve_trusted(trusted),
         is_git_repo=(path / ".git").exists(),
     )
 
 
-def discover_projects(projects_root: Path, claude_json: Path = CLAUDE_JSON) -> list[Project]:
-    """Scan one level under projects_root; one Project per safe-named directory."""
-    # Resolve the trusted set once for the whole scan, not once per project.
-    resolved_trusted = {p.resolve() for p in _load_trusted_paths(claude_json)}
+def _list_root(projects_root: Path) -> list[Path]:
+    """Return the entries of ``projects_root`` (a probe for :class:`_BoundedProber`)."""
+    return list(projects_root.iterdir())
+
+
+def _probe_entry(entry: Path) -> tuple[bool, bool, bool, Path] | None:
+    """Stat one ``projects_root`` entry; ``None`` when it is not a directory.
+
+    Returns ``(is_git_repo, has_claude_md, has_claude_dir, resolved_path)``. Every stat
+    of an entry happens here, so the prober bounds all of them with one wait.
+    """
+    if not entry.is_dir():
+        return None
+    return (
+        (entry / ".git").exists(),
+        (entry / "CLAUDE.md").is_file(),
+        (entry / ".claude").is_dir(),
+        entry.resolve(),
+    )
+
+
+def _scan(projects_root: Path, claude_json: Path) -> tuple[list[Project], list[Path]]:
+    """Scan ``projects_root``; return the projects and the entries that did not answer.
+
+    Each filesystem probe runs through the bounded prober (TASK-586). The root and its
+    entries are probed before the trusted paths, so a trusted path under a hung entry
+    or a hung root is skipped without a wait of its own.
+    """
+    listing = _PROBER.map(_list_root, [projects_root])
+    if projects_root not in listing:
+        raise TimeoutError(f"projects_root {projects_root} did not answer (a hung mount?)")
+    # Check the name before any stat: a skipped name costs no probe.
+    candidates = [
+        entry
+        for entry in sorted(listing[projects_root], key=lambda p: p.name.lower())
+        if not entry.name.startswith(".") and is_valid_project_name(entry.name)
+    ]
+    probed = _PROBER.map(_probe_entry, candidates)
+    # Read and resolve the trusted set once for the whole scan, not once per project. A
+    # claude_json that does not answer trusts nothing (the deny direction).
+    trusted = _PROBER.map(_load_trusted_paths, [claude_json]).get(claude_json, set())
+    resolved_trusted = _resolve_trusted(trusted)
     projects: list[Project] = []
-    for entry in sorted(projects_root.iterdir(), key=lambda p: p.name.lower()):
-        if not entry.is_dir() or entry.name.startswith("."):
+    for entry in candidates:
+        probe = probed.get(entry)
+        if probe is None:  # not a directory, or a hung entry the prober left out
             continue
-        if not is_valid_project_name(entry.name):
-            continue
-        is_git_repo = (entry / ".git").exists()
+        is_git_repo, has_claude_md, has_claude_dir, resolved = probe
         projects.append(
             Project(
                 name=entry.name,
                 path=entry,
                 is_git_repo=is_git_repo,
-                has_claude_md=(entry / "CLAUDE.md").is_file(),
-                has_claude_dir=(entry / ".claude").is_dir(),
+                has_claude_md=has_claude_md,
+                has_claude_dir=has_claude_dir,
                 trust_state=_trust_state_against_resolved(
-                    entry.resolve(), resolved_trusted, is_git_repo=is_git_repo
+                    resolved, resolved_trusted, is_git_repo=is_git_repo
                 ),
             )
         )
+    return projects, [entry for entry in candidates if entry not in probed]
+
+
+def discover_projects(projects_root: Path, claude_json: Path = CLAUDE_JSON) -> list[Project]:
+    """Scan one level under projects_root; one Project per safe-named directory.
+
+    An entry that does not answer in time is left out of the result (TASK-586). A
+    ``projects_root`` that does not answer raises :class:`TimeoutError`, an ``OSError``
+    like a missing root. A caller that must see every project uses
+    :func:`discover_projects_complete` instead.
+    """
+    return _scan(projects_root, claude_json)[0]
+
+
+def discover_projects_complete(
+    projects_root: Path, claude_json: Path = CLAUDE_JSON
+) -> list[Project]:
+    """Like :func:`discover_projects`, but raise when any entry did not answer.
+
+    For a caller that treats the result as the complete set, such as the ghost reaper's
+    live set: a project left out there would read as "no live bridge" (fail open).
+    Raises :class:`TimeoutError` (an ``OSError``) that names the entries.
+    """
+    projects, unanswered = _scan(projects_root, claude_json)
+    if unanswered:
+        names = ", ".join(entry.name for entry in unanswered)
+        raise TimeoutError(f"projects under {projects_root} did not answer: {names}")
     return projects
+
+
+def unanswered_entries(projects_root: Path) -> list[Path]:
+    """Return the entries of ``projects_root`` that discovery skips as hung (no I/O).
+
+    A gate that must see every project name, such as the fork-ownership collision
+    check, adds these to the discovered projects so that a hung entry cannot let it
+    pass (fail closed).
+    """
+    stuck = [path for path in _PROBER.stuck_paths() if path.parent == projects_root]
+    # A slow entry that answered after the bound is no longer stuck, but the cached scan
+    # still leaves it out until the next rescan, so it still counts.
+    return list(dict.fromkeys([*stuck, *_DISCOVERY_CACHE.unanswered(projects_root)]))
 
 
 def _path_mtime(path: Path) -> float:
@@ -174,6 +402,18 @@ class _DiscoveryCache:
         self._lock = threading.Lock()
         # key -> (expires_at, root_mtime, claude_json_mtime, projects)
         self._entries: dict[tuple[str, str], tuple[float, float, float, list[Project]]] = {}
+        # key -> the entries the latest scan left out as hung (TASK-586)
+        self._unanswered: dict[tuple[str, str], list[Path]] = {}
+
+    def unanswered(self, projects_root: Path) -> list[Path]:
+        """Return the entries the latest cached scans of ``projects_root`` left out."""
+        with self._lock:
+            return [
+                path
+                for (root, _), paths in self._unanswered.items()
+                if root == str(projects_root)
+                for path in paths
+            ]
 
     def get(self, projects_root: Path, claude_json: Path) -> list[Project]:
         """Return cached projects when fresh, else rescan, cache, and return.
@@ -184,8 +424,11 @@ class _DiscoveryCache:
         cache stays a pure snapshot of the filesystem scan.
         """
         key = (str(projects_root), str(claude_json))
-        root_mtime = _path_mtime(projects_root)
-        json_mtime = _path_mtime(claude_json)
+        # Both stats run through the bounded prober in one lane. A hung projects_root
+        # reads as -1.0 here, and the scan below then raises without a second wait.
+        stamps = _PROBER.map(_path_mtime, [projects_root, claude_json])
+        root_mtime = stamps.get(projects_root, -1.0)
+        json_mtime = stamps.get(claude_json, -1.0)
         now = time.monotonic()
         with self._lock:
             entry = self._entries.get(key)
@@ -198,15 +441,17 @@ class _DiscoveryCache:
                 return [p.model_copy() for p in entry[3]]
         # Scan outside the lock — the fs work must not serialize concurrent callers
         # for *different* roots, and a duplicate scan on a race is harmless.
-        projects = discover_projects(projects_root, claude_json)
+        projects, unanswered = _scan(projects_root, claude_json)
         with self._lock:
             self._entries[key] = (now + self._ttl, root_mtime, json_mtime, projects)
+            self._unanswered[key] = unanswered
         return [p.model_copy() for p in projects]
 
     def clear(self) -> None:
         """Drop all cached entries (used by tests and after a mutating trust write)."""
         with self._lock:
             self._entries.clear()
+            self._unanswered.clear()
 
 
 _DISCOVERY_CACHE = _DiscoveryCache()

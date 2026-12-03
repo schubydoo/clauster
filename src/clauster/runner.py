@@ -77,6 +77,7 @@ from .discovery import (
     discover_projects_cached,
     invalidate_discovery_cache,
     is_valid_project_name,
+    unanswered_entries,
 )
 
 # Re-exported so ``from clauster.runner import _row_int`` (and the other row / pointer /
@@ -1203,10 +1204,13 @@ class SessionRunner:
             # exactly as they do for an ambiguous id prefix (#1099); the "project" kind tells
             # them the operator must retry with an id, not a longer string.
             return None, project_matches, "project"
-        if identity in self._discovered():
+        if identity in self._discovered() or identity in {
+            entry.name for entry in unanswered_entries(self._config.projects_root)
+        }:
             # Names a real project that simply has no bridge. `_discovered()` is cached
             # (short TTL + mtime-invalidated) and already runs on every poll_once, so this
-            # costs a dict lookup on the common path.
+            # costs a dict lookup on the common path. A project folder that discovery skips
+            # as hung (TASK-586) is still a project name, never an id prefix.
             return None, [], None
         if identity:
             # `if identity` guards the empty string, which prefixes EVERYTHING: without

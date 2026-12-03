@@ -671,3 +671,17 @@ def _fast_migrations(request, monkeypatch):
     # so patching only the `bootstrap` module would leave the real one in use there.
     monkeypatch.setattr(db_bootstrap, "upgrade_to_head", _templated_upgrade)
     monkeypatch.setattr(db_persistence, "upgrade_to_head", _templated_upgrade)
+
+
+@pytest.fixture(autouse=True)
+def _patient_discovery_prober(monkeypatch):
+    """Give discovery a fresh prober with a long bound for each test (TASK-586).
+
+    Production waits 1 s for a probe before it skips the path as hung. On a loaded CI
+    runner a healthy probe of a test's tmp dir must never reach that, or an unrelated
+    test loses a project at random. A fresh prober also keeps a stuck record of one test
+    out of the next. The hung-mount tests install their own prober with a short bound.
+    """
+    from clauster import discovery
+
+    monkeypatch.setattr(discovery, "_PROBER", discovery._BoundedProber(30.0))

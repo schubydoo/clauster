@@ -390,7 +390,7 @@ def test_live_dirs_includes_live_pointer_projects(monkeypatch, tmp_path):
 
     monkeypatch.setattr("clauster.inspector.list_working_sessions", lambda b: [])
     proj = Project(name="p", path=tmp_path / "p")
-    monkeypatch.setattr("clauster.discovery.discover_projects", lambda root: [proj])
+    monkeypatch.setattr("clauster.discovery.discover_projects_complete", lambda root: [proj])
     monkeypatch.setattr("clauster.pointers.pointer_for_project", lambda path: object())
     monkeypatch.setattr("clauster.pointers.is_live", lambda ptr: True)
     dirs = environments.live_bridge_directories("claude", tmp_path)
@@ -408,7 +408,7 @@ def test_live_dirs_skips_projects_without_a_live_pointer(monkeypatch, tmp_path):
     none_proj = Project(name="nopointer", path=tmp_path / "nopointer")
     dead_proj = Project(name="deadpointer", path=tmp_path / "deadpointer")
     monkeypatch.setattr(
-        "clauster.discovery.discover_projects", lambda root: [none_proj, dead_proj]
+        "clauster.discovery.discover_projects_complete", lambda root: [none_proj, dead_proj]
     )
     # None for the first project, a (dead) pointer for the second.
     monkeypatch.setattr(

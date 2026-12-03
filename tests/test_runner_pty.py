@@ -450,6 +450,35 @@ async def test_spawn_rejects_resume_session_id_when_transcript_dir_ambiguous(
 
 
 @_POSIX_ONLY
+async def test_spawn_fork_refused_when_the_colliding_project_is_hung(
+    runner_config, monkeypatch
+) -> None:
+    """A colliding folder that discovery skips as hung still refuses the fork (TASK-586).
+
+    ``foo_bar`` sits on a mount that does not answer, so discovery leaves it out. Its
+    path still sanitizes to the transcript dir of ``foo-bar``, so the gate must count it
+    and fail closed, not pass because the twin is missing from the project list.
+    """
+    from clauster.runner import InvalidSpawnOption
+
+    projects_root = runner_config[0].projects_root
+    (projects_root / "foo-bar").mkdir()
+    runner, _ = _pty_runner(runner_config)
+    uuid = "ddddeeee-ffff-4aaa-8bbb-ccccddddeeee"
+    _seed_transcript(runner_config, "foo-bar", uuid)
+    asked: list[Path] = []
+
+    def _unanswered(root: Path) -> list[Path]:
+        asked.append(root)
+        return [root / "foo_bar"]
+
+    monkeypatch.setattr("clauster.spawn_coordinator.unanswered_entries", _unanswered)
+    with pytest.raises(InvalidSpawnOption, match=r"ownership is ambiguous"):
+        await runner.spawn("foo-bar", resume_mode="pty", resume_session_id=uuid)
+    assert asked == [projects_root]
+
+
+@_POSIX_ONLY
 async def test_spawn_pty_resume_session_reaches_argv(runner_config) -> None:
     """A valid picked uuid rides the spawn to the bridge argv as --resume + --fork-session."""
     runner = SessionRunner(runner_config[0], claude_json=runner_config[1])  # config=standard
