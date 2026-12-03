@@ -3219,14 +3219,29 @@ whole save:</p>
   such as <code>mcpServers: {srv: {url: https://example.com/p?k=v}}</code>. Another
   example is <code>[a, ?b]</code>. Put the value in quotes. A <code>?</code> followed by a space at
   the start of an entry, such as <code>[? a]</code>, is a key to both and is accepted.</li>
+<li>An anchor (<code>&amp;name</code>) or an alias (<code>*name</code>) whose name is followed by <code>:</code>,
+  <code>?</code>, <code>%</code>, <code>@</code> or a backquote, such as <code>description: &amp;https://x/a hello</code>.
+  YAML 1.1 ends the name at that character, and YAML 1.2 keeps the character
+  in the name. So YAML 1.1 reads <code>://x/a hello</code> and Claude Code reads <code>hello</code>.
+  Put a space after the name, or quote the value.</li>
 </ul>
 <p>A tab between the words of an unquoted value, or between an unquoted value and
-its <code>#</code> comment, saves. Clauster reads it as YAML 1.2 does. The editor views
-still show such a frontmatter as one that does not load. If it can hold a URL,
-a server or a hook, every line of it shows as <code>********</code>. A Skills save of that
-view keeps the stored lines. A Subagents save of that view is refused, so type
-the real values. For a subagent file with such a tab, the parsed frontmatter
-and the list description stay empty.</p>
+its <code>#</code> comment, saves. A tab after the <code>|</code> or <code>&gt;</code> of a block value, such as
+<code>name: |</code>, a tab, then the value on the next lines, saves too. Clauster reads
+both as YAML 1.2 does. The editor views still show such a frontmatter as one
+that does not load. If it can hold a URL, a server or a hook, every line of it
+shows as <code>********</code>. The Subagents view does the same if the frontmatter can
+have an <code>env</code> field, because an <code>env</code> value is always masked. It also does this
+if Clauster cannot tell, for example a key written with an escape. A frontmatter
+with such a tab is a case it cannot tell: if any text in it contains <code>env</code>, such
+as the word "environment", every line shows as <code>********</code>. A Skills save
+of that view keeps the stored lines. A
+Subagents save of that view is refused, so type the real values. For a subagent
+file with such a tab, the parsed frontmatter stays empty. The Subagents list
+shows its description. The list masks that description as it masks any other
+description. It also masks secret shapes inside the text, for example the
+password in a URL. It does not mask the whole line as the editor view can. If
+such a file uses an alias (<code>*name</code>), its list description stays empty.</p>
 <p>Some frontmatter is not valid YAML, but Claude Code still reads it, and so does
 Clauster. When the first parse fails, Claude Code parses a changed copy of the
 frontmatter. In that copy, a top-level <code>key: value</code> line gets its value in
