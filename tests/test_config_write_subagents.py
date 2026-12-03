@@ -3566,6 +3566,19 @@ def test_the_env_check_reads_the_composed_keys(header: str, expected: bool) -> N
     assert sub._may_hold_env(header) is expected
 
 
+def test_the_env_check_masks_a_header_over_the_cap_without_parsing_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review on this branch: the Skills view masks such a header whole without a parse, so
+    # a parse here costs seconds for the same view.
+    def no_parse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("parsed a header over the cap")
+
+    monkeypatch.setattr(sub.yaml, "compose", no_parse)
+    header = "name: a\n" + "k: v\n" * (sub.MAX_FILE_BYTES // 4)
+    assert sub._may_hold_env(header) is True
+
+
 def test_a_credential_url_inside_a_tab_description_is_masked(tmp_path: Path) -> None:
     # The line masks hide the credential that `redact_secrets` leaves in the middle of a
     # value. Only the password is checked, not the exact view: the TASK-572 mask of the

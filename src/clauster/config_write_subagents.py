@@ -120,6 +120,7 @@ from .config_write_permissions import RECOGNIZED_MODES, is_bypass_mode
 from .config_write_settings import _orphan_sentinel_path
 from .config_write_skills import (
     _BINARY_TAG,
+    MAX_FILE_BYTES,
     _mask_header_values,
     _masked_whole,
     _merge_line_views,
@@ -1941,8 +1942,12 @@ def _may_hold_env(header: str) -> bool:
     text is ``env`` in any case, or that is tagged ``binary``. The composed keys are trusted
     only where PyYAML reads the structure Claude Code reads, under the checks
     :func:`~clauster.config_write_skills._mask_header_values` applies. A header that fails
-    one of them, or does not compose, counts as holding the field (fail closed).
+    one of them, or does not compose, counts as holding the field (fail closed). So does a
+    header over :data:`~clauster.config_write_skills.MAX_FILE_BYTES`, without being parsed:
+    the Skills view masks it whole too.
     """
+    if len(header.encode("utf-8")) > MAX_FILE_BYTES:
+        return True
     if _ENV_SPELLING_RE.search(header) is None and not any(
         "%" in word[word.index("!") :] for word in header.split() if "!" in word
     ):
