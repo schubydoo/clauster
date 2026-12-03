@@ -302,8 +302,8 @@ is not secret-named either. These `args` forms are masked:
   `Authorization: ********`.
 - A URL with a user name or password anywhere in an item: its
   `scheme://user:password` part shows as `********`, and the `@` and the host
-  stay visible. On the MCP
-  tab, an item that starts with such a URL shows as one `********`.
+  stay visible. On the MCP tab, an item that starts with such a URL shows as
+  one `********`.
 - An item that holds a known token shape, such as a GitHub token (`ghp_...`) or
   an `sk-...` key, also with no flag: the whole item shows as `********`.
 
@@ -667,9 +667,10 @@ Each field is masked as the tab that owns its shape masks it:
   or list and a `hooks` mapping, a value that holds such a URL anywhere, such as
   `model: see https://user:pw@host/x`, shows as one `********`. This includes a
   value written as `!!binary`. The `description` in the list of subagents is
-  masked in the same way. Inside `mcpServers` and `hooks`, only the rules of
-  their own tabs apply. So a `command` with such a URL after other text, such as
-  `curl https://user:pw@host/x`, shows in clear. Do not put a secret there.
+  masked in the same way. Inside an `mcpServers` mapping or list and a `hooks`
+  mapping, only the rules of their own tabs apply. So a `command` with such a
+  URL after other text, such as `curl https://user:pw@host/x`, shows in clear.
+  Do not put a secret there.
 
 The Markdown body after the frontmatter is never masked or changed. Comments in
 the frontmatter are not masked either. Do not put a secret in the body or in a
