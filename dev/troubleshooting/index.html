@@ -2881,7 +2881,10 @@ checks this before it starts the session, so no <code>claude</code> process runs
 <p><strong>Most likely cause:</strong> the <code>claude</code> process exited unexpectedly. The bridge
 logs its failure reason to its debug file before exiting, and a spawn that
 fails outright also captures a stderr tail — so the card's log view (or the
-on-disk log) usually names the cause.</p>
+on-disk log) usually names the cause. When a standard bridge dies before it
+registers, the card shows the tail of what it wrote to stderr, for example a
+409 because a terminal <code>claude remote-control</code> on this device already serves
+its environment.</p>
 <h3 id="spawn-of-failed-to-launch">"spawn of ... failed to launch"<a class="headerlink" href="#spawn-of-failed-to-launch" title="Permanent link">&para;</a></h3>
 <p><strong>What you see</strong> (server log): <code>spawn of &lt;name&gt; failed to launch: ...</code>
 (or <code>pty spawn of &lt;name&gt; failed to launch: ...</code> for an Interactive Session).</p>

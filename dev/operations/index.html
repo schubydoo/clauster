@@ -2314,7 +2314,12 @@ over a WebSocket to the dashboard's live log view.</p>
   before exiting, so a <code>crashed</code> card's log tail (or the on-disk file) usually
   shows the cause. A spawn that fails outright also captures a tail of the
   bridge's stdout/stderr so the UI can show <em>why</em> instead of a bare "Failed to
-  start". <code>clauster logs &lt;instance&gt;</code> reads a dead bridge's log too, so you do not
+  start". A standard bridge that dies while it starts up shows the same tail on
+  its card, also when it ends Crashed or Stopped. That stdout/stderr goes to
+  <code>&lt;label&gt;-&lt;timestamp&gt;-&lt;seq&gt;.stderr.log</code>. Clauster holds this file under a
+  fixed size cap. <a href="../privacy/#at-rest-inventory">The privacy page</a> lists the
+  cap and its limits.
+  <code>clauster logs &lt;instance&gt;</code> reads a dead bridge's log too, so you do not
   have to find the file yourself — see <a href="../reference/cli/#reading-a-stopped-or-crashed-bridges-log">reading a stopped or crashed bridge's
   log</a>.</li>
 <li><strong>For a Crashed bridge whose session is still running</strong> — a session child can

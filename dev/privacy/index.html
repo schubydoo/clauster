@@ -1496,7 +1496,7 @@ configured value if you changed it.</p>
 <td>Bridge stderr</td>
 <td><code>~/.clauster/logs/&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.stderr.log</code></td>
 <td>The bridge's stdout/stderr (startup and controller-auth errors the <code>--debug-file</code> does not capture).</td>
-<td>Same <code>logs/</code> directory; cleaned up alongside the bridge logs.</td>
+<td>Same <code>logs/</code> directory; cleaned up alongside the bridge logs. Capped at a fixed 1 MiB while the bridge runs (not configurable): the status screen of the bridge redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of full lines and adds a note. The bridge writes its new output after the note. The cap applies only to a file that starts with Clauster's <code>[clauster] stdout and stderr of this bridge</code> line. A Clauster without the cap wrote no such line, so a bridge that it started keeps a file that grows until the bridge stops. Only the running Clauster service cuts a file, and not while the bridge is still starting up.</td>
 </tr>
 <tr>
 <td>Private raw log</td>
