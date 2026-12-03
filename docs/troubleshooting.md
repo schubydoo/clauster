@@ -500,14 +500,15 @@ The same bound applies to these cases:
   `projects_root`. Clauster leaves that session out of the dashboard counts until
   the folder answers. It does not show the session as external, does not offer to
   adopt it, and does not take it as a reason to remove a stopped card.
-- If the folder of a live standard bridge does not answer, **Start** and **Adopt**
-  for that project fail with `did not answer (a hung mount?); try again when it
-  answers`. Clauster does not start a second bridge beside the live one.
-- `clauster doctor` and the dashboard checks show `projects_root did not answer
-  within 1.0s (a hung mount?)` when `projects_root` hangs. A config load and a
-  config write fail with the same message. So if `projects_root` hangs when
-  Clauster starts, Clauster does not start. Under the `install-service` unit,
-  systemd starts it again after 5 seconds.
+- If the folder of a live standard bridge does not answer, **Start**, **Resume** and
+  **Adopt** for that project fail with `did not answer (a hung mount?); try again
+  when it answers`. Clauster does not start a second bridge beside the live one.
+- If `projects_root` hangs, the `config` row of `clauster doctor` and of the
+  dashboard checks fails with `invalid config:` and the message `projects_root did
+  not answer within 1.0s (a hung mount?)`. A config load and a config write fail
+  with the same message. So if `projects_root` hangs when Clauster starts, Clauster
+  does not start. Under the `install-service` unit, systemd starts it again after
+  5 seconds.
 
 **Fix:**
 

@@ -253,6 +253,7 @@ async def test_prune_project_cwd_on_a_hung_folder_is_bounded_on_the_loop(
 
 def _prune_setup(runner_config, monkeypatch) -> tuple[SessionRunner, RemoteControlInstance]:
     """Return a runner with a STOPPED alpha card and an unmanaged bridge's session at alpha."""
+    _fresh_prober(monkeypatch)
     config = runner_config[0]
     alpha = config.projects_root / "alpha"
     runner = _poll_runner(runner_config, monkeypatch, lambda *a, **k: [_session(20, alpha)])
@@ -280,10 +281,11 @@ async def test_each_prune_guard_alone_keeps_the_card(runner_config, monkeypatch,
 
     runner, card = _prune_setup(runner_config, monkeypatch)
     real = poll_loop.resolve_paths
+    loop_thread = threading.get_ident()  # the event loop runs this test's coroutine
 
     def _resolve(paths):
         answers = real(paths)
-        in_worker = threading.current_thread() is not threading.main_thread()
+        in_worker = threading.get_ident() != loop_thread
         return {} if in_worker == (unanswered_in == "evidence worker") else answers
 
     monkeypatch.setattr(poll_loop, "resolve_paths", _resolve)
@@ -384,7 +386,7 @@ def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch,
         release.set()
 
 
-@pytest.mark.parametrize("side", ["bridge cwd", "both"])
+@pytest.mark.parametrize("side", ["bridge cwd", "project folder", "both"])
 async def test_reattach_take_over_refuses_a_hung_folder(
     runner_config, tmp_path, monkeypatch, side
 ):
@@ -399,11 +401,12 @@ async def test_reattach_take_over_refuses_a_hung_folder(
     proj = runner._resolve_project("alpha")
     hung = tmp_path / "mnt" / "hung"
     hung.mkdir(parents=True)
-    bridge_cwd = hung if side == "bridge cwd" else proj.path
+    bridge_cwd = proj.path if side == "both" else hung
+    held = {proj.path} if side == "project folder" else {bridge_cwd}
     monkeypatch.setattr("clauster.pointers.pointer_for_project", lambda path: _FakePtr())
     monkeypatch.setattr("clauster.runner.procutil.is_live_standard_bridge", lambda *a, **k: True)
     monkeypatch.setattr("clauster.runner.procutil.proc_cwd", lambda pid: bridge_cwd)
-    release, calls = _hold(monkeypatch, type(hung), "resolve", {bridge_cwd})
+    release, calls = _hold(monkeypatch, type(hung), "resolve", held)
 
     async def _refused() -> None:
         with pytest.raises(BridgeFolderUnanswered, match="did not answer"):
@@ -449,6 +452,8 @@ async def test_standard_spawn_refuses_while_the_live_bridge_folder_hangs(
         with pytest.raises(BridgeFolderUnanswered):
             await runner.spawn_detailed("alpha")
         assert runner.get_instance_for_project("alpha") is None
+        # The refusal releases the spawn lock, so a retry is not blocked.
+        assert not runner._spawn_lock_for("alpha").locked()
     finally:
         release.set()
 
