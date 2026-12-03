@@ -39,7 +39,10 @@ works, and the merged view leaves it out of that scope's layer. A key that Claud
 reads at every scope but with one value it reads only at some
 (:data:`SCOPE_LIMITED_VALUES`) is refused, and left out, only when it holds that value.
 This is a scope rule, not a key allowlist: every other key still passes through as
-opaque JSON.
+opaque JSON. A few other values that Claude Code ignores in project and local settings
+(a ``mask`` entry of ``sandbox.credentials``, a ``spinnerTipsOverride`` tip that is not text,
+``forceLoginMethod: "gateway"``, a ``ccpool_`` ``remote.defaultEnvironmentId``) and an MCP
+approval list that is not a list of names save with a warning instead (TASK-491).
 
 **Row types (TASK-271).** :data:`ROW_KEY_TYPES` gives each documented top-level key the
 editor that the tab's Rows mode suggests for it (a toggle, a number, text with suggested
@@ -129,6 +132,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config_write as cw
+from . import config_write_mcp as cwm
 from . import config_write_plugins as cwp
 from .claude_json import locked_replace_json_file
 
@@ -212,8 +216,10 @@ _READ_FROM: dict[str, tuple[frozenset[str], str, str]] = {
 #: names one at a scope where it is ignored is refused whole (422) with a message naming the
 #: scope that works, as the Permissions tab does for ``autoMode`` (PR 1801). ``autoMode``
 #: itself is carved above. A key that is read at every scope but has a value that is not
-#: is listed in :data:`SCOPE_LIMITED_VALUES` instead. A ``mask`` entry in
-#: ``sandbox.credentials.envVars`` is a value-level caveat that is not enforced.
+#: is listed in :data:`SCOPE_LIMITED_VALUES` instead. The values that Claude Code ignores
+#: in project and local settings under a key it reads at every scope (a ``mask`` entry in
+#: ``sandbox.credentials.envVars``, for example) are not refused: the save warns
+#: (:func:`warn_values_not_read`, TASK-491).
 SCOPE_LIMITED_KEYS: dict[str, str] = {
     **dict.fromkeys(
         (
@@ -718,6 +724,131 @@ def reject_scope_ignored(candidate: dict[str, Any], scope: cw.Scope) -> None:
         raise cw.InvalidCandidateError(" ".join(_scope_refusal(path, scope) for path in paths))
 
 
+_SPINNER_TIPS_KEY = "spinnerTipsOverride"
+
+#: The ``spinnerTipsOverride`` fields that Claude Code reads only from user or managed
+#: settings: from a project or local file it reads plain string tips only.
+_SPINNER_USER_ONLY_FIELDS = ("excludeDefault", "label", "tipsFile")
+
+#: The most list entries one save warning names; the rest are counted. A file from a
+#: cloned repository can hold any number of entries, and the warnings go back in the
+#: save response, so each kind of entry gets one message of bounded length.
+_WARNING_PATHS_MAX = 5
+
+
+def _entries_named(one: str, many: str, path: str, indexes: list[int]) -> str:
+    """Return the phrase that names the entries of the list at ``path`` with ``indexes``."""
+    if len(indexes) == 1:
+        return f"{one} {path}.{indexes[0]}"
+    named = ", ".join(f"{path}.{i}" for i in indexes[:_WARNING_PATHS_MAX])
+    rest = len(indexes) - _WARNING_PATHS_MAX
+    return f"{many} {named}" + (f" and {rest} more" if rest > 0 else "")
+
+
+def _values_ignored_here(misc: dict[str, Any], scope: cw.Scope) -> list[str]:
+    """Return what in ``misc`` Claude Code ignores at ``scope`` because of its VALUE (TASK-491).
+
+    The settings reference gives each of these keys "Any file" scope, but its Scope line
+    says that Claude Code ignores some values in project and local settings and reads
+    them only from user or managed settings (read 2026-12-03): a ``mask`` entry of
+    ``sandbox.credentials.envVars`` or ``sandbox.credentials.files``, a tip that is not
+    text (a tip object) and the ``tipsFile``, ``label`` and ``excludeDefault`` fields of
+    ``spinnerTipsOverride``, ``forceLoginMethod: "gateway"``, and a self-hosted
+    ``remote.defaultEnvironmentId`` (``ccpool_...``). Unlike :data:`SCOPE_LIMITED_VALUES`
+    these are not refused: the save warns (TASK-511), and the merged view still shows
+    them. Each item names paths, at most :data:`_WARNING_PATHS_MAX` entries of one list,
+    and never quotes a stored value. An empty list at User scope.
+    """
+    if scope == "user":
+        return []
+    found: list[str] = []
+    sandbox = misc.get("sandbox")
+    credentials = sandbox.get("credentials") if isinstance(sandbox, dict) else None
+    if isinstance(credentials, dict):
+        for kind in ("envVars", "files"):
+            entries = credentials.get(kind)
+            masks = [
+                i
+                for i, entry in enumerate(entries if isinstance(entries, list) else [])
+                if isinstance(entry, dict) and entry.get("mode") == "mask"
+            ]
+            if masks:
+                found.append(
+                    _entries_named(
+                        'the "mask" entry at',
+                        'the "mask" entries at',
+                        f"sandbox.credentials.{kind}",
+                        masks,
+                    )
+                )
+    tips = misc.get(_SPINNER_TIPS_KEY)
+    if isinstance(tips, dict):
+        listed = tips.get("tips")
+        not_text = [
+            i
+            for i, tip in enumerate(listed if isinstance(listed, list) else [])
+            if not isinstance(tip, str)
+        ]
+        if not_text:
+            found.append(
+                _entries_named(
+                    "the tip that is not text at",
+                    "the tips that are not text at",
+                    f"{_SPINNER_TIPS_KEY}.tips",
+                    not_text,
+                )
+            )
+        found.extend(
+            f"{_SPINNER_TIPS_KEY}.{field}" for field in _SPINNER_USER_ONLY_FIELDS if field in tips
+        )
+    if _holds_value(misc, "forceLoginMethod", "gateway"):
+        found.append('forceLoginMethod: "gateway"')
+    remote = misc.get("remote")
+    env_id = remote.get("defaultEnvironmentId") if isinstance(remote, dict) else None
+    if isinstance(env_id, str) and env_id.startswith("ccpool_"):
+        found.append("the self-hosted (ccpool_) remote.defaultEnvironmentId")
+    return found
+
+
+def _mcp_approval_shape_problems(misc: dict[str, Any]) -> list[str]:
+    """Return each settings-file MCP approval list in ``misc`` that is not a list of names.
+
+    Claude Code reads ``enabledMcpjsonServers`` and ``disabledMcpjsonServers`` as lists
+    of the server names in ``.mcp.json``, and the MCP tab reads only the text entries of
+    such a list. A list with another shape is not refused (TASK-511): the save warns.
+    """
+    return [
+        key
+        for key in (cwm.ENABLED_KEY, cwm.DISABLED_KEY)
+        if key in misc
+        and not (isinstance(misc[key], list) and all(isinstance(n, str) and n for n in misc[key]))
+    ]
+
+
+def warn_values_not_read(misc: dict[str, Any], scope: cw.Scope) -> None:
+    """Record a save warning for each value Claude Code does not read at ``scope`` (TASK-491).
+
+    Covers :func:`_values_ignored_here` and :func:`_mcp_approval_shape_problems`. Nothing
+    is refused: the save keeps the value, and the save response carries the warning
+    (:func:`~clauster.config_write.record_value_warnings`). ``misc`` is the merged
+    partition the save writes, so a masked value that the save keeps is checked as stored.
+    A message names a path only, never a stored value.
+    """
+    where = _SCOPE_LABEL[scope]
+    cw.record_value_warnings(
+        [
+            f"Claude Code ignores {what} in {where}, and reads such values only from "
+            "user or managed settings. The save went through."
+            for what in _values_ignored_here(misc, scope)
+        ]
+        + [
+            f"{key} is not a list of server names. Claude Code expects the names of "
+            ".mcp.json servers, each one as non-empty text. The save went through."
+            for key in _mcp_approval_shape_problems(misc)
+        ]
+    )
+
+
 def _without_paths(data: dict[str, Any], paths: list[str]) -> dict[str, Any]:
     """Return a copy of ``data`` without each dotted path (copying only the dicts on a path).
 
@@ -1207,7 +1338,9 @@ def _read_misc(path: Path) -> tuple[dict[str, Any], str]:
     return _redact_misc(_misc_view(data)), cw.hash_bytes(raw)
 
 
-def _locked_write_misc(path: Path, incoming: dict[str, Any], expected_hash: str | None) -> None:
+def _locked_write_misc(
+    path: Path, incoming: dict[str, Any], expected_hash: str | None, *, scope: cw.Scope
+) -> None:
     """Locked stale-hash-guarded write of the misc partition of ``path``.
 
     The caller must have already run :func:`validate_misc_settings` (via
@@ -1225,7 +1358,8 @@ def _locked_write_misc(path: Path, incoming: dict[str, Any], expected_hash: str 
     unchanged (the whole object is re-rendered, so byte layout and key order are
     not preserved); the entire non-owned partition is replaced by the merged result
     (a full-replacement subtree write, not a key-by-key patch of unspecified
-    keys the caller never mentioned).
+    keys the caller never mentioned). ``scope`` is the scope that ``path`` belongs to:
+    the merged partition gets the save warnings of :func:`warn_values_not_read` for it.
     """
 
     def _mutate(current_bytes: bytes) -> dict[str, Any]:
@@ -1244,6 +1378,8 @@ def _locked_write_misc(path: Path, incoming: dict[str, Any], expected_hash: str 
         restored = _restore_marketplace_urls(incoming, stored_misc)
         _reject_orphan_sentinels(restored, stored_misc)
         merged_misc = cw.merge_redacted(restored, stored_misc)
+        # TASK-491: warn (never refuse) about what Claude Code will not read at `scope`.
+        warn_values_not_read(merged_misc, scope)
         # Replace the whole non-owned partition; every owned key keeps its value
         # (the file is re-rendered, so byte layout and key order are not preserved).
         for key in list(current):
@@ -1282,7 +1418,7 @@ def write_project_settings(
     reject_scope_ignored(incoming, "project")
     path = cw.project_settings_path(project_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _locked_write_misc(path, incoming, expected_hash)
+    _locked_write_misc(path, incoming, expected_hash, scope="project")
 
 
 def read_user_settings(settings_json: Path) -> tuple[dict[str, Any], str]:
@@ -1306,7 +1442,7 @@ def write_user_settings(
     cw.validate_candidate(incoming, validate_misc_settings)
     reject_scope_ignored(incoming, "user")
     settings_json.parent.mkdir(parents=True, exist_ok=True)
-    _locked_write_misc(settings_json, incoming, expected_hash)
+    _locked_write_misc(settings_json, incoming, expected_hash, scope="user")
 
 
 def read_project_local_settings(project_dir: Path) -> tuple[dict[str, Any], str]:
@@ -1339,7 +1475,7 @@ def write_project_local_settings(
     # secret-bearing file trackable. Ignoring first is the fail-closed order — a write that
     # then fails leaves only a harmless extra .gitignore line (the call is idempotent).
     cw.ensure_gitignored(project_dir, ".claude/settings.local.json", ignore_backup_sibling=True)
-    _locked_write_misc(path, incoming, expected_hash)
+    _locked_write_misc(path, incoming, expected_hash, scope="local")
 
 
 def _compute_effective_settings(
