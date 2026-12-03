@@ -621,6 +621,8 @@ _CLI_PARSED_VALUES: list[tuple[str, object]] = [
     ("effort", "med"),  # the CLI's alias for medium
     ("effort", "3 tokens"),  # parseInt: 3
     ("effort", 2.5),  # stringified, then parseInt: 2
+    ("effort", ["high"]),  # String([high]) is "high" (TASK-574)
+    ("effort", ["3"]),  # "3": 3
     ("isolation", "remote"),
     ("maxTurns", "5"),
     ("maxTurns", " 7 "),
@@ -921,7 +923,7 @@ def test_validate_frontmatter_accepts_well_formed_env() -> None:
         {"name": "x", "description": "d", "effort": ""},
         {"name": "x", "description": "d", "effort": True},
         {"name": "x", "description": "d", "effort": None},
-        {"name": "x", "description": "d", "effort": ["high"]},
+        {"name": "x", "description": "d", "effort": ["high", "low"]},  # "high,low": no level
         {"name": "x", "description": "d", "background": "yes"},
         {"name": "x", "description": "d", "background": "True"},  # the CLI compares exactly
         {"name": "x", "description": "d", "background": 1},
@@ -3283,13 +3285,59 @@ def test_the_javascript_compat_helpers_are_one_shared_copy() -> None:
         assert getattr(sk, name) is helper, name
 
 
-@pytest.mark.parametrize("value", [["high"], ["high", "low"], {"a": 1}, [None]])
-def test_effort_still_refuses_a_list_or_a_mapping(value: object) -> None:
-    # The shared reader joins a list, as the CLI's does (`[high]` is high); this surface
-    # reads the scalar YAML types only, as it did before the helpers moved.
+@pytest.mark.parametrize(
+    "value",
+    [
+        ["high", "low"],  # "high,low"
+        ["banana"],  # a word in a list is not a suggestion: the CLI reads nothing from it
+        ["ultracode"],  # the agent-file loader has no ultracode alias
+        [],  # ""
+        [None],  # ""
+        [{"a": 1}],  # "[object Object]"
+        {"a": 1},
+        [True],  # "true"
+    ],
+)
+def test_effort_refuses_a_list_or_a_mapping_the_cli_reads_nothing_from(value: object) -> None:
     with pytest.raises(cw.InvalidCandidateError, match="must be one of"):
         sub._validate_effort(value, "frontmatter 'effort'")
-    assert cw.cli_effort(["high"]) == "high"
+
+
+# --- TASK-574: a list effort is read as the CLI reads it ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("spelling", "reading"),
+    [
+        ("[high]", "high"),
+        ("[High]", "high"),
+        ("[med]", "medium"),
+        ("[3]", 3),
+        ("[[high]]", "high"),  # a nested list joins too
+        ("['1e3']", 1),  # the text "1e3": parseInt reads 1, in both YAML versions
+    ],
+)
+def test_an_effort_list_saves_and_reads_back_as_the_cli_reads_it(
+    tmp_path: Path, spelling: str, reading: object
+) -> None:
+    # The 2.1.335 agent-file loader reads `effort` with String(value) for anything that is
+    # not a number, so a one-item list is its item.
+    content = _content(effort=spelling)
+    sub.write_project_agent(tmp_path, "my-agent", content, None)
+    doc = sub.read_project_agent(tmp_path, "my-agent")
+    assert doc["content"] == content
+    assert sub._cli_effort(doc["frontmatter"]["effort"]) == reading
+    sub.write_project_agent(tmp_path, "my-agent", doc["content"], doc["hash"])  # saves again
+
+
+@pytest.mark.parametrize("spelling", ["[010]", "[1e3]", "[0o17]", "[yes]"])
+def test_an_effort_list_item_the_yaml_versions_read_differently_is_refused(
+    spelling: str,
+) -> None:
+    # String([1e3]) is "1000" to the CLI and "1e3" (parseInt: 1) to PyYAML; the shared seam
+    # refuses such a nested value before the effort check reads it.
+    with pytest.raises(cw.InvalidCandidateError, match="nested value"):
+        sub.validate_agent_content(_content(effort=spelling))
 
 
 # --- TASK-485: values the CLI's YAML 1.2 reads differently from PyYAML -----------------------
@@ -3319,6 +3367,57 @@ def test_an_effort_that_yaml_1_2_cannot_hold_is_refused() -> None:
 @pytest.mark.parametrize("spelling", ["1e3", "!!str 1e3", "'1e3'", "high", "0o17"])
 def test_an_effort_both_yaml_versions_read_saves(spelling: str) -> None:
     sub.validate_agent_content(_content(effort=spelling))  # no raise
+
+
+def _with_description(spelling: str) -> str:
+    return f"---\nname: my-agent\ndescription: {spelling}\n---\nYou are a helper.\n"
+
+
+@pytest.mark.parametrize(
+    "spelling", ["1e3", "1E3", "-1E3", "+1e3", "0o17", "+.5e-3", "1e3 # a comment", "\n  1e3"]
+)
+def test_a_description_that_yaml_1_2_reads_as_a_number_is_refused(spelling: str) -> None:
+    # TASK-579: text to PyYAML, a number to the CLI's YAML 1.2. The 2.1.335 agent-file
+    # loader skips a subagent whose description is not text, so the file would not load.
+    with pytest.raises(cw.InvalidCandidateError) as excinfo:
+        sub.validate_agent_content(_with_description(spelling))
+    message = str(excinfo.value)
+    assert "'description' is a number" in message
+    assert 'quote it, as in description: "1e3"' in message
+    # Every example the hint names is another type to YAML 1.2 too (`yes` is text there).
+    assert "such as 10, 1e3, 0o17, true and null, as other types" in message
+
+
+def test_a_merged_description_that_yaml_1_2_reads_as_a_number_is_refused() -> None:
+    content = "---\nname: my-agent\n<<: {description: 1e3}\n---\nYou are a helper.\n"
+    with pytest.raises(cw.InvalidCandidateError, match="'description' is a number"):
+        sub.validate_agent_content(content)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["'1e3'", '"0o17"', "!!str 1e3", "! 1e3", ">-\n  1e3", "1e3 words", "0o", "0xG"],
+)
+def test_a_description_that_is_text_to_both_yaml_versions_saves(spelling: str) -> None:
+    sub.validate_agent_content(_with_description(spelling))  # no raise
+
+
+@pytest.mark.parametrize("spelling", ["10", "1.5", "0x1F", "010", "yes", "null", "~"])
+def test_a_description_that_pyyaml_reads_as_another_type_gets_the_hint(spelling: str) -> None:
+    # `yes` is text to the CLI's YAML 1.2 but a boolean to PyYAML, so it is refused here
+    # (stricter than the CLI, as before); quoting it saves either way.
+    with pytest.raises(cw.InvalidCandidateError) as excinfo:
+        sub.validate_agent_content(_with_description(spelling))
+    message = str(excinfo.value)
+    assert message.startswith("frontmatter 'description' must be a non-empty string. ")
+    assert 'quote it, as in description: "1e3"' in message
+
+
+@pytest.mark.parametrize("spelling", ["''", "[a]", "{a: 1}"])
+def test_an_empty_or_container_description_gets_no_quoting_hint(spelling: str) -> None:
+    with pytest.raises(cw.InvalidCandidateError) as excinfo:
+        sub.validate_agent_content(_with_description(spelling))
+    assert str(excinfo.value) == "frontmatter 'description' must be a non-empty string"
 
 
 def test_a_tab_inside_a_value_saves_and_reads_back(tmp_path: Path) -> None:
