@@ -448,10 +448,10 @@ except the keys that another tab writes. These are `permissions` and `autoMode`
 (the Permissions tab), `hooks` (the Hooks tab), `enabledPlugins` (the Plugins
 tab) and `skillOverrides` (the Skills tab). A save that names one of them is
 refused (`422`), and the error names the tab to use. The Settings tab does not
-show these keys, and a Settings save keeps their stored values. Clauster refuses
-a wrong shape of `env` only. Some other values save with a warning (see below).
-It does not run or interpret any value. Claude
-Code reads the values when a session starts. A save whose objects and lists nest
+show these keys, and a Settings save keeps their stored values. Of the value
+shapes, Clauster refuses only a wrong shape of `env`. Some other values save with
+a warning (see below). Clauster does not run or interpret any value. Claude Code
+reads the values when a session starts. A save whose objects and lists nest
 more than 64 levels deep is refused (`422`, "settings is nested too deeply"). The
 settings object itself is level 1.
 
@@ -570,9 +570,10 @@ entries and counts the others:
 To make one of these values take effect, move it to User scope. The warning
 shows only when you save the file, and each save of a file that still holds the
 value shows it again. The merged view still shows these values.
-The save also warns when `enabledMcpjsonServers` or `disabledMcpjsonServers` is
-not a list of server names as text, at every scope. The MCP tab reads only the
-text entries of such a list.
+
+At every scope, the save also warns when `enabledMcpjsonServers` or
+`disabledMcpjsonServers` is not a list of server names, each one non-empty text.
+The save is not refused. The MCP tab reads only the text entries of such a list.
 
 Some keys are Desktop-only: only Claude Desktop reads them, and the Claude Code
 CLI ignores them. The tab keeps the scope that the settings reference gives

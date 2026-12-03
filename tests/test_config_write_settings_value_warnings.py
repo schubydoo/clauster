@@ -34,15 +34,15 @@ _URL = "/api/config-write/settings"
 _IGNORED_OUTSIDE_USER: list[tuple[dict[str, Any], str]] = [
     (
         {"sandbox": {"credentials": {"envVars": [{"name": "GH_TOKEN", "mode": "mask"}]}}},
-        'the "mask" entry sandbox.credentials.envVars.0',
+        'the "mask" entry at sandbox.credentials.envVars.0',
     ),
     (
         {"sandbox": {"credentials": {"files": [{"path": "~/.netrc", "mode": "mask"}]}}},
-        'the "mask" entry sandbox.credentials.files.0',
+        'the "mask" entry at sandbox.credentials.files.0',
     ),
     (
         {"spinnerTipsOverride": {"tips": ["plain", {"text": "rich"}]}},
-        "the tip that is not text spinnerTipsOverride.tips.1",
+        "the tip that is not text at spinnerTipsOverride.tips.1",
     ),
     ({"spinnerTipsOverride": {"tipsFile": "tips.txt"}}, "spinnerTipsOverride.tipsFile"),
     ({"spinnerTipsOverride": {"label": "Tip"}}, "spinnerTipsOverride.label"),
@@ -114,7 +114,7 @@ def test_the_mcp_shape_warning_is_given_at_every_scope(scope: str) -> None:
         cws.warn_values_not_read({"disabledMcpjsonServers": "fs"}, scope)  # type: ignore[arg-type]
     assert warnings == [
         "disabledMcpjsonServers is not a list of server names. Claude Code expects the "
-        "names of .mcp.json servers, each one as text. The save keeps it."
+        "names of .mcp.json servers, each one as non-empty text. The save went through."
     ]
 
 
@@ -125,8 +125,8 @@ def test_a_warning_names_the_file_and_never_quotes_the_value() -> None:
         )
     assert warnings == [
         "Claude Code ignores the self-hosted (ccpool_) remote.defaultEnvironmentId in local "
-        "settings (.claude/settings.local.json): it reads that only from user or managed "
-        "settings. The save keeps it."
+        "settings (.claude/settings.local.json), and reads such values only from user or "
+        "managed settings. The save went through."
     ]
     assert "privatepoolname" not in warnings[0]
 
@@ -175,8 +175,8 @@ def test_a_stored_mask_entry_resent_masked_still_warns(
     with cw.collect_value_warnings() as warnings:
         write(tmp_path, shown, file_hash)
     assert warnings == [
-        f'Claude Code ignores the "mask" entry sandbox.credentials.{kind}.0 in {label}: it '
-        "reads that only from user or managed settings. The save keeps it."
+        f'Claude Code ignores the "mask" entry at sandbox.credentials.{kind}.0 in {label}, '
+        "and reads such values only from user or managed settings. The save went through."
     ]
     assert json.loads(path.read_text(encoding="utf-8")) == stored  # saved, as stored
 
@@ -188,10 +188,10 @@ def test_many_entries_give_one_bounded_warning_per_list() -> None:
     with cw.collect_value_warnings() as warnings:
         cws.warn_values_not_read(tips, "project")
     assert warnings == [
-        "Claude Code ignores the tips that are not text spinnerTipsOverride.tips.0, "
+        "Claude Code ignores the tips that are not text at spinnerTipsOverride.tips.0, "
         "spinnerTipsOverride.tips.1, spinnerTipsOverride.tips.2, spinnerTipsOverride.tips.3, "
-        "spinnerTipsOverride.tips.4 and 9995 more in project settings (.claude/settings.json): "
-        "it reads that only from user or managed settings. The save keeps it."
+        "spinnerTipsOverride.tips.4 and 9995 more in project settings (.claude/settings.json), "
+        "and reads such values only from user or managed settings. The save went through."
     ]
 
 
@@ -203,7 +203,7 @@ def test_two_entries_are_named_without_a_count() -> None:
     ]
     misc = {"sandbox": {"credentials": {"envVars": entries}}}
     assert cws._values_ignored_here(misc, "local") == [
-        'the "mask" entries sandbox.credentials.envVars.0, sandbox.credentials.envVars.2'
+        'the "mask" entries at sandbox.credentials.envVars.0, sandbox.credentials.envVars.2'
     ]
 
 
@@ -280,8 +280,8 @@ def test_route_user_scope_and_a_clean_save_carry_empty_warnings(write_config, tm
 def test_route_refusal_inside_the_lock_carries_no_warnings(
     write_config, tmp_path, projects_root
 ) -> None:
-    # The stale-hash guard runs inside the lock, before the warning check: a 409 answers
-    # with the error only, and the file is unchanged.
+    # A save refused inside the lock (here the stale-hash guard) answers with the error
+    # only, and the file is unchanged.
     stored = projects_root / "alpha" / ".claude" / "settings.json"
     stored.parent.mkdir(parents=True, exist_ok=True)
     stored.write_text('{"model": "opus"}', encoding="utf-8")
@@ -316,4 +316,4 @@ def test_route_local_scope_warning_names_the_local_file(
         )
     assert resp.status_code == 200, resp.text
     [warning] = resp.json()["warnings"]
-    assert " in local settings (.claude/settings.local.json): " in warning
+    assert " in local settings (.claude/settings.local.json), " in warning

@@ -40,7 +40,7 @@ reads at every scope but with one value it reads only at some
 (:data:`SCOPE_LIMITED_VALUES`) is refused, and left out, only when it holds that value.
 This is a scope rule, not a key allowlist: every other key still passes through as
 opaque JSON. A few other values that Claude Code ignores in project and local settings
-(a ``mask`` entry of ``sandbox.credentials``, a ``spinnerTipsOverride`` tip object,
+(a ``mask`` entry of ``sandbox.credentials``, a ``spinnerTipsOverride`` tip that is not text,
 ``forceLoginMethod: "gateway"``, a ``ccpool_`` ``remote.defaultEnvironmentId``) and an MCP
 approval list that is not a list of names save with a warning instead (TASK-491).
 
@@ -775,8 +775,8 @@ def _values_ignored_here(misc: dict[str, Any], scope: cw.Scope) -> list[str]:
             if masks:
                 found.append(
                     _entries_named(
-                        'the "mask" entry',
-                        'the "mask" entries',
+                        'the "mask" entry at',
+                        'the "mask" entries at',
                         f"sandbox.credentials.{kind}",
                         masks,
                     )
@@ -792,8 +792,8 @@ def _values_ignored_here(misc: dict[str, Any], scope: cw.Scope) -> list[str]:
         if not_text:
             found.append(
                 _entries_named(
-                    "the tip that is not text",
-                    "the tips that are not text",
+                    "the tip that is not text at",
+                    "the tips that are not text at",
                     f"{_SPINNER_TIPS_KEY}.tips",
                     not_text,
                 )
@@ -837,13 +837,13 @@ def warn_values_not_read(misc: dict[str, Any], scope: cw.Scope) -> None:
     where = _SCOPE_LABEL[scope]
     cw.record_value_warnings(
         [
-            f"Claude Code ignores {what} in {where}: it reads that only from user or "
-            "managed settings. The save keeps it."
+            f"Claude Code ignores {what} in {where}, and reads such values only from "
+            "user or managed settings. The save went through."
             for what in _values_ignored_here(misc, scope)
         ]
         + [
             f"{key} is not a list of server names. Claude Code expects the names of "
-            ".mcp.json servers, each one as text. The save keeps it."
+            ".mcp.json servers, each one as non-empty text. The save went through."
             for key in _mcp_approval_shape_problems(misc)
         ]
     )
