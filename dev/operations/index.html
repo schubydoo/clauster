@@ -2343,7 +2343,7 @@ over a WebSocket to the dashboard's live log view.</p>
 <tbody>
 <tr>
 <td><code>starting</code></td>
-<td>Spawned; waiting to register an environment within <code>startup_grace_seconds</code>.</td>
+<td>Spawned; waiting to register an environment within the 15-second readiness wait plus <code>startup_grace_seconds</code>.</td>
 </tr>
 <tr>
 <td><code>running</code></td>
@@ -2364,8 +2364,9 @@ over a WebSocket to the dashboard's live log view.</p>
 </tbody>
 </table>
 <p>A bridge stuck in <code>starting</code> → <code>error</code> most often means a <code>claude-login</code> problem
-(see <code>clauster doctor</code> above) or that the bridge couldn't register within
-<code>startup_grace_seconds</code>.</p>
+(see <code>clauster doctor</code> above) or that the bridge couldn't register within the
+15-second readiness wait plus <code>startup_grace_seconds</code> (about 75 seconds at the
+default).</p>
 <p>A bridge <strong>adopted from another Clauster process</strong> (one started by <code>clauster start</code> or
 <code>clauster mcp</code>, or one that outlived a restart) has no <code>startup_grace_seconds</code> deadline of
 its own, so it never flips to <code>error</code>: it shows <code>starting</code> until it is observed ready,

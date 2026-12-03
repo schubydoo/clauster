@@ -1815,8 +1815,8 @@ that never restarted. The tick count does not move.</p>
   spawns a fresh, empty context window. For continuity, the opt-in
   <code>claude.resume_recap</code> SessionStart hook recaps the most recent prior transcript
   into the new session.</li>
-<li>Readiness is gated on the bridge registering an environment within
-  <code>claude.startup_grace_seconds</code>. A bridge that launches but can't authenticate
+<li>Readiness is gated on the bridge registering an environment within the
+  15-second readiness wait plus <code>claude.startup_grace_seconds</code>. A bridge that launches but can't authenticate
   to the controller stays alive yet never becomes connectable — <strong>liveness alone
   is not "running"</strong>. <code>inspector.py</code> cross-checks <code>claude agents --json</code> as the
   liveness source.</li>
@@ -1851,8 +1851,9 @@ on liveness rather than on parsing that line.</p>
     control in <code>~/.claude.json</code> (<code>auto_enable_remote_control</code>) and, if the
     directory is untrusted, the workspace-trust writer sets
     <code>hasTrustDialogAccepted</code> first.</li>
-<li><strong>Readiness.</strong> The bridge must register an environment within
-    <code>startup_grace_seconds</code>; otherwise it is marked <code>ERROR</code>. Liveness is
+<li><strong>Readiness.</strong> The bridge must register an environment within the
+    15-second readiness wait plus <code>startup_grace_seconds</code>; otherwise it is
+    marked <code>ERROR</code>. Liveness is
     cross-checked against <code>claude agents --json</code>.</li>
 <li><strong>Observe.</strong> The debug log is tailed (<code>logstream.py</code>), sanitized
     (<code>redact.py</code>), and streamed over a WebSocket. Live CPU/memory/disk metrics
