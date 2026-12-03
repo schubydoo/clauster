@@ -2363,9 +2363,10 @@ except the keys that another tab writes. These are <code>permissions</code> and 
 (the Permissions tab), <code>hooks</code> (the Hooks tab), <code>enabledPlugins</code> (the Plugins
 tab) and <code>skillOverrides</code> (the Skills tab). A save that names one of them is
 refused (<code>422</code>), and the error names the tab to use. The Settings tab does not
-show these keys, and a Settings save keeps their stored values. Clauster checks
-the shape of <code>env</code> only. It does not run or interpret any other value. Claude
-Code reads the values when a session starts. A save whose objects and lists nest
+show these keys, and a Settings save keeps their stored values. Of the value
+shapes, Clauster refuses only a wrong shape of <code>env</code>. Some other values save with
+a warning (see below). Clauster does not run or interpret any value. Claude Code
+reads the values when a session starts. A save whose objects and lists nest
 more than 64 levels deep is refused (<code>422</code>, "settings is nested too deeply"). The
 settings object itself is level 1.</p>
 <p>The tab has two modes, Rows and Raw JSON. In Rows mode, each top-level key of the
@@ -2459,9 +2460,28 @@ so the tab accepts them at every scope.</p>
 every scope. Of the three files, Claude Code reads <code>true</code> for them only from
 user settings, so the tab refuses <code>true</code> at Project and Local scope. If a project or local file
 already holds <code>true</code> for one of them, change it to <code>false</code> or remove it before
-you save. Clauster checks no other values, so it does not refuse a <code>mask</code> entry
-of <code>sandbox.credentials.envVars</code> in a project file, although Claude Code drops
-that entry.</p>
+you save.</p>
+<p>Claude Code reads some other values only from user or managed settings and
+ignores them in a project or local file, although it reads their keys at every
+scope. The tab saves these values at Project and Local scope, and a warning
+under the <strong>Saved</strong> message names them. For a list, the warning names up to five
+entries and counts the others:</p>
+<ul>
+<li>A <code>mask</code> entry of <code>sandbox.credentials.envVars</code> or
+  <code>sandbox.credentials.files</code>. Claude Code drops the entry.</li>
+<li>A tip in <code>spinnerTipsOverride.tips</code> that is not text (a tip object), and the
+  <code>tipsFile</code>, <code>label</code> and <code>excludeDefault</code> fields of <code>spinnerTipsOverride</code>.
+  Claude Code reads only plain text tips there.</li>
+<li><code>forceLoginMethod: "gateway"</code>. Claude Code treats it as unset there.</li>
+<li>A self-hosted environment ID (one that starts with <code>ccpool_</code>) in
+  <code>remote.defaultEnvironmentId</code>.</li>
+</ul>
+<p>To make one of these values take effect, move it to User scope. The warning
+shows only when you save the file, and each save of a file that still holds the
+value shows it again. The merged view still shows these values.</p>
+<p>At every scope, the save also warns when <code>enabledMcpjsonServers</code> or
+<code>disabledMcpjsonServers</code> is not a list of server names, each one non-empty text.
+The save is not refused. The MCP tab reads only the text entries of such a list.</p>
 <p>Some keys are Desktop-only: only Claude Desktop reads them, and the Claude Code
 CLI ignores them. The tab keeps the scope that the settings reference gives
 each one. <code>sshConfigs</code> works at User scope only. <code>sshHostAllowlist</code>,
@@ -2476,8 +2496,9 @@ Claude Code applies from the three files. Local settings override project
 settings, and project settings override user settings. Claude Code merges an
 object such as <code>env</code> key by key and combines the lists from each file. A plain
 value from a higher scope replaces the lower one, and <code>fallbackModel</code> comes
-whole from one file. A key or value that a file is not allowed to set is left
-out. When more than one file makes up a value, the <strong>From</strong> column names each file.
+whole from one file. A key or value that the tab refuses at a scope is left
+out of that file's part. A value that only warns, such as a <code>mask</code> entry, is not
+left out. When more than one file makes up a value, the <strong>From</strong> column names each file.
 Managed settings and the <code>--settings</code> flag are not part of the view. The keys
 that another tab writes, such as <code>skillOverrides</code>, are not part of it either.</p>
 <p>If a scope fails to load, the tab clears its rows. A save therefore cannot write
