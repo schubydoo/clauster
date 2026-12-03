@@ -1448,10 +1448,15 @@ def _mask_url_cred_values(value: Any, memo: dict[int, Any]) -> Any:
     masked whole, not in place, so a save that sends the mask back binds it to the stored
     value by key or list place (:func:`_merge_frontmatter`). ``value`` is a view built by
     ``redact_secrets``: dicts, lists and scalars only. A container with nothing to mask is
-    returned as it is, and a shared one (a YAML alias) is walked once (``memo``).
+    returned as it is, and a shared one (a YAML alias) is walked once (``memo``). A
+    ``!!binary`` value loads as ``bytes`` and is read as its decoded text, as
+    ``redact_secrets`` reads it.
     """
     if isinstance(value, str):
         return cw.REDACTION_SENTINEL if _has_url_creds(value) else value
+    if isinstance(value, bytes):
+        text = value.decode("utf-8", "replace")
+        return cw.REDACTION_SENTINEL if _has_url_creds(text) else value
     if not isinstance(value, dict | list):
         return value
     if id(value) in memo:

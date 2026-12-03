@@ -14,6 +14,7 @@ The fixture values are plain placeholders.
 
 from __future__ import annotations
 
+import base64
 import itertools
 import json
 import re
@@ -88,6 +89,8 @@ def test_each_listed_shape_is_masked(args: list, shown: list) -> None:
         ["MAX_TOKENS=4096"],
         ["--max-tokens", 4096],
         ["see the auth docs"],  # free text is not a chain of keys
+        ["auth mode"],  # a word with no dash before a space is not a flag
+        ["--token=", "x"],  # an empty `--token=` takes no separate value
         ["--header", "X-Mode: fast"],
         ["https://mcp.example.com/v1"],
     ],
@@ -367,6 +370,28 @@ def test_a_subagent_masks_a_credential_url_inside_a_value(
     edited = doc["content"].replace("description: d", "description: new")
     sub._write_agent(root, "my-agent", edited, doc["hash"])
     assert path.read_bytes() == _agent_with(lines, "new").encode()
+
+
+def test_a_subagent_masks_a_credential_url_in_a_binary_value(tmp_path: Path) -> None:
+    # `!!binary` loads as bytes: its decoded text is read, as `redact_secrets` reads it.
+    encoded = base64.b64encode(_URL_VALUE.encode()).decode()
+    root, path = _place_agent(tmp_path, _agent_with(f"x-note: !!binary {encoded}\n"))
+    doc = sub._read_agent(root, "my-agent", "project")
+    assert doc["frontmatter"]["x-note"] == MASK
+    assert encoded not in doc["content"] and HELD not in doc["content"]
+    # A save that sends the mask back keeps the stored binary value as it is spelled.
+    edited = doc["content"].replace("description: d", "description: new")
+    sub._write_agent(root, "my-agent", edited, doc["hash"])
+    assert path.read_bytes() == _agent_with(f"x-note: !!binary {encoded}\n", "new").encode()
+
+
+@pytest.mark.parametrize("field", ["hooks", "mcpServers"])
+def test_a_tab_owned_field_that_is_a_string_is_masked(tmp_path: Path, field: str) -> None:
+    # Only a mapping or a list under these fields keeps its own tab's rules.
+    root, _path = _place_agent(tmp_path, _agent_with(f"{field}: {_URL_VALUE}\n"))
+    doc = sub._read_agent(root, "my-agent", "project")
+    assert doc["frontmatter"][field] == MASK
+    assert HELD not in doc["content"]
 
 
 def test_the_subagent_list_masks_a_credential_url_inside_the_description(tmp_path: Path) -> None:

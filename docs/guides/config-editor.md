@@ -282,9 +282,13 @@ digits, or only letters, or only digits. Do not put a secret there.
 The value of a secret-named flag or key in `args` shows as `********`. A name is
 secret-named when it holds `token`, `secret`, `password`, `passwd`,
 `api-key`, `api_key`, `apikey`, `auth` (but not `author` or `authors`),
-`credential` or `bearer`, in any letter case. A token count, such as
-`--max-tokens`, `--max-output-tokens` or `--num-tokens`, and `--tokenizer` are
-not secret-named. Their values show in clear. These `args` forms are masked:
+`credential` or `bearer`, in any letter case. A token count is not
+secret-named, and its value shows in clear. A token count is `max`, `min` or
+`num`, then optionally one of `output`, `input`, `new`, `completion`,
+`thinking`, `context`, `prompt`, `response` or `total`, then `token` or
+`tokens`. The parts can be joined by `-`, `_`, `.` or nothing, for example
+`--max-tokens`, `--max_output_tokens` or `--num-token`. The name `--tokenizer`
+is not secret-named either. These `args` forms are masked:
 
 - A flag and its value in one item: `--api-key=abc` shows as
   `--api-key=********`, and `--token abc` shows as `--token ********`.
@@ -292,18 +296,25 @@ not secret-named. Their values show in clear. These `args` forms are masked:
   as `********`. This also applies after a `--no-...` flag, and to a value that
   starts with `-`. An item that reads as the next flag, such as `--verbose` or
   `-v`, is not read as the value.
-- A key in an item, also after a flag with another name: `API_KEY=abc` shows as
-  `API_KEY=********`, and `Authorization: Bearer abc` shows as
+- A key at the start of an item, also after a flag with another name:
+  `API_KEY=abc` shows as `API_KEY=********`, `--env=GH_TOKEN=abc` shows as
+  `--env=GH_TOKEN=********`, and `Authorization: Bearer abc` shows as
   `Authorization: ********`.
-- A URL with a user name or password anywhere in an item: its `scheme://user@`
-  part shows as `********`.
+- A URL with a user name or password anywhere in an item: its `scheme://user`
+  part shows as `********`, and the `@` and the host stay visible. On the MCP
+  tab, an item that starts with such a URL shows as one `********`.
 - An item that holds a known token shape, such as a GitHub token (`ghp_...`) or
   an `sk-...` key, also with no flag: the whole item shows as `********`.
 
 This masking is best effort, because Clauster reads only names and known token
-shapes. A secret with no secret-named flag or key before it, and with no known
-token shape, shows in clear. A separate value that reads as a flag, such as
-`--abc`, also shows in clear. Put a secret in `env`, which is always masked.
+shapes. These cases show in clear. Put a secret in `env`, which is always
+masked.
+
+- A secret with no secret-named flag or key before it, and with no known token
+  shape.
+- A key that is not at the start of its item, for example after a space, as in
+  `see API_KEY=abc` or `--foo=bar API_KEY=abc`.
+- A separate value that reads as a flag, such as `--abc`.
 
 This masking applies to the editor views. In tests with Claude Code 2.1.330,
 the debug log did not hold the `args` of a server when the server connected,
@@ -651,10 +662,13 @@ Each field is masked as the tab that owns its shape masks it:
   [Hooks tab](#the-hooks-tab) masks are masked.
 - Every non-empty `env` value is masked.
 - In every field, a value with a secret-shaped key, a `${...}` reference, or a
-  URL with a user name or password is masked. A value that holds such a URL
-  anywhere, such as `model: see https://user:pw@host/x`, shows as one
-  `********`. The `description` in the list of subagents is masked in the same
-  way.
+  URL with a user name or password is masked. Outside an `mcpServers` or
+  `hooks` mapping or list, a value that holds such a URL anywhere, such as
+  `model: see https://user:pw@host/x`, shows as one `********`. This includes a
+  value written as `!!binary`. The `description` in the list of subagents is
+  masked in the same way. Inside `mcpServers` and `hooks`, only the rules of
+  their own tabs apply. So a `command` with such a URL after other text, such as
+  `curl https://user:pw@host/x`, shows in clear. Do not put a secret there.
 
 The Markdown body after the frontmatter is never masked or changed. Comments in
 the frontmatter are not masked either. Do not put a secret in the body or in a
