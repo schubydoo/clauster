@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import procutil
 from .claude_cli import resolve_binary
+from .discovery import resolve_paths
 from .models import Attribution, WorkingSession
 from .pointers import WORKTREE_SUBDIR
 
@@ -225,22 +226,38 @@ def reconcile(
     session reads as HOSTED under any kind; cwd is the pre-CT-1 fallback (no pid to
     match) and joins only on a bridge kind, after the managed-bridge join so a real
     bridge at a shared cwd still wins.
+
+    Every path resolves through discovery's bounded prober, because the poll loop calls
+    this on the event loop (TASK-602). A path that does not answer matches nothing: a
+    managed, hosted or worktree root that hangs claims no session, and a session whose cwd
+    hangs stays UNTRACKED, never EXTERNAL (the prune's evidence). One edge remains: when a
+    managed root misses the bound but its session's cwd, spelled differently (a symlinked
+    ``projects_root``), answers, that session reads EXTERNAL for the tick. That is display
+    only: the prune excludes the pids of our own bridges.
     """
-    resolved = {p.resolve(): list(inst_ids) for p, inst_ids in managed_cwds.items()}
     # `is None` (not `or {}`): the contract is about an omitted arg, not an empty one,
     # and a fresh local avoids rebinding the parameter.
     hosted_by_pid = hosted_pids if hosted_pids is not None else {}
-    hosted_by_cwd = {
-        p.resolve(): hid for p, hid in (hosted_cwds if hosted_cwds is not None else {}).items()
+    hosted_cwd_map = hosted_cwds if hosted_cwds is not None else {}
+    worktree_map = {
+        p / _WORKTREE_SUBDIR: inst_ids
+        for p, inst_ids in (worktree_roots if worktree_roots is not None else {}).items()
     }
+    # Only a session that reaches the cwd join below needs its cwd resolved.
+    joining = [s for s in sessions if s.pid not in hosted_by_pid and s.kind in _BRIDGE_KINDS]
+    # No session to join: no root needs resolving either, so no probe lane starts.
+    real = (
+        resolve_paths([*managed_cwds, *hosted_cwd_map, *worktree_map, *(s.cwd for s in joining)])
+        if joining
+        else {}
+    )
+    resolved = {real[p]: list(inst_ids) for p, inst_ids in managed_cwds.items() if p in real}
+    hosted_by_cwd = {real[p]: hid for p, hid in hosted_cwd_map.items() if p in real}
     # Match the `.claude/worktrees` subtree of each worktree-spawn root, most-specific
     # (deepest) first: a session under a nested worktree project must attribute to the
     # inner bridge, not an ancestor project that contains it.
     worktree_dirs = sorted(
-        (
-            ((p / _WORKTREE_SUBDIR).resolve(), list(inst_ids))
-            for p, inst_ids in (worktree_roots if worktree_roots is not None else {}).items()
-        ),
+        ((real[p], list(inst_ids)) for p, inst_ids in worktree_map.items() if p in real),
         key=lambda kv: len(kv[0].parts),
         reverse=True,
     )
@@ -253,7 +270,11 @@ def reconcile(
         if s.kind not in _BRIDGE_KINDS:
             s.attribution = Attribution.UNTRACKED
             continue
-        cwd = s.cwd.resolve()
+        if s.cwd not in real:
+            # The cwd did not answer (a hung mount): nothing can be joined on it.
+            s.attribution = Attribution.UNTRACKED
+            continue
+        cwd = real[s.cwd]
         # Exact-cwd join, narrowed to the ONE co-located bridge that owns this worker.
         # An unowned pid matches nothing here and falls through to EXTERNAL (#820).
         inst_id = _select_owner(resolved.get(cwd, []), s.pid, owned_pids_by_instance)

@@ -48,6 +48,7 @@ from .config import (
     ResumeMode,
     SpawnMode,
 )
+from .discovery import resolve_paths
 from .field_decode import (
     _pointer_start_ticks,
     _row_float,
@@ -1928,7 +1929,8 @@ class Rediscovery:
         persisted value), registered, and persisted. A bridge that a STARTING or RUNNING
         card of this project already holds returns that card instead, and nothing new is
         registered. If another project's card holds it, ``BridgeHeldByAnotherProject`` is
-        raised.
+        raised. If the bridge's cwd or the project folder does not answer within the
+        probe bound, ``BridgeFolderUnanswered`` is raised (TASK-602).
 
         Caller must hold the per-project spawn lock and the cross-process bridge lock;
         the persisted-record read wants a fresh merge base (see the callers' preceding
@@ -1948,7 +1950,20 @@ class Rediscovery:
         # guess). Same fail-closed posture as the #948 fork gate for the same
         # collision (#949 review).
         cwd = await asyncio.to_thread(procutil.proc_cwd, ptr.pid)
-        if cwd is None or cwd.resolve() != proj.path.resolve():
+        if cwd is None:
+            return None
+        # On the event loop, so bounded (TASK-602). A side that does not answer cannot be
+        # attributed, but a live standard bridge IS there, so "no bridge" (None) would let
+        # the spawn path launch a second one once the mount answers. Refuse instead.
+        real = resolve_paths([cwd, proj.path])
+        if cwd not in real or proj.path not in real:
+            from .runner import BridgeFolderUnanswered  # deferred: see `adopt`
+
+            raise BridgeFolderUnanswered(
+                f"the folder of the live bridge in {proj.name!r} (pid {ptr.pid}) did not "
+                "answer (a hung mount?); try again when it answers"
+            )
+        if real[cwd] != real[proj.path]:
             return None
         persisted_hit = self._persisted_for_project(proj.name)
         saved = persisted_hit[1] if persisted_hit is not None else {}

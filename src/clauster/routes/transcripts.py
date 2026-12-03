@@ -38,7 +38,7 @@ def _live_session_uuids(
     so their captured session uuid is folded in by project name, status-filtered
     to RUNNING/STARTING (``_instances`` is not pruned on session end). The hosted
     half is a pure in-memory read; the runner half also does a little ``Path.resolve``
-    work on disk, each call of which is OSError-guarded — so this liveness join can't
+    work on disk, bounded per path (TASK-602) and OSError-guarded — so this liveness join can't
     fail a transcript listing or tail; at worst a just-started/just-stopped session
     flips a poll late. Shared by the list (#614 Part 1) and tail (#614 Part 2)
     routes so they agree on exactly which sessions are live.
@@ -76,7 +76,7 @@ async def api_project_transcripts(
 
     The live set is computed before the off-thread walk, mostly from in-memory
     snapshots (the runner's ``agents --json`` reconcile join + the hosted registry);
-    the runner half also does a little OSError-guarded path resolution, so the
+    the runner half also does a little bounded, OSError-guarded path resolution, so the
     liveness cross-reference still can't fail the listing — at worst a
     just-started/just-stopped session badges a poll late.
     """
@@ -261,7 +261,7 @@ async def api_project_transcript_tail(
     # the wire contract clean); a client can't seek to a negative position.
     start = max(offset, 0)
     project_path = config.projects_root / name
-    # In-memory liveness join (never disk) — computed before the off-thread read.
+    # Liveness join (bounded path resolution only) — computed before the off-thread read.
     live = session in _live_session_uuids(runner, hosted, project_path, name)
 
     def _tail() -> dict:

@@ -48,7 +48,7 @@ from . import (
 from .config import ClausterConfig, FixedDetailYamlError, _missing_enforced_auth, load_config
 from .config_editor import _friendly_validation_message
 from .config_write import _yaml_error_where
-from .discovery import Project, discover_projects
+from .discovery import PROBE_TIMEOUT_SECONDS, Project, dir_state, discover_projects
 from .state import CURRENT_SCHEMA, CorruptStateFile, StateStore
 
 _log = logging.getLogger("clauster.ops")
@@ -294,8 +294,19 @@ def run_doctor(
     checks.append(_check_claude_login())
 
     # projects_root (config validation already requires it exists+readable, but surface it)
+    # Bounded (TASK-602): a hung mount gives a FAIL row, never a doctor that hangs.
     pr = config.projects_root
-    checks.append(Check("projects_root", OK if pr.is_dir() else FAIL, str(pr)))
+    pr_state = dir_state(pr)
+    if pr_state is None:
+        checks.append(
+            Check(
+                "projects_root",
+                FAIL,
+                f"{pr} did not answer within {PROBE_TIMEOUT_SECONDS:.1f}s (a hung mount?)",
+            )
+        )
+    else:
+        checks.append(Check("projects_root", OK if pr_state[0] else FAIL, str(pr)))
 
     # state_dir writable
     checks.append(_check_state_dir_writable(config.state_dir))
@@ -314,21 +325,33 @@ def run_doctor(
     # workspace trust — per-repo since Claude Code 2.1.232 (#1224): a parent grant no
     # longer covers nested git repos, so report how many discovered projects are trusted
     # rather than the now-misleading projects_root state.
-    projects = discover_projects(pr, claude_cli_json())
-    trusted_n = sum(1 for p in projects if p.trust_state.value == "trusted")
-    total = len(projects)
-    checks.append(
-        Check(
-            "workspace-trust",
-            OK if trusted_n == total else WARN,
-            f"{trusted_n}/{total} discovered projects trusted"
-            if total
-            else "no projects discovered",
+    # A projects_root that does not answer raises TimeoutError (an OSError) here, after
+    # at most one bound, or at once when the row above already found it hung (TASK-602).
+    try:
+        projects: list[Project] | None = discover_projects(pr, claude_cli_json())
+    except OSError as exc:
+        projects = None
+        checks.append(Check("workspace-trust", WARN, f"projects not scanned: {exc}"))
+    else:
+        trusted_n = sum(1 for p in projects if p.trust_state.value == "trusted")
+        total = len(projects)
+        checks.append(
+            Check(
+                "workspace-trust",
+                OK if trusted_n == total else WARN,
+                f"{trusted_n}/{total} discovered projects trusted"
+                if total
+                else "no projects discovered",
+            )
         )
-    )
 
-    # long-lived processes still carrying an old binary's PyInstaller env (#1708)
-    checks.append(_check_bundle_env(config, projects))
+    # long-lived processes still carrying an old binary's PyInstaller env (#1708). Without
+    # the project list the standard bridges cannot be found, so the row says so instead of
+    # an OK that did not look at them.
+    if projects is None:
+        checks.append(Check("bundle-env", WARN, "not checked: the projects were not scanned"))
+    else:
+        checks.append(_check_bundle_env(config, projects))
 
     # port (warn-only; see the ``check_port`` paragraph in the docstring)
     if check_port:
