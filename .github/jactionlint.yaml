@@ -11,6 +11,13 @@
 # (clauster issue 1361) are gone.
 profile: default
 
+# The self-hosted runner pool of the maintainer's Mac mini. Only the macOS legs of the
+# `tests` job in ci.yml use it, and only for code from this repository (see the comment
+# there). Declaring the label here lets every workflow name it, so keep new uses rare.
+self-hosted-runner:
+  labels:
+    - mmini-macos
+
 # ⚠️ Keep this list equal to the required status checks of the `main` ruleset
 # (.github/rulesets/main.json; tests/test_jactionlint_workflow.py compares the two). The
 # rule unreachable-required-check then fails lint when a renamed job, or a `paths:` or

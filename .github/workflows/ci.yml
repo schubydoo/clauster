@@ -152,7 +152,21 @@ jobs:
     name: tests (${{ matrix.os }}, ${{ matrix.python }})
     needs: setup
     if: needs.setup.outputs.code == 'true' && github.event.pull_request.draft != true
-    runs-on: ${{ matrix.os }}
+    # The macOS legs run on the maintainer's self-hosted Mac mini (label `mmini-macos`):
+    # one fresh macOS VM per job, deleted after it. GitHub's hosted macOS capacity is
+    # short and its queue waits caused failed runs. Only trusted code goes there: push
+    # and schedule (both run main), and a PR whose head branch is in this repository.
+    # A fork PR, also one whose fork was deleted (its head repo is null), stays on
+    # `macos-latest`. If the Mac is offline, a job waits in the queue and the required
+    # checks stay pending: set the repo variable MMINI_MACOS to `false` to send the
+    # macOS legs back to `macos-latest`, then re-run. `matrix.os` keeps `macos-latest`,
+    # because it feeds MATRIX_OS and the per-OS upload cells. Release builds and every
+    # other job stay on GitHub-hosted runners.
+    runs-on: >-
+      ${{ (matrix.os == 'macos-latest' && vars.MMINI_MACOS != 'false'
+      && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository))
+      && 'mmini-macos' || matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
