@@ -1335,8 +1335,9 @@ its `#` comment, saves. A tab after the `|` or `>` of a block value, such as
 `name: |`, a tab, then the value on the next lines, saves too. Clauster reads
 both as YAML 1.2 does. The editor views still show such a frontmatter as one
 that does not load. If it can hold a URL, a server or a hook, every line of it
-shows as `********`. The Subagents view does the same if the frontmatter
-contains the text `env`, because an `env` value is always masked. A Skills save
+shows as `********`. The Subagents view does the same if the frontmatter can
+have an `env` field, because an `env` value is always masked. It also does this
+if Clauster cannot tell, for example a key written with an escape. A Skills save
 of that view keeps the stored lines. A
 Subagents save of that view is refused, so type the real values. For a subagent
 file with such a tab, the parsed frontmatter stays empty. The Subagents list

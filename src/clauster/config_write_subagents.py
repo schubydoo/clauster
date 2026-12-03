@@ -118,7 +118,13 @@ from .config_write_mcp import (
 )
 from .config_write_permissions import RECOGNIZED_MODES, is_bypass_mode
 from .config_write_settings import _orphan_sentinel_path
-from .config_write_skills import _mask_header_values, _masked_whole, _merge_line_views
+from .config_write_skills import (
+    _BINARY_TAG,
+    _mask_header_values,
+    _masked_whole,
+    _merge_line_views,
+    _yaml12_may_refuse,
+)
 
 #: The directory name holding subagent files under ``.claude/`` at either scope.
 AGENTS_DIRNAME = "agents"
@@ -1916,9 +1922,64 @@ def _rewrite_values(text: str, target: dict[str, Any], *, stored: str | None) ->
     return None
 
 
-#: Text that may spell an ``env`` key, which :func:`frontmatter_view` masks by key. Wide on
-#: purpose (``environment`` matches too): a match only masks more.
-_ENV_TEXT_RE = re.compile("env", re.IGNORECASE)
+#: Text that a key decoding to ``env`` needs in its source: the word itself (in any case,
+#: so ``environment`` matches too), or a backslash, which can escape any of its letters in a
+#: double-quoted key. Folding a key over lines adds a space or a line break, never joins two
+#: words. ``binary`` and a ``%`` escape in a tag (:func:`_may_hold_env`) are here for a
+#: ``!!binary`` key, whose text is base64. Fixed words only, so a search costs one pass.
+_ENV_SPELLING_RE = re.compile(r"env|binary|\\", re.IGNORECASE)
+
+
+def _may_hold_env(header: str) -> bool:
+    """Whether a frontmatter ``header`` that the shared seam refuses may hold an ``env`` field.
+
+    :func:`frontmatter_view` masks every ``env`` value by its key, which the Skills header
+    view does not know. A header whose text cannot spell the key (:data:`_ENV_SPELLING_RE`,
+    or a tag with a ``%`` escape) holds no such field. Otherwise the key is looked for in
+    the composed YAML, where escapes, aliases and block keys are already decoded: a key of
+    the top-level mapping, or of a mapping that a top-level merge key brings in, whose
+    text is ``env`` in any case, or that is tagged ``binary``. The composed keys are trusted
+    only where PyYAML reads the structure Claude Code reads, under the checks
+    :func:`~clauster.config_write_skills._mask_header_values` applies. A header that fails
+    one of them, or does not compose, counts as holding the field (fail closed).
+    """
+    if _ENV_SPELLING_RE.search(header) is None and not any(
+        "%" in word[word.index("!") :] for word in header.split() if "!" in word
+    ):
+        return False
+    try:
+        source = cw.cli_frontmatter_text(header)
+        root = yaml.compose(source, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, RecursionError):
+        return True
+    if (
+        "---" in header
+        or any(char in header for char in "\x85\u2028\u2029")
+        or source != header
+        or cw._version_split(source) is not None
+        or _yaml12_may_refuse(source, root)
+    ):
+        return True
+    seen: set[int] = set()
+    stack: list[yaml.Node] = [] if root is None else [root]
+    while stack:  # the top-level mapping, and every mapping a top-level merge key brings
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            stack += node.value  # a merge key's list of mappings
+            continue
+        if not isinstance(node, yaml.MappingNode):
+            continue
+        for key, value in node.value:
+            if key.tag == _MERGE_TAG:
+                stack.append(value)
+            elif not isinstance(key, yaml.ScalarNode):
+                return True
+            elif key.value.casefold() == "env" or key.tag == _BINARY_TAG:
+                return True
+    return False
 
 
 def _unloaded_header_view(header: str) -> str:
@@ -1936,13 +1997,13 @@ def _unloaded_header_view(header: str) -> str:
     the old view (the line masks alone) hid. A save cannot keep a mask in such a header
     (:func:`_keep_masked_values`).
 
-    A header that may hold an ``env`` value (the text ``env`` in any case, anywhere) has
-    every non-blank line masked whole first: :func:`frontmatter_view` masks every ``env``
-    value by its key, which the Skills view and the line masks do not know. Without this,
-    a header that loaded before and is refused now (an anchor split, TASK-573) showed its
-    ``env`` values that the loaded view masked.
+    A header that may hold an ``env`` field (:func:`_may_hold_env`) has every non-blank line
+    masked whole first: :func:`frontmatter_view` masks every ``env`` value by its key, which
+    the Skills view and the line masks do not know. Without this, a header that loaded
+    before and is refused now (an anchor split, TASK-573) showed its ``env`` values that the
+    loaded view masked.
     """
-    if _ENV_TEXT_RE.search(header) is not None:
+    if _may_hold_env(header):
         header_view = "".join(_masked_whole(line) for line in header.splitlines(keepends=True))
     else:
         header_view = _mask_header_values(header, readable=True)

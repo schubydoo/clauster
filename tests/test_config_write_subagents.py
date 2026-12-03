@@ -3522,6 +3522,50 @@ def test_an_unloaded_header_never_shows_an_env_value(tmp_path: Path, env: str, s
     assert "qv-env-value" not in json.dumps(doc) + json.dumps(listed)
 
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        '"\\x65nv": {FOO: qv-hidden}\n',
+        '"\\u0065nv": {FOO: qv-hidden}\n',
+        '"e\\\n  nv": {FOO: qv-hidden}\n',  # an escaped line break joins the two parts
+        '? "\\x65nv"\n: {FOO: qv-hidden}\n',
+        '<<: {"\\x65nv": {FOO: qv-hidden}}\n',
+        "base: &k env\n? *k\n: {FOO: qv-hidden}\n",
+        "? |-\n  env\n: {FOO: qv-hidden}\n",
+    ],
+)
+def test_an_env_key_spelled_without_its_text_is_masked(tmp_path: Path, key: str) -> None:
+    # Review on this branch: the `env` check read the text, and a key can decode to `env`
+    # without it. A nested `yes` (a boolean to PyYAML, a string to the CLI) makes the seam
+    # refuse a header that still composes, so the composed-key check decides. No `env` text
+    # anywhere, the value included.
+    text = f"---\nname: my-agent\ndescription: d\n{key}opts:\n  a: yes\n---\nYou help.\n"
+    _place(tmp_path, "my-agent", text)
+    assert "qv-hidden" not in sub.read_project_agent(tmp_path, "my-agent")["content"]
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("name: a\ndescription: d\n", False),  # no text that can spell the key
+        ("name: a\nmcpServers:\n  s:\n    env: {A: b}\n", False),  # not a top-level key
+        ("'\\x65nv': x\n", False),  # no escapes in single quotes: the key is `\x65nv`
+        ("ENV: {A: b}\n", True),  # any case: a match only masks more
+        ("? !!binary ZW52\n: x\n", True),
+        ("? !!%62inary ZW52\n: x\n", True),  # the binary tag spelled with a `%` escape
+        ("? [env]\n: x\n", True),  # a key that is not a scalar
+        ("env: [a\n", True),  # does not compose
+        ("x: &a:b c\nenvy: d\n", True),  # an anchor split: the composed keys are not trusted
+        ("# env\n", False),  # composes to nothing
+        ("b: &b {x: 1}\n<<: [*b, *b]\nenvy: z\n", False),  # a merge list, one mapping twice
+        ("b: &b {env: 1}\n<<: [*b]\n", True),  # a key a merge key brings in
+        ("- env\n", False),  # a list, not a mapping: there is no field
+    ],
+)
+def test_the_env_check_reads_the_composed_keys(header: str, expected: bool) -> None:
+    assert sub._may_hold_env(header) is expected
+
+
 def test_a_credential_url_inside_a_tab_description_is_masked(tmp_path: Path) -> None:
     # The line masks hide the credential that `redact_secrets` leaves in the middle of a
     # value. Only the password is checked, not the exact view: the TASK-572 mask of the
