@@ -76,7 +76,7 @@ async def api_project_transcripts(
 
     The live set is computed before the off-thread walk, mostly from in-memory
     snapshots (the runner's ``agents --json`` reconcile join + the hosted registry);
-    the runner half also does a little OSError-guarded path resolution, so the
+    the runner half also does a little bounded, OSError-guarded path resolution, so the
     liveness cross-reference still can't fail the listing — at worst a
     just-started/just-stopped session badges a poll late.
     """
@@ -261,7 +261,7 @@ async def api_project_transcript_tail(
     # the wire contract clean); a client can't seek to a negative position.
     start = max(offset, 0)
     project_path = config.projects_root / name
-    # In-memory liveness join (never disk) — computed before the off-thread read.
+    # Liveness join (bounded path resolution only) — computed before the off-thread read.
     live = session in _live_session_uuids(runner, hosted, project_path, name)
 
     def _tail() -> dict:

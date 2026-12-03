@@ -178,7 +178,7 @@ async def test_poll_with_a_session_in_a_hung_folder_keeps_the_loop_free(
         assert ticks[0] < 2 * _HOLD_TIMEOUT
         assert all(tick < _HOLD_TIMEOUT / 2 for tick in ticks[1:])
         # The loop was held at most one bound, once, never for the 60 s the hold lasts.
-        assert worst < 2 * _HOLD_TIMEOUT
+        assert worst < 1.5 * _HOLD_TIMEOUT  # one bound, never two
         by_pid = {s.pid: s.attribution for s in runner._sessions}
         assert by_pid == {10: Attribution.EXTERNAL, 11: Attribution.UNTRACKED}
         started = time.monotonic()
@@ -244,7 +244,7 @@ async def test_prune_project_cwd_on_a_hung_folder_is_bounded_on_the_loop(
         ticks, worst = await _ticks_with_heartbeat(runner.poll_once, 3)
         assert ticks[0] < 2 * _HOLD_TIMEOUT
         assert all(tick < _HOLD_TIMEOUT / 2 for tick in ticks[1:])
-        assert worst < 2 * _HOLD_TIMEOUT
+        assert worst < 1.5 * _HOLD_TIMEOUT  # one bound, never two
         assert calls["n"] == 1
         assert card.instance_id in runner._instances
     finally:
@@ -351,12 +351,13 @@ def test_live_session_uuids_bounded_and_not_live(runner_config, monkeypatch, han
         release.set()
 
 
-@pytest.mark.parametrize("side", ["bridge cwd", "both"])
+@pytest.mark.parametrize("side", ["bridge cwd", "project folder", "both"])
 def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch, side):
     # Called in a worker: a hung cwd must not hold a default-executor thread, and an
     # unanswered cwd is not adoptable (fail closed). "both": the bridge's cwd IS the
     # project folder, the common case, so neither side answers. Two missing answers
-    # must never compare equal.
+    # must never compare equal. "project folder": the bridge's cwd answers, the project
+    # folder does not; one answer alone must never match.
     _fresh_prober(monkeypatch)
     monkeypatch.setattr(disc._DISCOVERY_CACHE, "_ttl", 3600.0)
     config = runner_config[0]
@@ -371,12 +372,13 @@ def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch,
     monkeypatch.setattr("clauster.runner.procutil.is_live_standard_bridge", lambda *a, **k: True)
     monkeypatch.setattr("clauster.runner.procutil.proc_cwd", lambda pid: cwd["path"])
     assert runner.adoptable_external_projects() == {"alpha"}
-    if side == "bridge cwd":
+    if side != "both":
         cwd["path"] = hung
     # The grouping is tested above; here only the attribution compare may meet the hang.
     grouped = runner.external_sessions_by_project()
     monkeypatch.setattr(runner, "external_sessions_by_project", lambda: grouped)
-    release, calls = _hold(monkeypatch, type(hung), "resolve", {cwd["path"]})
+    held = {alpha} if side == "project folder" else {cwd["path"]}
+    release, calls = _hold(monkeypatch, type(hung), "resolve", held)
     try:
         started = time.monotonic()
         assert runner.adoptable_external_projects() == set()
@@ -416,7 +418,7 @@ async def test_reattach_take_over_refuses_a_hung_folder(
         ticks, worst = await _ticks_with_heartbeat(_refused, 2)
         assert ticks[0] < 2 * _HOLD_TIMEOUT
         assert ticks[1] < _HOLD_TIMEOUT / 2
-        assert worst < 2 * _HOLD_TIMEOUT
+        assert worst < 1.5 * _HOLD_TIMEOUT  # one bound, never two
         assert runner.get_instance_for_project("alpha") is None
         assert calls["n"] == 1
     finally:
@@ -452,8 +454,11 @@ async def test_standard_spawn_refuses_while_the_live_bridge_folder_hangs(
         with pytest.raises(BridgeFolderUnanswered):
             await runner.spawn_detailed("alpha")
         assert runner.get_instance_for_project("alpha") is None
-        # The refusal releases the spawn lock, so a retry is not blocked.
+        # The refusal releases the spawn lock and the bridge flock: a retry gets the
+        # same refusal at once instead of queueing behind the first attempt.
         assert not runner._spawn_lock_for("alpha").locked()
+        with pytest.raises(BridgeFolderUnanswered):
+            await asyncio.wait_for(runner.spawn_detailed("alpha"), _HOLD_TIMEOUT)
     finally:
         release.set()
 
@@ -591,6 +596,7 @@ def test_doctor_rows_when_projects_root_hangs_after_the_config_loaded(
         assert by["workspace-trust"].status == WARN
         assert "not scanned" in by["workspace-trust"].detail
         assert by["bundle-env"].status == WARN
+        assert "not scanned" in by["bundle-env"].detail
         assert ok is False
     finally:
         release.set()

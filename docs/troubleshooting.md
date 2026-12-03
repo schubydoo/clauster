@@ -500,9 +500,16 @@ The same bound applies to these cases:
   `projects_root`. Clauster leaves that session out of the dashboard counts until
   the folder answers. It does not show the session as external, does not offer to
   adopt it, and does not take it as a reason to remove a stopped card.
-- If the folder of a live standard bridge does not answer, **Start**, **Resume** and
-  **Adopt** for that project fail with `did not answer (a hung mount?); try again
-  when it answers`. Clauster does not start a second bridge beside the live one.
+- If the folder of a live standard bridge that Clauster does not manage does not
+  answer, **Start**, **Resume** and **Adopt** for that project fail with `did not
+  answer (a hung mount?); try again when it answers`. Clauster does not start a
+  second bridge beside the live one.
+- If the project folder itself does not answer, **Start**, **Stop**, **Resume**,
+  **Adopt** and **Forget** for that project do not finish until the folder answers.
+  The dashboard and the other projects keep working.
+- Each folder that does not answer costs up to 1 second the first time Clauster
+  meets it. If many folders hang at the same time, the first dashboard update after
+  the hang can take that many seconds.
 - If `projects_root` hangs, the `config` row of `clauster doctor` and of the
   dashboard checks fails with `invalid config:` and the message `projects_root did
   not answer within 1.0s (a hung mount?)`. A config load and a config write fail
