@@ -57,6 +57,9 @@ FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0
 # git — provisioning (create --git-init / clone).
 # shadow — groupmod/usermod/useradd/groupadd for the PUID/PGID remap (busybox lacks them).
 # su-exec — musl-native privilege-drop in the entrypoint (replaces gosu; no Go CVE surface).
+# busybox, busybox-binsh, ssl_client - for CVE mitigation (CVE-2026-140044). All three come
+#   from the busybox source package at one version, and the base image ships 1.37.0-r31.
+#   As for zlib, the floor must be above that for the upgrade to happen.
 # renovate: datasource=repology depName=alpine_3_24/openssl versioning=loose
 ARG OPENSSL_VERSION=3.5.10-r0
 # renovate: datasource=repology depName=alpine_3_24/zlib versioning=loose
@@ -69,13 +72,18 @@ ARG GIT_VERSION=2.54.1-r0
 ARG SHADOW_VERSION=4.20.4-r0
 # renovate: datasource=repology depName=alpine_3_24/su-exec versioning=loose
 ARG SU_EXEC_VERSION=0.3
+# renovate: datasource=repology depName=alpine_3_24/busybox versioning=loose
+ARG BUSYBOX_VERSION=1.37.0-r32
 RUN apk add --no-cache \
         openssl=">=${OPENSSL_VERSION}" \
         zlib=">=${ZLIB_VERSION}" \
         python3=">=${PYTHON3_VERSION}" \
         git=">=${GIT_VERSION}" \
         shadow=">=${SHADOW_VERSION}" \
-        su-exec=">=${SU_EXEC_VERSION}"
+        su-exec=">=${SU_EXEC_VERSION}" \
+        busybox=">=${BUSYBOX_VERSION}" \
+        busybox-binsh=">=${BUSYBOX_VERSION}" \
+        ssl_client=">=${BUSYBOX_VERSION}"
 
 # Default identity; remappable to the host's PUID/PGID at runtime.
 RUN groupadd -g 1000 clauster \
