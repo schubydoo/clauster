@@ -534,6 +534,7 @@
       bypassTyped: {},
       confirmTrust: {},
       trustConfirmed: {},   // the "I trust…" checkbox in the trust-on-start dialog
+      trustGateSeq: {},     // name -> bumped on each cancel of the trust gate (TASK-580)
       confirmMcp: {},       // #851: interactive-launch MCP-approval soft-block gate (name -> shown)
       mcpOverride: {},      // #851: name -> operator chose "Launch anyway" past the soft-block
       mcpBlockUntilReloaded: {},  // #858: name -> post-write readiness refresh failed; fail closed
@@ -6648,7 +6649,15 @@
         return (t.timestamp || "") + ":" + t.role + ":" + i;
       },
       async confirmTrustStart(name) {
+        // TASK-580: Cancel, Escape, an outside click and the Run toggle stay live while
+        // the trust POST runs, and each bumps this number. A changed number after the
+        // await means the operator cancelled this launch, so return before any start
+        // (fail closed). The POST already went out, so the directory can still end up
+        // trusted. Return without touching the gate either: a Run after the cancel can
+        // show a new one.
+        const seq = this.trustGateSeq[name] || 0;
         await this.trust(name);            // trusts; sets the inline error on failure
+        if ((this.trustGateSeq[name] || 0) !== seq) return;
         this.confirmTrust[name] = false;   // close the gate either way
         if (this.trustState[name] === "trusted") {
           // now-trusted → continue the launch. Dispatch start() but DON'T await the spawn
@@ -6669,8 +6678,13 @@
           this._closeLaunchPop(name);
         }
       },
-      cancelTrust(name) {
+      // Bump the gate number so a Trust & start still in flight does not start (TASK-580).
+      _cancelTrustGate(name) {
+        this.trustGateSeq[name] = (this.trustGateSeq[name] || 0) + 1;
         this.confirmTrust[name] = false;
+      },
+      cancelTrust(name) {
+        this._cancelTrustGate(name);
         this.trustConfirmed[name] = false;
         this._closeLaunchPop(name);
       },
@@ -8141,6 +8155,12 @@
           // and the list refreshes in the background for the More-options panel.
           this.resumeSessionId[name] = "";
           this.loadResumableSessions(name);
+        } else {
+          // Closing by the Run button is a dismiss too. The outside-click handler also
+          // fires on this click today, only because the x-show patch below defers the
+          // hide by one frame; it skips a popover that is already hidden. So do not rely
+          // on it: clear the gates and stop a Trust & start in flight here (TASK-580).
+          this.dismissLaunchPop();
         }
       },
       // Dismiss the popover (outside-click / Escape) AND clear any pending trust/bypass
@@ -8149,7 +8169,7 @@
       dismissLaunchPop() {
         this.lopen = false;
         this.mopen = false;
-        this.confirmTrust[name] = false;
+        this._cancelTrustGate(name);      // also stops a Trust & start in flight (TASK-580)
         this.confirmBypass[name] = false;
         this.confirmMcp[name] = false;    // #851: clear the MCP soft-block on dismiss too
         this.mcpOverride[name] = false;

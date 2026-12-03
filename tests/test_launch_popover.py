@@ -167,6 +167,39 @@ def test_confirm_trust_start_closes_popover_optimistically(write_config) -> None
     assert gated_close in handler
 
 
+def test_cancel_stops_a_trust_and_start_in_flight(write_config) -> None:
+    # TASK-580: every way to cancel or dismiss the trust gate bumps the gate number, and
+    # confirmTrustStart reads it before and after the trust POST, so a launch cancelled
+    # while that POST runs never starts. The browser proof is the E2E test of the same
+    # name family in tests/e2e/test_bridge_e2e.py; this pin runs in the required suite.
+    page = _client(write_config).get("/").text
+
+    def body(start: str) -> str:
+        at = page.find(start)
+        assert at != -1, start
+        return page[at : page.find("\n      },\n", at)]
+
+    handler = body("async confirmTrustStart(name) {")
+    before, _, after = handler.partition("await this.trust(name);")
+    assert "const seq = this.trustGateSeq[name] || 0;" in before
+    # The check is the first statement after the await, before any start.
+    next_line = after.split("\n")[1].strip()
+    assert next_line == "if ((this.trustGateSeq[name] || 0) !== seq) return;"
+    assert "this.trustGateSeq[name] = (this.trustGateSeq[name] || 0) + 1;" in body(
+        "_cancelTrustGate(name) {"
+    )
+    assert "this._cancelTrustGate(name);" in body("cancelTrust(name) {")
+    assert "this._cancelTrustGate(name);" in body("dismissLaunchPop() {")
+    # The Run toggle dismisses in its own close branch and does not rely on the
+    # outside-click handler, which fires on that click only because of a one-frame delay.
+    toggle = body("toggleLaunchPop(isGitRepo) {")
+    assert "} else {" in toggle
+    close_branch = toggle.partition("} else {")[2].split("\n")
+    statements = [ln.strip() for ln in close_branch if ln.strip()]
+    statements = [s for s in statements if not s.startswith("//")]
+    assert statements[0] == "this.dismissLaunchPop();"
+
+
 def test_gate_open_moves_focus_into_the_gate(write_config) -> None:
     # When a gate opens the Run button hides, so focus must move into the gate's first
     # control (WCAG 2.4.3 / 4.1.3) rather than orphaning on <body>. Each gate carries an
