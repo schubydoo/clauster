@@ -889,7 +889,8 @@ this editor.
   written exactly as listed. Another text value saves with a warning.
 - `effort` accepts a level name in any case, the alias `med`, or an integer.
   It accepts these inside a one-item list too, such as `[high]`. Another word
-  saves with a warning. Clauster refuses an `effort` number that
+  saves with a warning. Inside a list, Clauster refuses a word that is not a
+  level. Clauster refuses an `effort` number that
   Claude Code cannot hold, such as `1e400`. `isolation` offers `worktree` and
   also `remote`, which Claude Code reads but does not document.
 - `model` must be text to YAML 1.2. An unquoted `1e3` or `0o17` is a number to

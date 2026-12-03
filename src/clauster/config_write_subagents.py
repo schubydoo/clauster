@@ -903,7 +903,7 @@ def validate_agent_content(candidate: Any, *, expected_name: str | None = None) 
 
 #: How to keep a ``description`` text, for the refusals that find it is not.
 _DESCRIPTION_QUOTE_HINT = (
-    "YAML reads some plain values, such as 10, 1e3, 0o17, yes and null, as other types: "
+    "YAML reads some plain values, such as 10, 1e3, 0o17, true and null, as other types: "
     'quote it, as in description: "1e3"'
 )
 

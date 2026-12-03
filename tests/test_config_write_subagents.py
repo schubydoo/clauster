@@ -3384,6 +3384,8 @@ def test_a_description_that_yaml_1_2_reads_as_a_number_is_refused(spelling: str)
     message = str(excinfo.value)
     assert "'description' is a number" in message
     assert 'quote it, as in description: "1e3"' in message
+    # Every example the hint names is another type to YAML 1.2 too (`yes` is text there).
+    assert "such as 10, 1e3, 0o17, true and null, as other types" in message
 
 
 def test_a_merged_description_that_yaml_1_2_reads_as_a_number_is_refused() -> None:
@@ -3401,9 +3403,9 @@ def test_a_description_that_is_text_to_both_yaml_versions_saves(spelling: str) -
 
 
 @pytest.mark.parametrize("spelling", ["10", "1.5", "0x1F", "010", "yes", "null", "~"])
-def test_a_description_that_both_yaml_versions_read_as_another_type_gets_the_hint(
-    spelling: str,
-) -> None:
+def test_a_description_that_pyyaml_reads_as_another_type_gets_the_hint(spelling: str) -> None:
+    # `yes` is text to the CLI's YAML 1.2 but a boolean to PyYAML, so it is refused here
+    # (stricter than the CLI, as before); quoting it saves either way.
     with pytest.raises(cw.InvalidCandidateError) as excinfo:
         sub.validate_agent_content(_with_description(spelling))
     message = str(excinfo.value)
