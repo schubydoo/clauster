@@ -2773,12 +2773,17 @@ this editor.</p>
 <li><code>memory</code>, <code>color</code> and <code>experimental.cacheTtl</code> offer their listed values,
   written exactly as listed. Another text value saves with a warning.</li>
 <li><code>effort</code> accepts a level name in any case, the alias <code>med</code>, or an integer.
-  Another word saves with a warning. Clauster refuses an <code>effort</code> number that
+  It accepts these inside a one-item list too, such as <code>[high]</code>. Another word
+  saves with a warning. Inside a list, Clauster refuses a word that is not a
+  level. Clauster refuses an <code>effort</code> number that
   Claude Code cannot hold, such as <code>1e400</code>. <code>isolation</code> offers <code>worktree</code> and
   also <code>remote</code>, which Claude Code reads but does not document.</li>
 <li><code>model</code> must be text to YAML 1.2. An unquoted <code>1e3</code> or <code>0o17</code> is a number to
   Claude Code, which then ignores <code>model</code>, so Clauster refuses it. Quote the
   value, or write <code>!!str 1e3</code>.</li>
+<li><code>description</code> must be text to YAML 1.2 too. Claude Code skips a subagent
+  whose description is a number, such as an unquoted <code>1e3</code> or <code>0o17</code>, so
+  Clauster refuses it. Quote the value.</li>
 <li><code>maxTurns</code> and <code>autoCompactWindow</code> accept a number or a string that Claude
   Code reads as a whole number, for example <code>200000</code>, <code>"200,000"</code> or <code>2e5</code>.
   <code>autoCompactWindow</code> must be from <code>100000</code> to <code>1000000</code>. Do not write
