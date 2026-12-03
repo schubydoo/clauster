@@ -46,6 +46,78 @@ _SCOPE_SUPPORT: ContextVar[bridge_scope.ScopeSupport | None] = ContextVar(
     "clauster_scope_support", default=None
 )
 
+#: Size cap of a standard bridge's captured stdout+stderr, its ``.stderr.log`` (TASK-592). The
+#: ``claude remote-control`` status screen redraws on stdout for as long as the bridge runs, so
+#: without a cap one long-lived bridge wrote hundreds of MB there. Fixed, not configurable.
+STDERR_LOG_MAX_BYTES = 1024 * 1024
+#: How much of the start of the file a trim keeps, cut back to the last full line: the
+#: bridge's startup output, which is where a failed start leaves its reason.
+STDERR_LOG_KEEP_HEAD_BYTES = 64 * 1024
+
+# Win32 access and creation constants for `open_capture_fd`. `_winapi` exports only some.
+_FILE_APPEND_DATA = 0x0004
+_FILE_READ_ATTRIBUTES = 0x0080
+_SYNCHRONIZE = 0x00100000
+_FILE_SHARE_READ = 0x0001
+_FILE_SHARE_WRITE = 0x0002
+_OPEN_ALWAYS = 4
+_FILE_ATTRIBUTE_NORMAL = 0x0080
+
+
+def open_capture_fd(path: Path) -> int:
+    """Open the bridge's ``.stderr.log`` so that every write goes to the end of the file.
+
+    :func:`trim_capture_log` cuts the file while the detached bridge still holds it open. Only
+    an append-only descriptor then writes after the cut. A plain one keeps writing at its old
+    offset, so the file grows back to its old size with a hole or zeros in front. POSIX gets
+    this from ``O_APPEND``, which the child shares with this descriptor. On Windows, the C
+    runtime only emulates ``O_APPEND`` in the process that opened the file, so the handle is
+    opened with ``FILE_APPEND_DATA`` and without ``FILE_WRITE_DATA``: the OS then appends every
+    write, also the child's. Each spawn has a unique log stem, so the file is new.
+    """
+    if sys.platform == "win32":
+        import _winapi
+        import msvcrt
+
+        handle = _winapi.CreateFile(
+            str(path),
+            _FILE_APPEND_DATA | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE,
+            _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+            0,
+            _OPEN_ALWAYS,
+            _FILE_ATTRIBUTE_NORMAL,
+            0,
+        )
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_APPEND)
+        except OSError:
+            _winapi.CloseHandle(handle)
+            raise
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o666)
+
+
+def trim_capture_log(path: Path) -> bool:
+    """Cut a ``.stderr.log`` over the size cap back to its head, and return whether it did.
+
+    Keeps the first full lines up to ``STDERR_LOG_KEEP_HEAD_BYTES`` and a note that output was
+    removed. The bridge appends its new output after that (:func:`open_capture_fd`), so the
+    file holds the startup output and the latest output. Raises ``OSError`` when the file
+    cannot be read or cut; a missing file raises ``FileNotFoundError``.
+    """
+    if path.stat().st_size <= STDERR_LOG_MAX_BYTES:
+        return False
+    with path.open("rb") as fh:
+        head = fh.read(STDERR_LOG_KEEP_HEAD_BYTES)
+    # Cut at a line end, so the kept head ends with no half line, escape, or credential id.
+    os.truncate(path, head.rfind(b"\n") + 1)
+    note = (
+        f"[clauster] This log reached its {STDERR_LOG_MAX_BYTES // 1024} KiB limit. "
+        "Output between the first lines and this line was removed.\n"
+    )
+    with path.open("ab") as fh:
+        fh.write(note.encode())
+    return True
+
 
 class BridgeLaunch:
     """Build bridge argv and launch detached bridge/keeper subprocesses (config-only)."""
@@ -260,8 +332,9 @@ class BridgeLaunch:
         # Capture stdout+stderr to a file so a failed start leaves a diagnosable
         # reason behind (the bridge logs the *why* there, not to --debug-file).
         # The detached child inherits its own dup of the fd, so the parent closes
-        # its copy right after spawn; the child keeps writing.
-        err_fh = self._stderr_path_for(log_path).open("wb")
+        # its copy right after spawn; the child keeps writing. Append-only, so the
+        # poll loop's size cap can cut the file under the live bridge (TASK-592).
+        err_fh = open_capture_fd(self._stderr_path_for(log_path))
         try:
             # Detach the bridge into its own session/group so it survives a clauster
             # restart and a SIGINT to clauster never propagates to it. On Windows,
@@ -287,7 +360,7 @@ class BridgeLaunch:
                 start_new_session=True,
             )
         finally:
-            err_fh.close()
+            os.close(err_fh)
 
     def _build_pty_bridge_argv(
         self,

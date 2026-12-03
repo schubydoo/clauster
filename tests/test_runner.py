@@ -4395,6 +4395,12 @@ def test_popen_win32_detaches_with_new_process_group(runner_config, monkeypatch,
     # Migrated for #1157: _popen moved to BridgeLaunch, so it resolves the bare-name
     # `resolve_binary` from clauster.bridge_launch's namespace, not clauster.runner's.
     monkeypatch.setattr("clauster.bridge_launch.resolve_binary", lambda b: b)
+    # The append-only open has its own Windows leg (tests/test_stderr_log_cap.py); this
+    # POSIX host has no `_winapi`, so open the capture file plainly here.
+    monkeypatch.setattr(
+        "clauster.bridge_launch.open_capture_fd",
+        lambda p: os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND),
+    )
     monkeypatch.setattr(sys, "platform", "win32")
     runner._popen(
         runner_config[0].projects_root / "alpha",

@@ -1508,6 +1508,7 @@ class SpawnCoordinator:
         to the injected ``_reconcile_status`` so the CRASHED/STOPPED outcome matches the
         poll loop exactly, except for a pty keeper that left an ``error`` in its sidecar
         (the login screen, TASK-533): that is a failed start, ERROR, as at the readiness wait.
+        A standard bridge's death keeps its stderr tail as the reason (TASK-578).
         The poll loop leaves the row alone while this watch runs (TASK-545), so the watch
         alone decides how a startup death ends, and counts and announces a crash itself
         (:meth:`_reconcile_startup_death`).
@@ -1543,6 +1544,12 @@ class SpawnCoordinator:
                         await self._reconcile_startup_death(instance)
                     instance.error_detail = detail
                 else:
+                    # A standard bridge's stderr tail is its own account of the death, for
+                    # example a registration the server refused with 409 (TASK-578). Read
+                    # before the status changes, so no reader sees the end state without it.
+                    # A STARTING row carries no detail yet: each failed start that sets one
+                    # also ends the row, and this watch then stops.
+                    await asyncio.to_thread(self._capture_error_detail, instance)
                     await self._reconcile_startup_death(instance)
                 await self._registry._persist()
                 return

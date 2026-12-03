@@ -100,6 +100,7 @@ class PollLoop:
         reconcile_status: Callable[[RemoteControlInstance, bool], None],
         can_own_sessions: Callable[[RemoteControlInstance], bool],
         flush_redacted_mirror: Callable[[RemoteControlInstance], None],
+        cap_stderr_log: Callable[[RemoteControlInstance], None],
         discovered: Callable[[], dict[str, Project]],
         connect_facts_for: Callable[..., dict],
         adopt_rows_from_store: Callable[[], Awaitable[None]],
@@ -136,6 +137,7 @@ class PollLoop:
         self._reconcile_status = reconcile_status
         self._can_own_sessions = can_own_sessions
         self._flush_redacted_mirror = flush_redacted_mirror
+        self._cap_stderr_log = cap_stderr_log
         self._discovered = discovered
         self._connect_facts_for = connect_facts_for
         self._adopt_rows_from_store = adopt_rows_from_store
@@ -447,6 +449,10 @@ class PollLoop:
                     # Skipped when observing: the live service flushes this on its own
                     # loop, and a read must not write into the instance's log set.
                     await asyncio.to_thread(self._flush_redacted_mirror, instance)
+                    # The bridge's captured stdout+stderr has no size limit of its own: the
+                    # status screen redraws there all the time (TASK-592). Skipped when
+                    # observing, for the same reason as the flush.
+                    await asyncio.to_thread(self._cap_stderr_log, instance)
 
         if stamped and side_effects:
             # At most once per tick-less row, ever: after this the row carries ticks and the

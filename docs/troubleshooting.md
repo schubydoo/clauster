@@ -336,7 +336,9 @@ checks this before it starts the session, so no `claude` process runs.
 **Most likely cause:** the `claude` process exited unexpectedly. The bridge
 logs its failure reason to its debug file before exiting, and a spawn that
 fails outright also captures a stderr tail — so the card's log view (or the
-on-disk log) usually names the cause.
+on-disk log) usually names the cause. When a standard bridge dies before it
+registers, the card shows what it wrote to stderr, for example a 409 because
+another `claude remote-control` on this device already serves the project.
 
 ### "spawn of ... failed to launch"
 
