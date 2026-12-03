@@ -138,6 +138,54 @@ _LOGIN_SCREEN_PHRASES: tuple[tuple[bytes, ...], ...] = (
     (b"Select login method:", b"Claude account with subscription"),
 )
 
+#: The sidecar ``error`` when claude finished its first-run setup but has no login
+#: (TASK-567). The flag form then skips the first-run screens, draws its normal session
+#: screen with "Not logged in · run /login" in the status line under the prompt box, and
+#: ignores ``--remote-control`` (its debug log says "Remote Control requires a claude.ai
+#: subscription ... --rc flag ignored"), so no connect link ever comes. Before this, the URL
+#: timeout promoted that bridge to ``ready`` and the card read "Running" with no link
+#: (invariant 1). The keeper decides at the URL timeout, not on the first output: a session
+#: whose token is refreshed prints its link by then, and only the last prompt box drawn is
+#: the live one. Fixed text, like the notes above: it is rendered on the card as written.
+_NOT_LOGGED_IN_ERROR = (
+    "claude is not logged in on this host: the session started, but claude showed "
+    '"Not logged in · run /login", and Remote Control does not start without a login. Run '
+    "`claude` once on this host as the user Clauster runs as, log in with /login, then start "
+    "the session again."
+)
+
+#: The status line text claude 2.1.335 draws under the prompt box when it has no usable
+#: login (verified with a throwaway HOME whose ``.claude.json`` marks onboarding done, at
+#: 80x24 and at 120x40). In claude's own code the footer shows this text only when its
+#: credential check reads "missing" or "invalid", so a logged-in session never draws it.
+_NOT_LOGGED_IN_NOTICE = b"Not logged in \xc2\xb7 run /login"
+
+#: A rule of the prompt box: claude draws one across the full terminal width above and below
+#: the input line. A space may follow each character, because an escape inside the rule
+#: becomes a space when the escapes are taken out.
+_RE_PROMPT_BOX_RULE = re.compile(rb"(?:\xe2\x94\x80 ?){20,}")
+
+#: The prompt character that starts the input line between the two rules.
+_PROMPT_CHAR = b"\xe2\x9d\xaf"
+
+#: The most text that may sit on the input line, and before the notice on the status line
+#: (for example "⏵⏵ auto mode on"). A full 120-column line of 3-byte characters fits.
+_PROMPT_LINE_LIMIT = 400
+
+#: The line claude 2.1.335 writes to its ``--debug-file`` when it drops the Remote Control
+#: flag because it has no claude.ai login (verified in the same throwaway HOME): for example
+#: ``2026-12-03T18:04:08.300Z [WARN] Remote Control requires a claude.ai subscription. Run
+#: `claude auth login` to sign in with your claude.ai account. --rc flag ignored.``. In
+#: claude's code it is the "not_signed_in" reason followed by "--rc flag ignored." (or
+#: "--rc and --project ignored."). Anchored to the start of a log line, with its level.
+_RE_RC_REFUSED_NO_LOGIN = re.compile(
+    rb"^\S+ \[WARN\] Remote Control requires a claude\.ai subscription\. [^\n]*ignored\.\r?$",
+    re.MULTILINE,
+)
+
+#: How much of the bridge's debug log is read for that line.
+_DEBUG_LOG_READ_LIMIT = 4 * 1024 * 1024
+
 # Terminal control sequences, replaced by one space each before the phrase search. claude
 # positions each word with a cursor move (`Let's\x1b[8Gget\x1b[12Gstarted.`), so the raw
 # bytes never hold the phrase. CSI, then OSC (BEL- or ST-terminated), then any other escape,
@@ -184,12 +232,13 @@ _RE_ESCAPE_RUN = re.compile(
 # How far past an id the escape run is read. It bounds the work per hit on hostile output.
 _ESCAPE_RUN_LIMIT = 512
 
-#: Seconds between publishing the error for a screen that holds the bridge (the login screen
-#: or the Settings Error screen) and stopping the bridge. The runner's startup watch reads the
-#: sidecar every 2 s. While the bridge is alive it reads ``error`` as ERROR. Once the keeper is
-#: gone the watch still reads the error as ERROR, and the poll loop of the process that runs
-#: the watch leaves the row alone (TASK-545). Another Clauster process that adopted the row
-#: has no watch for it, so its poll loop can still read the stop as a crash.
+#: Seconds between publishing the error for a screen that holds the bridge (the login screen,
+#: the Settings Error screen, or the "Not logged in" status line) and stopping the bridge.
+#: The runner's startup watch reads the sidecar every 2 s. While the bridge is alive it reads
+#: ``error`` as ERROR. Once the keeper is gone the watch still reads the error as ERROR, and
+#: the poll loop of the process that runs the watch leaves the row alone (TASK-545). Another
+#: Clauster process that adopted the row has no watch for it, so its poll loop can still read
+#: the stop as a crash.
 _HELD_STOP_DELAY = 5.0
 
 #: Seconds a bridge stopped at such a screen gets to exit after SIGTERM before SIGKILL.
@@ -212,6 +261,38 @@ def _login_screen_in(text: bytes) -> bool:
         return False
     text = text[:_LOGIN_SCREEN_SPAN]
     return any(all(p in text for p in phrases) for phrases in _LOGIN_SCREEN_PHRASES)
+
+
+def _shows_not_logged_in(output: bytes | bytearray) -> bool:
+    """Return True when ``output`` ends on claude's "Not logged in" status line (TASK-567)."""
+    return _not_logged_in_in(_screen_text(output))
+
+
+def _not_logged_in_in(text: bytes) -> bool:
+    """Return True when the last prompt box in ``text`` has the notice in its status line.
+
+    ``text`` comes from :func:`_screen_text`. A prompt box is a rule, an input line that
+    starts with the prompt character, and a second rule. Its status line follows the second
+    rule, and the notice must start within :data:`_PROMPT_LINE_LIMIT` bytes of it. Only the
+    LAST box counts: a ``--continue`` resume draws the old conversation first, so a box that
+    an operator pasted into a message comes before the live one. A last box whose input line
+    is longer than one line is not read, and the answer is False. One pass over the rules.
+    """
+    if _NOT_LOGGED_IN_NOTICE not in text:
+        return False
+    rules = list(_RE_PROMPT_BOX_RULE.finditer(text))
+    for i in range(len(rules) - 2, -1, -1):
+        upper, lower = rules[i], rules[i + 1]
+        line = text[upper.end() : lower.start()]
+        if not line.lstrip().startswith(_PROMPT_CHAR):
+            continue
+        if len(line) > _PROMPT_LINE_LIMIT:
+            return False
+        end = rules[i + 2].start() if i + 2 < len(rules) else len(text)
+        limit = lower.end() + _PROMPT_LINE_LIMIT + len(_NOT_LOGGED_IN_NOTICE)
+        status = text[lower.end() : min(end, limit)]
+        return _NOT_LOGGED_IN_NOTICE in status
+    return False
 
 
 def _settings_error_detail(head: bytes | bytearray) -> str | None:
@@ -280,6 +361,35 @@ def _worktree_from_argv(bridge_argv: list[str]) -> str | None:
     except ValueError:
         return None
     return bridge_argv[idx + 1] if idx + 1 < len(bridge_argv) else None
+
+
+def _debug_log_from_argv(bridge_argv: list[str]) -> Path | None:
+    """Return the ``--debug-file <path>`` the bridge was launched with, or ``None``."""
+    try:
+        idx = bridge_argv.index("--debug-file")
+    except ValueError:
+        return None
+    return Path(bridge_argv[idx + 1]) if idx + 1 < len(bridge_argv) else None
+
+
+def _debug_log_refuses_remote_control(debug_log: Path | None) -> bool:
+    """Return True when the bridge's debug log says it ignored Remote Control for no login.
+
+    The second signal for TASK-567, beside the status line: claude logs this line when it
+    has no claude.ai login and so drops ``--remote-control``. Only the first
+    :data:`_DEBUG_LOG_READ_LIMIT` bytes are read: claude logs it in its first second. A log
+    that cannot be read is reported to the keeper log and counts as no signal, so the
+    bridge keeps the behavior it had before this check.
+    """
+    if debug_log is None:
+        return False
+    try:
+        with debug_log.open("rb") as fh:
+            head = fh.read(_DEBUG_LOG_READ_LIMIT)
+    except OSError as exc:
+        _report_keeper_fault(f"could not read the bridge debug log for the login check: {exc}")
+        return False
+    return _RE_RC_REFUSED_NO_LOGIN.search(head) is not None
 
 
 def _write_sidecar(path: Path, data: dict[str, object]) -> None:
@@ -438,10 +548,14 @@ class _KeeperDrain:
         sidecar: Path,
         screen: PtyScreen | None,
         screen_sidecar: Path | None,
+        *,
+        debug_log: Path | None,
     ) -> None:
-        """Wire the drain to its sidecar and (optional) live-screen tap."""
+        """Wire the drain to its sidecar, (optional) live-screen tap and bridge debug log."""
         self._base = base
         self._sidecar = sidecar
+        # The bridge's `--debug-file`, read once at the URL timeout for TASK-567.
+        self._debug_log = debug_log
         self._screen = screen
         self._tap: _ScreenTap | None = (
             _ScreenTap(screen, screen_sidecar)
@@ -472,7 +586,8 @@ class _KeeperDrain:
         self._screen_sequence_fault = False
         # Set by :meth:`feed` when the bridge's first output is a claude screen that waits for
         # a keypress: the first-run login screen (TASK-533) or the Settings Error screen
-        # (TASK-554). The backend reads it to stop the bridge, which cannot get past the
+        # (TASK-554). Also set by :meth:`tick` at the URL timeout when claude is not logged in
+        # (TASK-567). The backend reads it to stop the bridge, which cannot get past the
         # screen. One-way: the sidecar already says `error`. `held_screen` names the screen
         # for the keeper's own log lines.
         self.stop_required = False
@@ -624,8 +739,9 @@ class _KeeperDrain:
     def _fail_at_screen(self, screen: str, error: str) -> None:
         """Publish a held-screen failure and ask the backend to stop the bridge.
 
-        For the login screen (TASK-533) and the Settings Error screen (TASK-554). Fail
-        closed, the way a standard bridge does when it is not logged in: the sidecar goes to
+        For the login screen (TASK-533), the Settings Error screen (TASK-554) and the
+        "Not logged in" status line (TASK-567). Fail closed, the way a standard bridge does
+        when it is not logged in: the sidecar goes to
         ``error`` with the reason, so the runner shows an ERROR row that names the problem
         instead of promoting the bridge to RUNNING at the URL timeout. The readiness wait and
         the startup watch read the sidecar's ``error`` as ERROR
@@ -635,7 +751,8 @@ class _KeeperDrain:
         has had time to read the live error.
 
         The bridge is stopped, not left at the screen. It cannot get past it: the screen waits
-        for a keypress, and nothing sends one. Left running, it would hold its keeper on an
+        for a keypress, and nothing sends one. A session that is not logged in runs, but with
+        Remote Control off, so nobody can reach it. Left running, it would hold its keeper on an
         ERROR row that Forget refuses (the keeper is live) and that Resume would launch a
         second keeper beside. Clauster never picks a menu choice for the operator: on the
         Settings Error screen, "Continue without these settings" would drop every setting in
@@ -671,6 +788,18 @@ class _KeeperDrain:
                 # once, and the drain spent its time rendering instead of reading the PTY (#1508).
                 self._last_write = time.monotonic()
         if not self._url_found and time.monotonic() > self._deadline:
+            if _shows_not_logged_in(self._buf) and _debug_log_refuses_remote_control(
+                self._debug_log
+            ):
+                # No link because claude has no login and ignored the Remote Control flag
+                # (TASK-567): fail closed instead of promoting. Read once, here, over the
+                # whole output so far, so the live prompt box is the last one in it. Both
+                # signals are needed: the status line is read from the byte stream, where a
+                # notice that claude drew and then erased still reads, and the debug log
+                # line is claude's own statement that it dropped Remote Control for want of
+                # a claude.ai login.
+                self._fail_at_screen('"Not logged in" status line', _NOT_LOGGED_IN_ERROR)
+                return
             # The connect URL never appeared; stop accumulating and promote a still-alive
             # bridge to "ready" (the URL is a deep-link nicety, not a liveness signal — a
             # `--continue` resume or a newer claude build may never re-print it).
@@ -703,9 +832,11 @@ class _KeeperDrain:
                 # backend and `finish` republishes it, so the note survives even on the
                 # promotion path this `if` skips.
                 #
-                # Reaching the card also needs `claude.startup_grace_seconds` (default 60)
-                # to exceed `_URL_TIMEOUT`; under a shorter configured grace the startup
-                # watch marks the row ERROR before this note is ever written.
+                # Reaching the card also needs the startup watch's deadline (the 15 s
+                # readiness wait plus `claude.startup_grace_seconds`, default 60) to come
+                # after `_URL_TIMEOUT`, which starts only when the keeper's drain starts and
+                # which the watch sees on its 2 s tick; under a grace of about 20 s or less
+                # the startup watch marks the row ERROR before this note is ever written.
                 self._base["note"] = (
                     _SCREEN_FAULT_NOTE
                     if self._screen_scan_failed or self._screen_feed_failed
@@ -889,7 +1020,9 @@ def _run_keeper_conpty(
     base["bridge_proc_start"], base["bridge_start_ticks"] = _proc_start_pair(proc.pid)
     _write_sidecar(sidecar, base)
 
-    drain = _KeeperDrain(base, sidecar, screen, screen_sidecar)
+    drain = _KeeperDrain(
+        base, sidecar, screen, screen_sidecar, debug_log=_debug_log_from_argv(bridge_argv)
+    )
     # Drain until the ConPTY closes. Gate the loop on the buffer, NOT on isalive(): a fast-exiting
     # bridge can leave a final chunk (its connect URL or exit banner) buffered after the process
     # handle already reports dead, so read that tail first and consult isalive() only on an EMPTY
@@ -938,9 +1071,9 @@ def _run_keeper_conpty(
                 time.sleep(0.05)  # alive but idle; yield before re-polling
             drain.tick()
             if not held_stopped and drain.stop_due():
-                # The bridge is at claude's login screen (TASK-533) or Settings Error screen
-                # (TASK-554): stop it, and keep draining until the ConPTY reports it gone, as
-                # for any other exit.
+                # The bridge is at claude's login screen (TASK-533), Settings Error screen
+                # (TASK-554) or "Not logged in" status line (TASK-567): stop it, and keep
+                # draining until the ConPTY reports it gone, as for any other exit.
                 held_stopped = True
                 _stop_held_conpty(proc, drain.held_screen)
 
@@ -1133,7 +1266,9 @@ def run_keeper(
     # feeds. The keeper here owns only the POSIX master-fd I/O: poll for data, read a chunk,
     # hand it to the drain; between reads, let the drain throttle the live view + time out the
     # URL scrape.
-    drain = _KeeperDrain(base, sidecar, screen, screen_sidecar)
+    drain = _KeeperDrain(
+        base, sidecar, screen, screen_sidecar, debug_log=_debug_log_from_argv(bridge_argv)
+    )
     # In the binary the keeper is a one-file instance of its own (TASK-503), so it keeps its
     # OWN unpack dir out of an age-based temp cleanup, as the server does for its dir (#1663).
     # Inert off the binary, which unpacks nothing.

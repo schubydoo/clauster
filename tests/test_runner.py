@@ -1432,6 +1432,36 @@ async def test_watch_startup_alive_unregistered_becomes_error(runner_config, mon
     await runner.stop(inst.instance_id)  # clean up the still-idling fake bridge
 
 
+async def test_watch_startup_grace_starts_after_the_readiness_wait(runner_config, monkeypatch):
+    """TASK-585: the documented budget is the readiness wait plus the grace.
+
+    The docs used to name the grace alone, while a bridge that never registered read ERROR
+    about 15 s plus the grace after the spawn. This pins the budget the docs now state.
+    """
+    from clauster import spawn_coordinator
+
+    assert spawn_coordinator._READY_TIMEOUT == 15.0  # the wait the docs name
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "stall")  # alive, never registers
+    monkeypatch.setattr("clauster.spawn_coordinator._READY_TIMEOUT", 1.0)
+    monkeypatch.setattr("clauster.spawn_coordinator._STARTUP_WATCH_INTERVAL", 0.05)
+    config, claude_json = runner_config
+    config.claude.startup_grace_seconds = 1.0
+    runner = SessionRunner(config, claude_json=claude_json)
+
+    started = time.monotonic()
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.STARTING
+    await runner._startup_watches[inst.instance_id]
+    elapsed = time.monotonic() - started
+
+    assert inst.status is InstanceStatus.ERROR
+    assert elapsed >= 2.0  # the wait, then the whole grace
+    assert elapsed < 30  # a hang guard, not a speed bound
+    assert "within 1 seconds" in (inst.error_detail or "")
+
+    await runner.stop(inst.instance_id)
+
+
 async def test_watch_startup_promotes_on_late_registration(runner_config, monkeypatch):
     """A genuinely slow bridge that registers *after* the synchronous readiness
     wait is promoted to RUNNING by the watch — but only once it actually has an

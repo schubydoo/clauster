@@ -120,8 +120,8 @@ The default (Server Mode). `runner.py`'s `SessionRunner` spawns the headless
   spawns a fresh, empty context window. For continuity, the opt-in
   `claude.resume_recap` SessionStart hook recaps the most recent prior transcript
   into the new session.
-- Readiness is gated on the bridge registering an environment within
-  `claude.startup_grace_seconds`. A bridge that launches but can't authenticate
+- Readiness is gated on the bridge registering an environment within the
+  15-second readiness wait plus `claude.startup_grace_seconds`. A bridge that launches but can't authenticate
   to the controller stays alive yet never becomes connectable — **liveness alone
   is not "running"**. `inspector.py` cross-checks `claude agents --json` as the
   liveness source.
@@ -157,8 +157,9 @@ resume always honour the recorded mode.
     control in `~/.claude.json` (`auto_enable_remote_control`) and, if the
     directory is untrusted, the workspace-trust writer sets
     `hasTrustDialogAccepted` first.
-2. **Readiness.** The bridge must register an environment within
-    `startup_grace_seconds`; otherwise it is marked `ERROR`. Liveness is
+2. **Readiness.** The bridge must register an environment within the
+    15-second readiness wait plus `startup_grace_seconds`; otherwise it is
+    marked `ERROR`. Liveness is
     cross-checked against `claude agents --json`.
 3. **Observe.** The debug log is tailed (`logstream.py`), sanitized
     (`redact.py`), and streamed over a WebSocket. Live CPU/memory/disk metrics

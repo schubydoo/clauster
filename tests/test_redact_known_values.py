@@ -325,7 +325,7 @@ def test_keeper_stores_the_session_id_it_scrapes(tmp_path: Path) -> None:
 
     sidecar, screen_sidecar = tmp_path / "k.json", tmp_path / "k.screen.json"
     base: dict[str, object] = {"state": "starting", "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, PtyScreen(), screen_sidecar)
+    drain = pty_keeper._KeeperDrain(base, sidecar, PtyScreen(), screen_sidecar, debug_log=None)
     drain.feed(f"connect: https://claude.ai/code/{SESSION}\r\n".encode())
     assert base["session_id"] == SESSION
     assert {SESSION, CSE} <= redact._known_owners["pty-keeper"]
