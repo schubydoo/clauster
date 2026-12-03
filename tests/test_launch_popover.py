@@ -190,7 +190,8 @@ def test_cancel_stops_a_trust_and_start_in_flight(write_config) -> None:
     )
     assert "this._cancelTrustGate(name);" in body("cancelTrust(name) {")
     assert "this._cancelTrustGate(name);" in body("dismissLaunchPop() {")
-    # The Run toggle closes the popover before the outside-click handler sees the click.
+    # The Run toggle dismisses in its own close branch and does not rely on the
+    # outside-click handler, which fires on that click only because of a one-frame delay.
     toggle = body("toggleLaunchPop(isGitRepo) {")
     assert "} else {" in toggle
     close_branch = toggle.partition("} else {")[2].split("\n")

@@ -6650,10 +6650,11 @@
       },
       async confirmTrustStart(name) {
         // TASK-580: Cancel, Escape, an outside click and the Run toggle stay live while
-        // the trust POST runs, and each bumps this number. A changed number after the await means the
-        // operator cancelled this launch, so return before any start (fail closed). The
-        // POST already went out, so the directory can still end up trusted. Return
-        // without touching the gate either: a Run after the cancel can show a new one.
+        // the trust POST runs, and each bumps this number. A changed number after the
+        // await means the operator cancelled this launch, so return before any start
+        // (fail closed). The POST already went out, so the directory can still end up
+        // trusted. Return without touching the gate either: a Run after the cancel can
+        // show a new one.
         const seq = this.trustGateSeq[name] || 0;
         await this.trust(name);            // trusts; sets the inline error on failure
         if ((this.trustGateSeq[name] || 0) !== seq) return;
@@ -8155,9 +8156,10 @@
           this.resumeSessionId[name] = "";
           this.loadResumableSessions(name);
         } else {
-          // Closing by the Run button is a dismiss too. Do not rely on the outside-click
-          // handler for this click: it skips a popover that Alpine already hid. Clear the
-          // gates and stop a Trust & start in flight here as well (TASK-580).
+          // Closing by the Run button is a dismiss too. The outside-click handler also
+          // fires on this click today, only because the x-show patch below defers the
+          // hide by one frame; it skips a popover that is already hidden. So do not rely
+          // on it: clear the gates and stop a Trust & start in flight here (TASK-580).
           this.dismissLaunchPop();
         }
       },
