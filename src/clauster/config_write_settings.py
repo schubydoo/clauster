@@ -730,6 +730,20 @@ _SPINNER_TIPS_KEY = "spinnerTipsOverride"
 #: settings: from a project or local file it reads plain string tips only.
 _SPINNER_USER_ONLY_FIELDS = ("excludeDefault", "label", "tipsFile")
 
+#: The most list entries one save warning names; the rest are counted. A file from a
+#: cloned repository can hold any number of entries, and the warnings go back in the
+#: save response, so each kind of entry gets one message of bounded length.
+_WARNING_PATHS_MAX = 5
+
+
+def _entries_named(one: str, many: str, path: str, indexes: list[int]) -> str:
+    """Return the phrase that names the entries of the list at ``path`` with ``indexes``."""
+    if len(indexes) == 1:
+        return f"{one} {path}.{indexes[0]}"
+    named = ", ".join(f"{path}.{i}" for i in indexes[:_WARNING_PATHS_MAX])
+    rest = len(indexes) - _WARNING_PATHS_MAX
+    return f"{many} {named}" + (f" and {rest} more" if rest > 0 else "")
+
 
 def _values_ignored_here(misc: dict[str, Any], scope: cw.Scope) -> list[str]:
     """Return what in ``misc`` Claude Code ignores at ``scope`` because of its VALUE (TASK-491).
@@ -737,12 +751,13 @@ def _values_ignored_here(misc: dict[str, Any], scope: cw.Scope) -> list[str]:
     The settings reference gives each of these keys "Any file" scope, but its Scope line
     says that Claude Code ignores some values in project and local settings and reads
     them only from user or managed settings (read 2026-12-03): a ``mask`` entry of
-    ``sandbox.credentials.envVars`` or ``sandbox.credentials.files``, a tip object and the
-    ``tipsFile``, ``label`` and ``excludeDefault`` fields of ``spinnerTipsOverride``,
-    ``forceLoginMethod: "gateway"``, and a self-hosted ``remote.defaultEnvironmentId``
-    (``ccpool_...``). Unlike :data:`SCOPE_LIMITED_VALUES` these are not refused: the save
-    warns (TASK-511), and the merged view still shows them. Each item names a path and
-    never quotes a stored value. An empty list at User scope.
+    ``sandbox.credentials.envVars`` or ``sandbox.credentials.files``, a tip that is not
+    text (a tip object) and the ``tipsFile``, ``label`` and ``excludeDefault`` fields of
+    ``spinnerTipsOverride``, ``forceLoginMethod: "gateway"``, and a self-hosted
+    ``remote.defaultEnvironmentId`` (``ccpool_...``). Unlike :data:`SCOPE_LIMITED_VALUES`
+    these are not refused: the save warns (TASK-511), and the merged view still shows
+    them. Each item names paths, at most :data:`_WARNING_PATHS_MAX` entries of one list,
+    and never quotes a stored value. An empty list at User scope.
     """
     if scope == "user":
         return []
@@ -752,15 +767,37 @@ def _values_ignored_here(misc: dict[str, Any], scope: cw.Scope) -> list[str]:
     if isinstance(credentials, dict):
         for kind in ("envVars", "files"):
             entries = credentials.get(kind)
-            for i, entry in enumerate(entries if isinstance(entries, list) else []):
-                if isinstance(entry, dict) and entry.get("mode") == "mask":
-                    found.append(f'the "mask" entry sandbox.credentials.{kind}.{i}')
+            masks = [
+                i
+                for i, entry in enumerate(entries if isinstance(entries, list) else [])
+                if isinstance(entry, dict) and entry.get("mode") == "mask"
+            ]
+            if masks:
+                found.append(
+                    _entries_named(
+                        'the "mask" entry',
+                        'the "mask" entries',
+                        f"sandbox.credentials.{kind}",
+                        masks,
+                    )
+                )
     tips = misc.get(_SPINNER_TIPS_KEY)
     if isinstance(tips, dict):
         listed = tips.get("tips")
-        for i, tip in enumerate(listed if isinstance(listed, list) else []):
-            if not isinstance(tip, str):
-                found.append(f"the tip object {_SPINNER_TIPS_KEY}.tips.{i}")
+        not_text = [
+            i
+            for i, tip in enumerate(listed if isinstance(listed, list) else [])
+            if not isinstance(tip, str)
+        ]
+        if not_text:
+            found.append(
+                _entries_named(
+                    "the tip that is not text",
+                    "the tips that are not text",
+                    f"{_SPINNER_TIPS_KEY}.tips",
+                    not_text,
+                )
+            )
         found.extend(
             f"{_SPINNER_TIPS_KEY}.{field}" for field in _SPINNER_USER_ONLY_FIELDS if field in tips
         )
@@ -792,7 +829,7 @@ def warn_values_not_read(misc: dict[str, Any], scope: cw.Scope) -> None:
     """Record a save warning for each value Claude Code does not read at ``scope`` (TASK-491).
 
     Covers :func:`_values_ignored_here` and :func:`_mcp_approval_shape_problems`. Nothing
-    is refused: the value saves as typed, and the save response carries the warning
+    is refused: the save keeps the value, and the save response carries the warning
     (:func:`~clauster.config_write.record_value_warnings`). ``misc`` is the merged
     partition the save writes, so a masked value that the save keeps is checked as stored.
     A message names a path only, never a stored value.
@@ -801,12 +838,12 @@ def warn_values_not_read(misc: dict[str, Any], scope: cw.Scope) -> None:
     cw.record_value_warnings(
         [
             f"Claude Code ignores {what} in {where}: it reads that only from user or "
-            "managed settings. It saves as typed."
+            "managed settings. The save keeps it."
             for what in _values_ignored_here(misc, scope)
         ]
         + [
             f"{key} is not a list of server names. Claude Code expects the names of "
-            ".mcp.json servers, each one as text. It saves as typed."
+            ".mcp.json servers, each one as text. The save keeps it."
             for key in _mcp_approval_shape_problems(misc)
         ]
     )

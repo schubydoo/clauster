@@ -555,19 +555,21 @@ you save.
 Claude Code reads some other values only from user or managed settings and
 ignores them in a project or local file, although it reads their keys at every
 scope. The tab saves these values at Project and Local scope, and a warning
-under the **Saved** message names each one:
+under the **Saved** message names them. For a list, the warning names up to five
+entries and counts the others:
 
 - A `mask` entry of `sandbox.credentials.envVars` or
   `sandbox.credentials.files`. Claude Code drops the entry.
-- A tip object in `spinnerTipsOverride.tips`, and the `tipsFile`, `label` and
-  `excludeDefault` fields of `spinnerTipsOverride`. Claude Code reads only plain
-  text tips there.
+- A tip in `spinnerTipsOverride.tips` that is not text (a tip object), and the
+  `tipsFile`, `label` and `excludeDefault` fields of `spinnerTipsOverride`.
+  Claude Code reads only plain text tips there.
 - `forceLoginMethod: "gateway"`. Claude Code treats it as unset there.
 - A self-hosted environment ID (one that starts with `ccpool_`) in
   `remote.defaultEnvironmentId`.
 
 To make one of these values take effect, move it to User scope. The warning
-shows only when you save the file. The merged view still shows these values.
+shows only when you save the file, and each save of a file that still holds the
+value shows it again. The merged view still shows these values.
 The save also warns when `enabledMcpjsonServers` or `disabledMcpjsonServers` is
 not a list of server names as text, at every scope. The MCP tab reads only the
 text entries of such a list.

@@ -42,7 +42,7 @@ _IGNORED_OUTSIDE_USER: list[tuple[dict[str, Any], str]] = [
     ),
     (
         {"spinnerTipsOverride": {"tips": ["plain", {"text": "rich"}]}},
-        "the tip object spinnerTipsOverride.tips.1",
+        "the tip that is not text spinnerTipsOverride.tips.1",
     ),
     ({"spinnerTipsOverride": {"tipsFile": "tips.txt"}}, "spinnerTipsOverride.tipsFile"),
     ({"spinnerTipsOverride": {"label": "Tip"}}, "spinnerTipsOverride.label"),
@@ -114,7 +114,7 @@ def test_the_mcp_shape_warning_is_given_at_every_scope(scope: str) -> None:
         cws.warn_values_not_read({"disabledMcpjsonServers": "fs"}, scope)  # type: ignore[arg-type]
     assert warnings == [
         "disabledMcpjsonServers is not a list of server names. Claude Code expects the "
-        "names of .mcp.json servers, each one as text. It saves as typed."
+        "names of .mcp.json servers, each one as text. The save keeps it."
     ]
 
 
@@ -126,7 +126,7 @@ def test_a_warning_names_the_file_and_never_quotes_the_value() -> None:
     assert warnings == [
         "Claude Code ignores the self-hosted (ccpool_) remote.defaultEnvironmentId in local "
         "settings (.claude/settings.local.json): it reads that only from user or managed "
-        "settings. It saves as typed."
+        "settings. The save keeps it."
     ]
     assert "privatepoolname" not in warnings[0]
 
@@ -134,22 +134,77 @@ def test_a_warning_names_the_file_and_never_quotes_the_value() -> None:
 # --- the writer: the merged partition is checked, and nothing is refused ---------------
 
 
-def test_a_stored_mask_entry_resent_masked_still_warns(tmp_path: Path) -> None:
+_WRITERS = {
+    "project": (
+        cw.project_settings_path,
+        cws.read_project_settings,
+        cws.write_project_settings,
+        "project settings (.claude/settings.json)",
+    ),
+    "local": (
+        cw.project_local_settings_path,
+        cws.read_project_local_settings,
+        cws.write_project_local_settings,
+        "local settings (.claude/settings.local.json)",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "entry"),
+    [
+        ("envVars", {"name": "GH_TOKEN", "mode": "mask"}),
+        ("files", {"path": "~/.netrc", "mode": "mask"}),
+    ],
+)
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_a_stored_mask_entry_resent_masked_still_warns(
+    tmp_path: Path, scope: str, kind: str, entry: dict
+) -> None:
     # The read masks the whole sandbox.credentials subtree (its key looks like a
     # credential), so an untouched mask entry comes back as "********". The warning is
-    # judged on the merged value the save writes, not on the masked text it received.
-    stored = {"sandbox": {"credentials": {"envVars": [{"name": "GH_TOKEN", "mode": "mask"}]}}}
-    path = cw.project_settings_path(tmp_path)
+    # judged on the merged value the save writes, not on the masked text it received, and
+    # names the file of the writer's own scope.
+    path_of, read, write, label = _WRITERS[scope]
+    stored = {"sandbox": {"credentials": {kind: [entry]}}}
+    path = path_of(tmp_path)
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(stored), encoding="utf-8")
-    shown, file_hash = cws.read_project_settings(tmp_path)
-    assert shown["sandbox"]["credentials"]["envVars"][0]["mode"] == cw.REDACTION_SENTINEL
+    shown, file_hash = read(tmp_path)
+    assert shown["sandbox"]["credentials"][kind][0]["mode"] == cw.REDACTION_SENTINEL
     with cw.collect_value_warnings() as warnings:
-        cws.write_project_settings(tmp_path, shown, file_hash)
-    assert len(warnings) == 1
-    assert "sandbox.credentials.envVars.0" in warnings[0]
-    assert "GH_TOKEN" not in warnings[0]
+        write(tmp_path, shown, file_hash)
+    assert warnings == [
+        f'Claude Code ignores the "mask" entry sandbox.credentials.{kind}.0 in {label}: it '
+        "reads that only from user or managed settings. The save keeps it."
+    ]
     assert json.loads(path.read_text(encoding="utf-8")) == stored  # saved, as stored
+
+
+def test_many_entries_give_one_bounded_warning_per_list() -> None:
+    # A cloned repository's file can hold any number of entries: one message per list,
+    # naming at most five of them.
+    tips = {"spinnerTipsOverride": {"tips": [{}] * 10_000}}
+    with cw.collect_value_warnings() as warnings:
+        cws.warn_values_not_read(tips, "project")
+    assert warnings == [
+        "Claude Code ignores the tips that are not text spinnerTipsOverride.tips.0, "
+        "spinnerTipsOverride.tips.1, spinnerTipsOverride.tips.2, spinnerTipsOverride.tips.3, "
+        "spinnerTipsOverride.tips.4 and 9995 more in project settings (.claude/settings.json): "
+        "it reads that only from user or managed settings. The save keeps it."
+    ]
+
+
+def test_two_entries_are_named_without_a_count() -> None:
+    entries = [
+        {"name": "A", "mode": "mask"},
+        {"name": "B", "mode": "deny"},
+        {"name": "C", "mode": "mask"},
+    ]
+    misc = {"sandbox": {"credentials": {"envVars": entries}}}
+    assert cws._values_ignored_here(misc, "local") == [
+        'the "mask" entries sandbox.credentials.envVars.0, sandbox.credentials.envVars.2'
+    ]
 
 
 def test_the_user_writer_records_no_scope_warning(tmp_path: Path) -> None:
@@ -220,3 +275,45 @@ def test_route_user_scope_and_a_clean_save_carry_empty_warnings(write_config, tm
         )
     assert user.status_code == 200 and user.json()["warnings"] == []
     assert clean.status_code == 200 and clean.json()["warnings"] == []
+
+
+def test_route_refusal_inside_the_lock_carries_no_warnings(
+    write_config, tmp_path, projects_root
+) -> None:
+    # The stale-hash guard runs inside the lock, before the warning check: a 409 answers
+    # with the error only, and the file is unchanged.
+    stored = projects_root / "alpha" / ".claude" / "settings.json"
+    stored.parent.mkdir(parents=True, exist_ok=True)
+    stored.write_text('{"model": "opus"}', encoding="utf-8")
+    with _client(write_config, tmp_path) as c:
+        resp = c.put(
+            _URL,
+            json={
+                "scope": "project",
+                "project": "alpha",
+                "confirm": "alpha",
+                "settings": {"forceLoginMethod": "gateway"},
+                "hash": cw.hash_bytes(b"another file"),
+            },
+        )
+    assert resp.status_code == 409
+    assert "warnings" not in resp.json()
+    assert stored.read_text(encoding="utf-8") == '{"model": "opus"}'
+
+
+def test_route_local_scope_warning_names_the_local_file(
+    write_config, tmp_path, projects_root
+) -> None:
+    with _client(write_config, tmp_path) as c:
+        resp = c.put(
+            _URL,
+            json={
+                "scope": "local",
+                "project": "alpha",
+                "confirm": "alpha (local)",
+                "settings": {"remote": {"defaultEnvironmentId": "ccpool_x"}},
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    [warning] = resp.json()["warnings"]
+    assert " in local settings (.claude/settings.local.json): " in warning
