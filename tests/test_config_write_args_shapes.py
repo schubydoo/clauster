@@ -330,14 +330,26 @@ def test_a_token_count_shows_in_all_three_editors(tmp_path: Path) -> None:
 def test_a_number_after_a_secret_flag_is_masked_in_skills_and_subagents(tmp_path: Path) -> None:
     # A frontmatter list loads `123456` as a number. The Skills editor reads its text, and the
     # Subagents editor reads the loaded value: both now mask it.
+    # A save that leaves the mask in place writes the stored number back.
     held_number = "918273"
     stored = _skill_text(["--token", 1]).replace("1]", f"{held_number}]")
-    _place_skill(tmp_path, stored)
-    assert held_number not in sk.read_skill_file_for_edit(tmp_path, "s")[0]
-    root, _path = _place_agent(tmp_path, _agent_text(["--token", int(held_number)]))
+    skill_path = _place_skill(tmp_path, stored)
+    content, file_hash, _exists, _note = sk.read_skill_file_for_edit(tmp_path, "s")
+    assert held_number not in content
+    edited = content.replace("description: d", "description: new")
+    sk.write_skill(tmp_path, "s", {sk.SKILL_FILENAME: edited}, expected_hash=file_hash)
+    assert skill_path.read_bytes() == stored.replace("description: d", "description: new").encode()
+    root, path = _place_agent(tmp_path, _agent_text(["--token", int(held_number)]))
     doc = sub._read_agent(root, "my-agent", "project")
     assert held_number not in doc["content"] and held_number not in json.dumps(doc["frontmatter"])
     assert doc["frontmatter"]["mcpServers"][0]["gh"]["args"] == ["--token", MASK]
+    # The Subagents save refuses any `args` item that is not a string, masked or not (as on
+    # main before TASK-568), so the stored number stays and is never replaced by the mask.
+    # The refusal names no stored text.
+    edited = doc["content"].replace("description: d", "description: new")
+    with pytest.raises(cw.InvalidCandidateError, match="once its masked values are kept"):
+        sub._write_agent(root, "my-agent", edited, doc["hash"])
+    assert path.read_bytes() == _agent_text(["--token", int(held_number)]).encode()
 
 
 # --- TASK-572: a credential URL inside a subagent frontmatter value ---------------------------
