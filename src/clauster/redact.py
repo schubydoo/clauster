@@ -784,18 +784,19 @@ _SECRET_FLAG_NAME_RE = re.compile(
 #: A command-line flag and its value, as a process prints its own argv (TASK-569). Claude
 #: Code's debug log copies what an MCP server writes to stderr, so a server that echoes its
 #: args puts ``--token X`` in the bridge log. The forms are ``--name=value``, ``--name value``
-#: and the list form ``"--name", "value"``. A value is a quoted string (to its closing quote,
-#: or to the end of the line, never past a CR or LF) or a run with no whitespace, quote or
-#: escape.
+#: and the list form ``"--name", "value"``. A value is a quoted string (to the next quote of
+#: its kind, or to the end of the line, never past a CR or LF) or a run with no whitespace,
+#: quote, bracket, parenthesis or escape.
 #:
-#: A flag starts only at the start of the text or after whitespace or a quote. So no flag can
-#: start inside another flag's name or bare value, and each is read once: the scan is linear.
-#: The value is in a lookahead, so it is not consumed: a secret flag inside the quoted value
-#: of another flag is still found.
+#: A flag starts only at the start of the text or after whitespace, a quote, ``[`` or ``(``
+#: (Go prints ``os.Args`` as ``[--token X]``). None of those can be in a flag name or a bare
+#: value, so no flag starts inside another flag's name or bare value, and each is read once:
+#: the scan is linear. The value is in a lookahead, so it is not consumed: a secret flag
+#: inside the quoted value of another flag is still found.
 _FLAG_VALUE_RE = re.compile(
-    r"(?<![^\s\"'])-{1,2}(?P<name>[A-Za-z0-9][\w.\-]*+)"
+    r"(?<![^\s\"'\[(])-{1,2}(?P<name>[A-Za-z0-9][\w.\-]*+)"
     r"(?=(?P<sep>=|[ \t]+|[\"'][ \t]*,[ \t]*)"
-    r"(?P<value>\"[^\"\r\n]*\"?|'[^'\r\n]*'?|[^\s\"'\x1b]+))"
+    r"(?P<value>\"[^\"\r\n]*\"?|'[^'\r\n]*'?|[^\s\"'\x1b\[\]()]+))"
 )
 
 
@@ -803,14 +804,14 @@ def _mask_flag_values(text: str) -> str:
     """Mask the value of each secret-named command-line flag in ``text`` (TASK-569).
 
     A flag is secret-named as in ``config_write.mask_secret_args``: its name holds one of the
-    words in :data:`_SECRET_FLAG_NAME_RE`. As there, a value after a space that starts with
-    ``-`` is another flag, and a ``--no-*`` flag takes no value. ``--api-key=x`` shows as
-    ``--api-key=<redacted>``.
+    words in :data:`_SECRET_FLAG_NAME_RE`. As there, an unquoted value after a space that
+    starts with ``-`` is another flag, and a ``--no-*`` flag takes no value. ``--api-key=x``
+    shows as ``--api-key=<redacted>``.
 
     This runs over text that the shape masks already masked, and it only replaces more of it
     with ``<redacted>``, so it never masks less. Best effort, by flag name only: a secret
-    under another flag name, a flag welded onto the word before it (``x--token``), or a
-    value after a space that starts with ``-`` stays visible.
+    under another flag name, a flag written directly after a word or an escape
+    (``x--token``), or a value on another line than its flag stays visible.
     """
     if "-" not in text:
         return text
@@ -825,6 +826,22 @@ def _mask_flag_values(text: str) -> str:
     return _apply_spans(text, spans)
 
 
+def _sanitize_line(line: str, *, strip_ansi_seq: bool, mask: Callable[[str], str]) -> str:
+    """Sanitize one line as :func:`sanitize_line` does, with ``mask`` run after the masks."""
+    stripped_safe = mask(_sanitize(line))
+    if strip_ansi_seq:
+        return stripped_safe
+    colored = mask(redact_secrets(redact_ids(line)))
+    # If rendering the colored result reveals a secret the colored pass missed
+    # (ANSI bytes split or welded the identifier), the colored line is unsafe — fall back.
+    return colored if _visible(colored) == stripped_safe else stripped_safe
+
+
+def _unchanged(text: str) -> str:
+    """Return ``text`` as it is: :func:`sanitize_line` adds no mask of its own."""
+    return text
+
+
 def sanitize_line(line: str, *, strip_ansi_seq: bool = True) -> str:
     r"""Full sanitization for one streamed log line.
 
@@ -834,16 +851,22 @@ def sanitize_line(line: str, *, strip_ansi_seq: bool = True) -> str:
     identifier cannot weld the two into something those regexes decline to match (#1379,
     #1370). When ``strip_ansi_seq`` is False the colored line is kept in the output — but
     only if it is provably as redacted as that view; otherwise the stripped+redacted form is
-    emitted (color sacrificed for safety on that one line). The value of a secret-named
-    command-line flag is masked in both forms (:func:`_mask_flag_values`).
+    emitted (color sacrificed for safety on that one line).
     """
-    stripped_safe = _mask_flag_values(_sanitize(line))
-    if strip_ansi_seq:
-        return stripped_safe
-    colored = _mask_flag_values(redact_secrets(redact_ids(line)))
-    # If rendering the colored result reveals a secret the colored pass missed
-    # (ANSI bytes split or welded the identifier), the colored line is unsafe — fall back.
-    return colored if _visible(colored) == stripped_safe else stripped_safe
+    return _sanitize_line(line, strip_ansi_seq=strip_ansi_seq, mask=_unchanged)
+
+
+def sanitize_log_line(line: str, *, strip_ansi_seq: bool = True) -> str:
+    """Sanitize one bridge debug-log line: :func:`sanitize_line`, then the flag values.
+
+    The bridge log can hold what an MCP server printed to stderr, its own args included, so
+    the value of a secret-named command-line flag is masked too (:func:`_mask_flag_values`,
+    TASK-569), in both forms. Only the bridge-log readers use this. :func:`sanitize_line`
+    also redacts hosted frames, where a permission request shows the tool input that Allow
+    runs: masking a flag value there could hide a shell command from the person who
+    approves it.
+    """
+    return _sanitize_line(line, strip_ansi_seq=strip_ansi_seq, mask=_mask_flag_values)
 
 
 def redact_for_disk(text: str) -> str:
@@ -861,8 +884,16 @@ def redact_for_disk(text: str) -> str:
     or invisible control character can split *or* weld an ``env_/session_/cse_`` id (or a
     secret) past the ``\b``-anchored regexes — so the output never carries a bearer-equivalent
     session/env identifier or a listed secret shape (the ``_SECRET_RES`` allow-list note above
-    bounds what "secret" covers). Line structure survives: CR/LF are never cut. The value of a
-    secret-named command-line flag is masked too (:func:`_mask_flag_values`).
+    bounds what "secret" covers). Line structure survives: CR/LF are never cut.
+    """
+    return _sanitize(text)
+
+
+def redact_log_for_disk(text: str) -> str:
+    """Redact a chunk of the bridge debug log for the public on-disk copy.
+
+    :func:`redact_for_disk`, then the value of each secret-named command-line flag, as
+    :func:`sanitize_log_line` masks the same log for the stream (TASK-569).
     """
     return _mask_flag_values(_sanitize(text))
 

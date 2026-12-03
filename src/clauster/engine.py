@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 from . import inspector, logstream
 from .discovery import discover_projects_cached
-from .redact import sanitize_line
+from .redact import sanitize_log_line
 from .runner import SessionRunner
 
 if TYPE_CHECKING:
@@ -292,7 +292,7 @@ class ClausterEngine(AbstractContextManager["ClausterEngine"]):
     def read_log_lines(path: Path, offset: int) -> tuple[int, list[str]]:
         """Read new COMPLETE log lines past ``offset``, redacted; return ``(new_offset, lines)``.
 
-        Redaction is owned here (via :func:`~clauster.redact.sanitize_line`) so no
+        Redaction is owned here (via :func:`~clauster.redact.sanitize_log_line`) so no
         caller re-implements it — the same guarantee the WebSocket log stream gives.
 
         A trailing *unterminated* line is withheld and the offset rewound past it, so it
@@ -323,7 +323,7 @@ class ClausterEngine(AbstractContextManager["ClausterEngine"]):
         # boundaries (\r, \v, \f,  ) would emit as "complete" a line this offset
         # arithmetic still counts as withheld. The lone \r of a CRLF log is stripped
         # per line so the visible output is unchanged.
-        lines = [sanitize_line(line.rstrip("\r")) for line in complete.split("\n")]
+        lines = [sanitize_log_line(line.rstrip("\r")) for line in complete.split("\n")]
         return new_offset, lines
 
     # -- lifecycle ------------------------------------------------------------

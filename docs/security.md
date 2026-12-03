@@ -464,22 +464,38 @@ Four shape layers, on top of the exact values in
    Clauster API tokens (`clauster_pat_…`), GitLab PATs (`glpat-`), AWS access-key
    IDs (`AKIA…`), OpenAI/Anthropic-style
    `sk-…`, Slack `xox[baprs]-…`, and `Authorization: Bearer …` headers.
-3. **Secret-flag redaction (best effort).** The value of a secret-named
-   command-line flag shows as `<redacted>`. Claude Code copies what an MCP
-   server prints to stderr into the debug log, and a server can print its own
-   `args`. A flag is secret-named by the same names as in the
-   [config editor](guides/config-editor.md): its name holds `token`, `secret`,
-   `password`, `api-key` or a similar word. The forms are `--token=abc`,
-   `--token abc` and the list form `"--token", "abc"`, also with one dash. A
-   quoted value is masked to its closing quote, or to the end of the line.
-   These cases show in clear: a flag with another name, a flag written directly
-   after a word (`x--token abc`), a separate value that starts with `-`, and the
-   value after a `--no-...` flag. A flag that is not a credential can also
-   show a mask, for example the value of `--max-tokens`, and so can the word
-   after such a flag in prose (a transcript turn). This mask runs after
-   the other masks and only masks more. It does not run on the live pty-screen
-   view.
+3. **Secret-flag redaction (best effort, bridge log only).** In the bridge log,
+   the value of a secret-named command-line flag shows as `<redacted>`. Claude
+   Code copies what an MCP server prints to stderr into the debug log, and a
+   server can print its own `args`. A flag is secret-named by the same names as
+   in the [config editor](guides/config-editor.md): its name holds `token`,
+   `secret`, `password`, `api-key` or a similar word. The forms are
+   `--token=abc`, `--token abc`, `[--token abc]` and the list form
+   `"--token", "abc"`, also with one dash. A quoted value is masked to the next
+   quote of its kind, or to the end of the line. This mask runs after the other
+   masks and only masks more. It runs on the bridge log stream, on
+   `clauster logs`, and on the on-disk copy that `logs.redact_session_url`
+   writes. See the warning below for what it does not cover.
 4. The bridge's own `[REDACTED]` output for most secrets — never relied on alone.
+
+!!! warning "Limits of secret-flag redaction: these values show in clear"
+    - A value after a flag with another name. The mask reads only the flag name.
+    - A value on another line than its flag. The mask reads one line at a time,
+      and Node prints a long `process.argv` array with one item on each line, so
+      `console.error(process.argv)` shows the value.
+    - A flag written directly after a word or an escape sequence
+      (`x--token abc`), or after a character other than a space, a tab, a quote,
+      `[` or `(`.
+    - A value after a separator other than `=`, spaces or a quoted comma
+      (`{"--token": "abc"}`).
+    - An unquoted value after a space that starts with `-`, and the value after
+      a `--no-...` flag.
+    - The rest of a quoted value after an escaped quote (`"ab\"cd"` shows `cd"`).
+
+A flag that is not a credential can show a mask too, for example the value of
+`--max-tokens`. Secret-flag redaction does not run on the live pty-screen view,
+on hosted sessions, or on transcripts. There a permission request shows the
+command that Allow runs, and a mask could hide part of that command.
 
 !!! warning "Known limitation (by design)"
     The secret-shape layer is a **shape allow-list** anchored on word

@@ -2009,7 +2009,7 @@ class SessionRunner:
             _log.warning("could not read raw bridge log for %s: %s", instance.project, exc)
             return
         try:
-            public.write_text(redact.redact_for_disk(text), encoding="utf-8")
+            public.write_text(redact.redact_log_for_disk(text), encoding="utf-8")
         except OSError as exc:
             _log.warning("could not write redacted bridge log for %s: %s", instance.project, exc)
 

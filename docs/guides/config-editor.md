@@ -302,7 +302,8 @@ the debug log did not hold the `args` of a server when the server connected,
 failed to start, exited, or sent invalid output. The log did hold what the
 server printed to stderr. If a server prints its own `args`, the bridge log
 stream in the dashboard masks the value of a flag with the same names as
-`<redacted>`, with the same limits. See [Log redaction](../security.md#log-redaction).
+`<redacted>`. That mask has other limits, for example a value on another line
+than its flag shows. See [Log redaction](../security.md#log-redaction).
 
 If you leave the mask in place, the save keeps the stored value. A `url` that
 holds a mask keeps the stored URL only when every visible character of it is
