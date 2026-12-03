@@ -297,11 +297,13 @@ cases show in clear. Put a secret in `env`, which is always masked.
 A flag that is not a credential can also show a mask. For example, the value of
 `--max-tokens` shows as `********`.
 
-This masking applies to the editor views only. In tests with Claude Code
-2.1.330, the debug log did not hold the `args` of a server when the server
-connected, failed to start, exited, or sent invalid output. The log did hold
-what the server printed to stderr. If a server prints its own `args`, the value
-can show in the bridge log stream in the dashboard.
+This masking applies to the editor views. In tests with Claude Code 2.1.330,
+the debug log did not hold the `args` of a server when the server connected,
+failed to start, exited, or sent invalid output. The log did hold what the
+server printed to stderr. If a server prints its own `args`, the bridge log
+stream in the dashboard masks the value of a flag with one of the names above
+as `<redacted>`. That mask has other limits, for example a value on another line
+than its flag shows. See [Log redaction](../security.md#log-redaction).
 
 If you leave the mask in place, the save keeps the stored value. A `url` that
 holds a mask keeps the stored URL only when every visible character of it is
@@ -1534,6 +1536,7 @@ space at the start or the end is part of the name.
 | A plugin install or update fails and the message names a command | The marketplace entry runs a command, and Clauster never accepts one for you | Read the command, then run `claude plugin install` from a terminal on the host |
 | Enable or Disable fails with "is already enabled" or "is installed at project scope, not user" | The badge is the merged state, and the chosen scope already has that value or cannot override it | Pick the scope that the message names, or use the Local scope to override a project setting for yourself |
 | A marketplace Add or Update, or a plugin Install or Update, returns `400` with "could not fetch its git source" | git reports that the repository does not exist, or that this host has no access to it. When git prints the URL, the message names it. A user name, a password, query values and the fragment show as `********`, and the host stays visible. It is not a missing plugin or marketplace, so it is not a `404` | Make sure that the URL is correct, and that the host can fetch it with the credentials that git on the host has |
+| A marketplace or plugin change returns `400` with another git message, such as `unable to access '<url>': The requested URL returned error: 403` | git could not fetch the source, for example because the server refused the credentials. Every URL that git names in the message shows as in the row above. A URL that holds a quote or a space is masked only up to that character. A `'` in the user name or the password, or in the "repository not found" message, is not such a stop | Make sure that the host can fetch the URL with the credentials that git on the host has |
 | Removing a marketplace returns `404` with "is not declared at … scope" | A different scope declares it, or Claude Code cannot read that scope's settings file | Make sure that the file is readable. Switch to the scope that declares it and remove it there. If no scope declares it, follow the command in the message |
 | A Settings save returns `422` with "Claude Code reads … only from" | The file holds a key (or a `true` value) that Claude Code ignores at this scope | Remove the key (in Rows mode or Raw JSON), or save it at the scope that the message names. For a `true` value, set it to `false` |
 | A tab shows "existing settings file is not valid JSON" and a line and column | The settings file for that scope is not valid JSON, so Clauster does not show or overwrite it | Fix the file on the host near that line and column, then reopen the tab. Clauster counts the position from the first character that is not blank. So the line number skips blank lines at the start of the file, and on that first line the column also skips its leading spaces and tabs |

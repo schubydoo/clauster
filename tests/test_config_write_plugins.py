@@ -24,6 +24,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from _growth import assert_linear_time
 from clauster import claude_cli
 from clauster import config_write as cw
 from clauster import config_write_plugins as plugins
@@ -511,6 +512,127 @@ def test_git_repository_not_found_masks_every_named_url(call, _subject: str, std
     assert "4492" not in message
     assert "could not fetch its git source" in message
     assert _SHOWS_EXAMPLE_HOST.search(message)
+
+
+#: git's message when the server refuses a clone with a 403 (TASK-570), under the CLI's line.
+_GIT_403 = (
+    "Failed to install: Failed to clone repository: Cloning into '/srv/cache/temp_git_1'...\n"
+    "fatal: unable to access '{url}': The requested URL returned error: 403\n"
+)
+
+
+@pytest.mark.parametrize(("call", "_subject"), _GIT_MISSING_CALLS)
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        pytest.param(_GIT_403.format(url=f"{_TOKEN_URL}/"), id="unable-to-access-403"),
+        pytest.param(
+            _GIT_403.format(url="https://deploy:tok-4492-secret@git.example.com/team/gone.git/"),
+            id="unable-to-access-userinfo",
+        ),
+        # The line redaction masks the user name and the scheme first: the query after them
+        # is still masked.
+        pytest.param(
+            _GIT_403.format(url="https://deploy:pw@git.example.com/r.git?token=tok4492q"),
+            id="userinfo-and-query",
+        ),
+        # A quote in the user name cuts the url short of its `@`. The line redaction still
+        # masks the whole `scheme://user:password@` run, and then the query.
+        pytest.param(
+            _GIT_403.format(url="https://de'ploy:tok4492pw@git.example.com/r.git?token=tok4492q"),
+            id="quote-in-userinfo",
+        ),
+        pytest.param(
+            _GIT_403.format(url="https://de?x'y:tok4492pw@git.example.com/r.git?token=tok4492q"),
+            id="query-and-quote-in-userinfo",
+        ),
+        pytest.param(f"fatal: Authentication failed for '{_TOKEN_URL}/'\n", id="auth-failed"),
+        pytest.param(
+            f"warning: redirecting to {_TOKEN_URL}/\nfatal: could not read Username\n",
+            id="unquoted-url",
+        ),
+        pytest.param(
+            f"fatal: unable to access '{_TOKEN_URL}/': error: 403\n"
+            "fatal: repository 'https://git.example.com/a.git?token=tok4492b' not found\n",
+            id="with-repository-not-found",
+        ),
+    ],
+)
+def test_every_git_error_masks_the_url_it_names(call, _subject: str, stderr: str) -> None:
+    # TASK-570: git names the url in many messages besides "repository not found". Each url
+    # gets the masked view of a source, so a token in its query string is not shown.
+    run, _calls = _fake_run(rc=1, stderr=stderr)
+    with pytest.raises(plugins.PluginCliError) as exc_info:
+        call(run)
+    message = str(exc_info.value)
+    assert "4492" not in message
+    assert cw.REDACTION_SENTINEL in message
+    assert _SHOWS_EXAMPLE_HOST.search(message)
+
+
+def test_a_403_shows_the_masked_url_and_the_reason() -> None:
+    run, _calls = _fake_run(rc=1, stderr=_GIT_403.format(url=f"{_TOKEN_URL}/"))
+    with pytest.raises(plugins.PluginCliError) as exc_info:
+        plugins.cli_install_plugin(str(FAKE_CLAUDE), Path("."), "gitty@market", "user", run=run)
+    assert not isinstance(exc_info.value, plugins.PluginNotFoundError)
+    shown = plugins._shown_source(f"{_TOKEN_URL}/")
+    assert shown == f"https://git.example.com/team/gone.git?token={cw.REDACTION_SENTINEL}"
+    assert f"fatal: unable to access '{shown}': The requested URL returned error: 403" in str(
+        exc_info.value
+    )
+
+
+def test_marketplace_add_masks_its_own_url_in_a_403_once() -> None:
+    # For an add, git names the add's own source, which is masked first. The scan for urls
+    # finds that masked view and leaves it as it is.
+    run, _calls = _fake_run(rc=1, stderr=_GIT_403.format(url=_TOKEN_URL))
+    with pytest.raises(plugins.PluginCliError) as exc_info:
+        plugins.cli_marketplace_add(str(FAKE_CLAUDE), Path("."), _TOKEN_URL, "user", run=run)
+    message = str(exc_info.value)
+    assert "4492" not in message
+    shown = plugins._shown_source(_TOKEN_URL)
+    assert message.count(shown) == 2  # the subject and git's own line
+
+
+def test_marketplace_add_masks_a_url_that_goes_on_past_its_own_source() -> None:
+    # The view of a source with a user name keeps no scheme. A url git names that starts
+    # with that source and adds a query is still masked whole.
+    source = "https://deploy:tok4492pw@git.example.com/r.git"
+    run, _calls = _fake_run(rc=1, stderr=_GIT_403.format(url=f"{source}?token=tok4492q"))
+    with pytest.raises(plugins.PluginCliError) as exc_info:
+        plugins.cli_marketplace_add(str(FAKE_CLAUDE), Path("."), source, "user", run=run)
+    message = str(exc_info.value)
+    assert "4492" not in message
+    assert f"'********@git.example.com/r.git?token={cw.REDACTION_SENTINEL}'" in message
+
+
+@pytest.mark.parametrize(
+    ("url", "view"),
+    [
+        ("https://git.example.com/r?token=x", "https://git.example.com/r?token=********"),
+        (
+            "********@git.example.com/r?token=x#f",
+            "********@git.example.com/r?token=********#********",
+        ),
+        ("********@git.example.com/r", "********@git.example.com/r"),
+    ],
+)
+def test_a_named_url_view_keeps_the_masked_user_name(url: str, view: str) -> None:
+    assert plugins._named_url_view(url) == view
+
+
+def test_a_named_url_view_that_is_not_an_https_url_masks_it_whole(monkeypatch) -> None:
+    monkeypatch.setattr(plugins, "_shown_source", lambda _url: cw.REDACTION_SENTINEL)
+    assert plugins._named_url_view("********@git.example.com/r") == cw.REDACTION_SENTINEL
+
+
+def test_the_git_url_scan_is_linear() -> None:
+    # A scheme cannot start right after a scheme character, and a star run is read once.
+    def scan(units: int):
+        hostile = ("a" * 20 + "://" + "*" * 9 + "@x' ") * units
+        return lambda: plugins._GIT_URL_RE.findall(hostile)
+
+    assert_linear_time(scan, unit=6_250)
 
 
 @pytest.mark.parametrize(

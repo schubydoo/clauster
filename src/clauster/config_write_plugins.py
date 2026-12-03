@@ -181,6 +181,23 @@ _GIT_REPO_NOT_FOUND_RE = re.compile(
 #: holds the text ``' not found``.
 _GIT_MISSING_URL_RE = re.compile(r"repository '([^\n]*?)' not found", re.IGNORECASE)
 
+#: Every url that a git error line names, in any message (TASK-570): ``fatal: unable to access
+#: '<url>': The requested URL returned error: 403``, ``fatal: Authentication failed for
+#: '<url>'``, ``warning: redirecting to <url>``. It is read from the line-redacted text, where
+#: a url with a user name or password already shows as ``********@host/path...`` with no
+#: scheme, so that form is a url here too. A url runs to whitespace or a quote, so one that
+#: holds a ``'`` is cut there, and the part after it shows as the line redaction leaves it:
+#: only :data:`_GIT_MISSING_URL_RE` reads past one. A scheme cannot start right after a scheme
+#: character, so each run is read once.
+_GIT_URL_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*+://|"
+    + re.escape(f"{cw.REDACTION_SENTINEL}@")
+    + r")[^\s'\"]+"
+)
+
+#: The start of a url whose user name or password the line redaction already masked.
+_MASKED_USERINFO = f"{cw.REDACTION_SENTINEL}@"
+
 #: ``marketplace remove --scope``'s message for a name the chosen scope's settings file
 #: does not declare (``Marketplace 'x' is not declared in user settings``, confirmed on
 #: 2.1.318): absent at that scope, so a 404 like "not found" — for that verb only.
@@ -454,6 +471,21 @@ def _shown_source(ident: str) -> str:
     return cw.redact_secret_lines(view)
 
 
+def _named_url_view(url: str) -> str:
+    """Return a url found in line-redacted git output as :func:`_shown_source` shows it.
+
+    A url whose user name or password the line redaction masked (``********@host/r?q=x``)
+    has no scheme left, so its rest is masked as an ``https`` url, and keeps the masked
+    user name in front.
+    """
+    if not url.startswith(_MASKED_USERINFO):
+        return _shown_source(url)
+    view = _shown_source("https://" + url.removeprefix(_MASKED_USERINFO))
+    if not view.startswith("https://"):
+        return cw.REDACTION_SENTINEL
+    return _MASKED_USERINFO + view.removeprefix("https://")
+
+
 def _raise_for_failure(op: str, ident: str, proc: subprocess.CompletedProcess) -> None:
     """Classify a nonzero ``claude plugin`` exit into a typed error, or return on success.
 
@@ -500,7 +532,12 @@ def _raise_for_failure(op: str, ident: str, proc: subprocess.CompletedProcess) -
     urls = [u for u in _GIT_MISSING_URL_RE.findall(raw) if u and u != shown]
     for url in sorted(set(urls), key=len, reverse=True):
         raw = raw.replace(url, _shown_source(url))
-    detail = cw.redact_secret_lines(raw)
+    # Every url that any other git message names gets that view too, such as a 403's
+    # `unable to access '<url>'` (TASK-570). The scan runs over the line-redacted text: a url
+    # it cuts short at a quote can then not split a `scheme://user:pass@` run that the line
+    # redaction masks, and each view only masks more of what that redaction left.
+    named = _GIT_URL_RE.sub(lambda hit: _named_url_view(hit[0]), cw.redact_secret_lines(raw))
+    detail = cw.redact_secret_lines(named)
     if git_missing:
         subject = f" {shown!r}" if ident else ""
         where = f" {_shown_source(urls[0])!r}" if urls else ""

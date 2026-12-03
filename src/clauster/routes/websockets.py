@@ -4,8 +4,8 @@ The four sockets here tail a bridge debug log, a hosted session's event ring, a
 clone job's progress, and a pty bridge's live screen. Every one gates the
 handshake through :func:`_ws_gate` BEFORE :meth:`WebSocket.accept` (auth before
 accept, invariant 1/D12), and everything that reaches the wire passes through
-:func:`clauster.redact.sanitize_line` or a redacted-at-source sidecar
-(invariant 4).
+:func:`clauster.redact.sanitize_line` (:func:`~clauster.redact.sanitize_log_line` for the
+bridge log) or a redacted-at-source sidecar (invariant 4).
 
 The injected dependencies (``ConfigDep``, ``RunnerDep``/``HostedDep``/``CloneJobsDep``,
 ``AuthenticateDep``, ``AllowedOriginsDep``) resolve before the handler body, so they run
@@ -32,7 +32,7 @@ from ..dependencies import (
     HostedDep,
     RunnerDep,
 )
-from ..redact import sanitize_line
+from ..redact import sanitize_log_line
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -155,7 +155,7 @@ def _sanitize_lines(
         # This socket can read the line that first names an id before the runner's own parse
         # does. Store the id first, so even that line is masked exactly.
         _learn_stream_ids(instance_id, line, learned, run=run)
-        out.append(sanitize_line(line, strip_ansi_seq=strip))
+        out.append(sanitize_log_line(line, strip_ansi_seq=strip))
     return out
 
 
