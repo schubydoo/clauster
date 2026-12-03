@@ -781,23 +781,50 @@ _SECRET_FLAG_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: A command-line flag and its value, as a process prints its own argv (TASK-569). Claude
-#: Code's debug log copies what an MCP server writes to stderr, so a server that echoes its
-#: args puts ``--token X`` in the bridge log. The forms are ``--name=value``, ``--name value``
-#: and the list form ``"--name", "value"``. A value is a quoted string (to the next quote of
-#: its kind, or to the end of the line, never past a CR or LF) or a run with no whitespace,
-#: quote, bracket, parenthesis or escape.
+#: A command-line flag and the separator before its value, as a process prints its own argv
+#: (TASK-569). Claude Code's debug log copies what an MCP server writes to stderr, so a server
+#: that echoes its args puts ``--token X`` in the bridge log. The forms are ``--name=value``,
+#: ``--name value`` and the list form ``"--name", "value"``. :func:`_flag_value_end` reads the
+#: value after it.
 #:
 #: A flag starts only at the start of the text or after whitespace, a quote, ``[`` or ``(``
-#: (Go prints ``os.Args`` as ``[--token X]``). None of those can be in a flag name or a bare
-#: value, so no flag starts inside another flag's name or bare value, and each is read once:
-#: the scan is linear. The value is in a lookahead, so it is not consumed: a secret flag
-#: inside the quoted value of another flag is still found.
-_FLAG_VALUE_RE = re.compile(
+#: (Go prints ``os.Args`` as ``[--token X]``). The separator is in a lookahead, so it is not
+#: consumed: a secret flag inside the value of another flag is still found. The name is
+#: possessive and holds none of the start characters, so each name is read once.
+_FLAG_RE = re.compile(
     r"(?<![^\s\"'\[(])-{1,2}(?P<name>[A-Za-z0-9][\w.\-]*+)"
-    r"(?=(?P<sep>=|[ \t]+|[\"'][ \t]*,[ \t]*)"
-    r"(?P<value>\"[^\"\r\n]*\"?|'[^'\r\n]*'?|[^\s\"'\x1b\[\]()]+))"
+    r"(?=(?P<sep>=|[ \t]+|[\"'][ \t]*,[ \t]*))"
 )
+
+#: What ends a quoted value: the next quote of its kind (kept in the value), or a CR or LF
+#: (kept out). With none, the value runs to the end of the text. Each scan starts at a quote
+#: and ends at the next one of its kind, so no two scans of one kind share a character.
+_QUOTE_STOP_RES = {q: re.compile(rf"[{q}\r\n]") for q in "\"'"}
+
+#: An unquoted value: a run with no whitespace, quote or escape. Brackets and parentheses are
+#: part of it (``--password p[ss]``), so a flag can start inside one: :func:`_flag_value_end`
+#: reads each run once and reuses its end.
+_BARE_VALUE_RE = re.compile(r"[^\s\"'\x1b]+")
+
+
+def _flag_value_end(text: str, start: int, run: list[int]) -> int:
+    """Return where the flag value that starts at ``start`` ends, or ``start`` for none.
+
+    ``run`` holds ``[run start, run end]`` of the last unquoted run read, so a value that
+    starts inside it takes its end from there instead of reading the run again.
+    """
+    quoted = _QUOTE_STOP_RES.get(text[start : start + 1])
+    if quoted is not None:
+        stop = quoted.search(text, start + 1)
+        if stop is None:
+            return len(text)
+        return stop.end() if stop.group() == text[start] else stop.start()
+    if not run[0] <= start < run[1]:
+        hit = _BARE_VALUE_RE.match(text, start)
+        if hit is None:
+            return start
+        run[:] = hit.span()
+    return run[1]
 
 
 def _mask_flag_values(text: str) -> str:
@@ -806,24 +833,36 @@ def _mask_flag_values(text: str) -> str:
     A flag is secret-named as in ``config_write.mask_secret_args``: its name holds one of the
     words in :data:`_SECRET_FLAG_NAME_RE`. As there, an unquoted value after a space that
     starts with ``-`` is another flag, and a ``--no-*`` flag takes no value. ``--api-key=x``
-    shows as ``--api-key=<redacted>``.
+    shows as ``--api-key=<redacted>``. An unquoted value of a flag written after ``[`` or
+    ``(`` keeps one ``]`` or ``)`` that ends it readable: ``[--token X]``.
 
     This runs over text that the shape masks already masked, and it only replaces more of it
     with ``<redacted>``, so it never masks less. Best effort, by flag name only: a secret
-    under another flag name, a flag written directly after a word or an escape
-    (``x--token``), or a value on another line than its flag stays visible.
+    under another flag name, a flag written directly after a word (``x--token``), or a value
+    on another line than its flag stays visible.
     """
     if "-" not in text:
         return text
-    spans: list[tuple[int, int, str]] = []
-    for hit in _FLAG_VALUE_RE.finditer(text):
+    spans: list[tuple[int, int]] = []
+    run = [0, 0]
+    for hit in _FLAG_RE.finditer(text):
         name = hit["name"]
         if not _SECRET_FLAG_NAME_RE.search(name):
             continue
-        if hit["sep"] != "=" and (hit["value"][0] == "-" or name.lower().startswith("no-")):
+        start = hit.end("sep")
+        end = _flag_value_end(text, start, run)
+        if end == start:
             continue
-        spans.append((*hit.span("value"), _REDACTED))
-    return _apply_spans(text, spans)
+        if hit["sep"] != "=" and (text[start] == "-" or name.lower().startswith("no-")):
+            continue
+        opener = text[hit.start() - 1 : hit.start()]
+        closer = {"[": "]", "(": ")"}.get(opener)
+        if closer and text[start] not in "\"'" and end - start > 1 and text[end - 1] == closer:
+            end -= 1
+        spans.append((start, end))
+    # Merged first: every flag inside one unquoted run masks to the end of that run, and
+    # `_apply_spans` would read the covered part again for each of them.
+    return _apply_spans(text, [(start, end, _REDACTED) for start, end in _merged(spans)])
 
 
 def _sanitize_line(line: str, *, strip_ansi_seq: bool, mask: Callable[[str], str]) -> str:
@@ -890,7 +929,7 @@ def redact_for_disk(text: str) -> str:
 
 
 def redact_log_for_disk(text: str) -> str:
-    """Redact a chunk of the bridge debug log for the public on-disk copy.
+    """Redact a chunk of bridge log text: the public on-disk copy, and the stderr tail.
 
     :func:`redact_for_disk`, then the value of each secret-named command-line flag, as
     :func:`sanitize_log_line` masks the same log for the stream (TASK-569).

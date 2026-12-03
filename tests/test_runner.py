@@ -4000,6 +4000,33 @@ def test_capture_error_detail_redacts_session_tokens(tmp_path):
     assert "failed to start" in inst.error_detail
 
 
+def test_capture_error_detail_masks_a_secret_flag_value(tmp_path):
+    # TASK-569: the stderr tail is bridge log text, so it gets the bridge log's flag mask.
+    log = tmp_path / "b.log"
+    (tmp_path / "b.stderr.log").write_text(
+        "MCP server demo: started with --token tk4492secret\n", encoding="utf-8"
+    )
+    inst = RemoteControlInstance(project="x", label="x", bridge_debug_log_path=log)
+    SessionRunner._capture_error_detail(inst)
+    assert inst.error_detail == "MCP server demo: started with --token <redacted>"
+
+
+def test_flush_redacted_mirror_masks_a_secret_flag_value(runner_config, tmp_path):
+    # TASK-569: the public copy of the bridge log masks what the bridge-log stream masks.
+    runner = _make_runner(runner_config)
+    raw, public = tmp_path / "b.raw.log", tmp_path / "b.log"
+    raw.write_text('MCP server "demo": args ["--token","tk4492secret"]\n', encoding="utf-8")
+    inst = RemoteControlInstance(
+        project="alpha",
+        label="alpha",
+        status=InstanceStatus.RUNNING,
+        bridge_raw_log_path=raw,
+        bridge_debug_log_path=public,
+    )
+    runner._flush_redacted_mirror(inst)
+    assert public.read_text(encoding="utf-8") == 'MCP server "demo": args ["--token",<redacted>]\n'
+
+
 def test_read_markers_tolerates_non_utf8_bytes(tmp_path):
     # The debug log is raw bridge output; a stray non-UTF-8 byte must NOT raise
     # UnicodeDecodeError (a ValueError, which the read's OSError guard would not

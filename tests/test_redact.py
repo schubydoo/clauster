@@ -2247,7 +2247,13 @@ def _bridge_log_paths(line: str) -> dict[str, str]:
         ('argv ["--token","tk4492secret","-v"]', 'argv ["--token",<redacted>,"-v"]'),
         ("argv ['--api-key', 'tk4492 secret']", "argv ['--api-key', <redacted>]"),
         ("[--token tk4492secret --port 8080]", "[--token <redacted> --port 8080]"),  # Go
+        ("[--token tk4492secret]", "[--token <redacted>]"),  # the closing `]` stays readable
         ("(--token tk4492secret)", "(--token <redacted>)"),
+        # Brackets and parentheses inside a value are part of it: the whole value is masked.
+        ("--token=ab(cd)ef4492", "--token=<redacted>"),
+        ("--password p[ss]4492", "--password <redacted>"),
+        ("[--password p[ss]4492]", "[--password <redacted>]"),
+        ("--token=a[--token=b4492", "--token=<redacted>"),
         ('--github-token  "tk4492 secret" next', "--github-token  <redacted> next"),
         ("-password tk4492secret", "-password <redacted>"),
         ("--client_secret=-tk4492secret", "--client_secret=<redacted>"),
@@ -2448,6 +2454,8 @@ def test_the_flag_mask_is_linear():
         "--a" + "-a" * 6,  # one long flag name, no separator
         "--token=a,",  # a bare value with no space to end it
         "--token=a[",  # a start character inside a bare run
+        "[--token=a(",  # both start characters inside one bare run
+        "[--token a]",  # a value that keeps its closing bracket readable
         "--token '",  # quoted values that never close
         "--token \"--token '",  # quotes of both kinds, nested
     ],

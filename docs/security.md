@@ -472,10 +472,12 @@ Four shape layers, on top of the exact values in
    `secret`, `password`, `api-key` or a similar word. The forms are
    `--token=abc`, `--token abc`, `[--token abc]` and the list form
    `"--token", "abc"`, also with one dash. A quoted value is masked to the next
-   quote of its kind, or to the end of the line. This mask runs after the other
-   masks and only masks more. It runs on the bridge log stream, on
-   `clauster logs`, and on the on-disk copy that `logs.redact_session_url`
-   writes. See the warning below for what it does not cover.
+   quote of its kind, or to the end of the line. An unquoted value is masked to
+   the next space, quote or line end, brackets and parentheses included. This
+   mask runs after the other masks and only masks more. It runs on the bridge
+   log stream, on `clauster logs`, on the on-disk copy that
+   `logs.redact_session_url` writes, and on the bridge's stderr tail in the
+   error detail of a project. See the warning below for what it does not cover.
 4. The bridge's own `[REDACTED]` output for most secrets — never relied on alone.
 
 !!! warning "Limits of secret-flag redaction: these values show in clear"
@@ -483,11 +485,12 @@ Four shape layers, on top of the exact values in
     - A value on another line than its flag. The mask reads one line at a time,
       and Node prints a long `process.argv` array with one item on each line, so
       `console.error(process.argv)` shows the value.
-    - A flag written directly after a word or an escape sequence
-      (`x--token abc`), or after a character other than a space, a tab, a quote,
-      `[` or `(`.
-    - A value after a separator other than `=`, spaces or a quoted comma
-      (`{"--token": "abc"}`).
+    - A flag written directly after a word (`x--token abc`), or after a
+      character other than a space, a tab, a quote, `[` or `(`.
+    - A value after a separator other than `=`, a run of spaces or tabs, or a
+      quoted comma (`{"--token": "abc"}`, `--token: abc`).
+    - The rest of an unquoted value from a quote in it on
+      (`--password=ab"cd` shows `"cd`).
     - An unquoted value after a space that starts with `-`, and the value after
       a `--no-...` flag.
     - The rest of a quoted value after an escaped quote (`"ab\"cd"` shows `cd"`).
