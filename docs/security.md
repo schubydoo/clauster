@@ -250,7 +250,7 @@ Two trust actions, both setting the flag for the project's own key:
 
 - **Trust & start** — launching a session in an untrusted directory shows a
   confirm dialog (with a safety checkbox) that trusts the directory, then spawns.
-  If you cancel while the trust request runs (Cancel, Escape, **Run Claude here**,
+  If you cancel while the trust request runs (**Cancel**, Escape, **Run Claude here**,
   or a click outside the popover), no session starts. The request already went
   out, so the directory is still trusted if the request succeeds.
 - **Trust all** — a dashboard banner, shown while any discovered project is

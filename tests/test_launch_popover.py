@@ -193,7 +193,10 @@ def test_cancel_stops_a_trust_and_start_in_flight(write_config) -> None:
     # The Run toggle closes the popover before the outside-click handler sees the click.
     toggle = body("toggleLaunchPop(isGitRepo) {")
     assert "} else {" in toggle
-    assert "this.dismissLaunchPop();" in toggle.partition("} else {")[2]
+    close_branch = toggle.partition("} else {")[2].split("\n")
+    statements = [ln.strip() for ln in close_branch if ln.strip()]
+    statements = [s for s in statements if not s.startswith("//")]
+    assert statements[0] == "this.dismissLaunchPop();"
 
 
 def test_gate_open_moves_focus_into_the_gate(write_config) -> None:
