@@ -513,6 +513,70 @@ def test_git_repository_not_found_masks_every_named_url(call, _subject: str, std
     assert _SHOWS_EXAMPLE_HOST.search(message)
 
 
+#: git's message when the server refuses a clone with a 403 (TASK-570), under the CLI's line.
+_GIT_403 = (
+    "Failed to install: Failed to clone repository: Cloning into '/srv/cache/temp_git_1'...\n"
+    "fatal: unable to access '{url}': The requested URL returned error: 403\n"
+)
+
+
+@pytest.mark.parametrize(("call", "_subject"), _GIT_MISSING_CALLS)
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        pytest.param(_GIT_403.format(url=f"{_TOKEN_URL}/"), id="unable-to-access-403"),
+        pytest.param(
+            _GIT_403.format(url="https://deploy:tok-4492-secret@git.example.com/team/gone.git/"),
+            id="unable-to-access-userinfo",
+        ),
+        pytest.param(f"fatal: Authentication failed for '{_TOKEN_URL}/'\n", id="auth-failed"),
+        pytest.param(
+            f"warning: redirecting to {_TOKEN_URL}/\nfatal: could not read Username\n",
+            id="unquoted-url",
+        ),
+        pytest.param(
+            f"fatal: unable to access '{_TOKEN_URL}/': error: 403\n"
+            "fatal: repository 'https://git.example.com/a.git?token=tok4492b' not found\n",
+            id="with-repository-not-found",
+        ),
+    ],
+)
+def test_every_git_error_masks_the_url_it_names(call, _subject: str, stderr: str) -> None:
+    # TASK-570: git names the url in many messages besides "repository not found". Each url
+    # gets the masked view of a source, so a token in its query string is not shown.
+    run, _calls = _fake_run(rc=1, stderr=stderr)
+    with pytest.raises(plugins.PluginCliError) as exc_info:
+        call(run)
+    message = str(exc_info.value)
+    assert "4492" not in message
+    assert cw.REDACTION_SENTINEL in message
+    assert _SHOWS_EXAMPLE_HOST.search(message)
+
+
+def test_a_403_shows_the_masked_url_and_the_reason() -> None:
+    run, _calls = _fake_run(rc=1, stderr=_GIT_403.format(url=f"{_TOKEN_URL}/"))
+    with pytest.raises(plugins.PluginCliError) as exc_info:
+        plugins.cli_install_plugin(str(FAKE_CLAUDE), Path("."), "gitty@market", "user", run=run)
+    assert not isinstance(exc_info.value, plugins.PluginNotFoundError)
+    shown = plugins._shown_source(f"{_TOKEN_URL}/")
+    assert shown == f"https://git.example.com/team/gone.git?token={cw.REDACTION_SENTINEL}"
+    assert f"fatal: unable to access '{shown}': The requested URL returned error: 403" in str(
+        exc_info.value
+    )
+
+
+def test_marketplace_add_masks_its_own_url_in_a_403_once() -> None:
+    # For an add, git names the add's own source, which is masked first. The scan for urls
+    # finds that masked view and leaves it as it is.
+    run, _calls = _fake_run(rc=1, stderr=_GIT_403.format(url=_TOKEN_URL))
+    with pytest.raises(plugins.PluginCliError) as exc_info:
+        plugins.cli_marketplace_add(str(FAKE_CLAUDE), Path("."), _TOKEN_URL, "user", run=run)
+    message = str(exc_info.value)
+    assert "4492" not in message
+    shown = plugins._shown_source(_TOKEN_URL)
+    assert message.count(shown) == 2  # the subject and git's own line
+
+
 @pytest.mark.parametrize(
     ("call", "stderr", "error"),
     [

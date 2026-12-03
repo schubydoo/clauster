@@ -2089,10 +2089,11 @@ def test_ordinary_names_near_a_masked_token_stay_readable_on_both_paths(text, wa
 
 
 def _union_render(line: str) -> str:
-    # `sanitize_line` forced onto the union path, whatever the fast-path gate says.
+    # `_sanitize` forced onto the union path, whatever the fast-path gate says. The gate is in
+    # `_sanitize`, so the flag mask that `sanitize_line` adds after it (TASK-569) is left out.
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(redact, "_fast_path_misses", lambda text: _fast_path_reference(text)[0])
-        return redact.sanitize_line(line)
+        return redact._sanitize(line)
 
 
 def test_the_fast_path_never_shows_what_the_union_path_hides():
@@ -2112,7 +2113,7 @@ def test_the_fast_path_never_shows_what_the_union_path_hides():
         union = _union_render(line)
         if redact._fast_path_misses(line) is None:
             kept += 1
-            assert redact.sanitize_line(line) == sequential, line
+            assert redact._sanitize(line) == sequential, line
             assert _reveals_1612([sequential], [union]) == 0, (line, sequential, union)
         else:
             caught += _reveals_1612([sequential], [union])
@@ -2221,3 +2222,192 @@ def test_an_open_tail_id_written_mid_word_stays_documented_residue(line, shown):
     for path, out in _log_paths_1619(line).items():
         assert _leaks_1615(2, out) == shown, (path, out)
     assert _leaks_1615(2, redact.redact_screen_text([line])[0]) == []
+
+
+# --- TASK-569: the value of a secret-named command-line flag -------------------------------
+
+#: A line as Claude Code's debug log copies an MCP server's stderr (TASK-569). Claude Code
+#: masked only the `--api-key=` form here, so `--token X` reached the dashboard.
+_MCP_STDERR = '[DEBUG] MCP server "demo": Server stderr: serving with args --token {value}'
+
+
+@pytest.mark.parametrize(
+    ("line", "shown"),
+    [
+        (_MCP_STDERR.format(value="tk4492secret"), _MCP_STDERR.format(value="<redacted>")),
+        ("args --token=tk4492secret --port 8080", "args --token=<redacted> --port 8080"),
+        ('argv ["--token","tk4492secret","-v"]', 'argv ["--token",<redacted>,"-v"]'),
+        ("argv ['--api-key', 'tk4492 secret']", "argv ['--api-key', <redacted>]"),
+        ('--github-token  "tk4492 secret" next', "--github-token  <redacted> next"),
+        ("-password tk4492secret", "-password <redacted>"),
+        ("--client_secret=-tk4492secret", "--client_secret=<redacted>"),
+        # A quoted value with no closing quote runs to the end of its line, never past it.
+        ('--token "tk4492 secret\r\nnext line', "--token <redacted>\r\nnext line"),
+        # A secret flag inside another flag's quoted value is found too.
+        ('--message "run --token tk4492secret now"', '--message "run --token <redacted> now"'),
+        # The shape masks run first: their `<redacted>` is masked again, never shown.
+        ("--token ghp_" + "A" * 20, "--token <redacted>"),
+    ],
+)
+def test_a_secret_flag_value_is_masked_on_the_stream(line, shown):
+    assert redact.sanitize_line(line) == shown
+    assert redact._visible(redact.sanitize_line(line, strip_ansi_seq=False)) == shown
+    assert redact.redact_for_disk(line) == shown
+
+
+@pytest.mark.parametrize("strip", [True, False])
+def test_the_bridge_log_socket_masks_a_secret_flag_value(strip):
+    # TASK-569 at the socket: every bridge-log line goes through `_sanitize_lines` before the
+    # WebSocket sends it, in both the stripped and the colored mode.
+    from clauster.routes import websockets as ws_module
+
+    lines = [_MCP_STDERR.format(value="tk4492secret"), "args --api-key=tk4492secret"]
+    try:
+        out = ws_module._sanitize_lines("iid-569", lines, {}, run="/tmp/a.log", strip=strip)
+    finally:
+        redact.forget_known_values("iid-569")
+    assert out == [_MCP_STDERR.format(value="<redacted>"), "args --api-key=<redacted>"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "--token --verbose",  # the next item is another flag, not a value
+        "--no-token positional",  # a `--no-*` flag takes no value
+        "--port 8080 --name demo",  # not secret-named
+        "--author someone",  # `auth` in `author` is not secret
+        "a non-secret value",  # a hyphen inside a word is not a flag
+        "--token",  # no value at all
+    ],
+)
+def test_other_flags_stay_readable(line):
+    assert redact.sanitize_line(line) == line
+    assert redact.sanitize_line(line, strip_ansi_seq=False) == line
+
+
+def test_secret_flag_names_match_the_args_mask():
+    # The stream and the stored `args` mask (TASK-558) treat the same flag names as secret.
+    from clauster import config_write
+
+    assert redact._SECRET_FLAG_NAME_RE.pattern == config_write._SECRET_KEY_RE.pattern
+    assert redact._SECRET_FLAG_NAME_RE.flags == config_write._SECRET_KEY_RE.flags
+
+
+def test_a_colored_secret_flag_keeps_its_color_only_when_masked():
+    # The colored form is kept only when it renders as the masked view.
+    kept = redact.sanitize_line(
+        "\x1b[2mrun\x1b[0m --token tk4492secret done", strip_ansi_seq=False
+    )
+    assert kept == "\x1b[2mrun\x1b[0m --token <redacted> done"
+    # An escape right before the flag hides it from the colored pass, as a word would: the
+    # masked view is sent, without its color.
+    line = "x \x1b[1m--token\x1b[0m tk4492secret"
+    assert redact.sanitize_line(line, strip_ansi_seq=False) == "x --token <redacted>"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _MCP_STDERR.format(value="tk4492secret"),
+        "args --token=tk4492secret",
+        'argv ["--token","tk4492secret"]',
+    ],
+)
+def test_a_secret_flag_value_leaks_without_the_flag_mask(monkeypatch, line):
+    # Positive control: the shape masks alone (main before TASK-569) show the value.
+    monkeypatch.setattr(redact, "_mask_flag_values", lambda text: text)
+    assert "tk4492secret" in redact.sanitize_line(line)
+
+
+def _only_masks_more(before: str, after: str) -> bool:
+    """Report whether ``after`` is ``before`` with some of its text replaced by ``<redacted>``.
+
+    Each piece of ``after`` between two masks must appear in ``before`` in order, and each mask
+    of ``after`` must stand for at least one character of ``before``.
+    """
+    pieces = after.split(redact._REDACTED)
+    return re.fullmatch("(?:.+?)".join(map(re.escape, pieces)), before, re.DOTALL) is not None
+
+
+def test_the_differential_check_sees_a_mask_that_goes():
+    # Positive control for the check below: text shown that was masked before fails it.
+    assert _only_masks_more("a <redacted> b", "a <redacted> b")
+    assert _only_masks_more("a xyz b", "a <redacted> b")
+    assert not _only_masks_more("a <redacted> b", "a xyz b")
+    assert not _only_masks_more("env_<redacted> b", "env_ABCDEF b")
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_the_flag_mask_never_masks_less_than_the_stream_before(seed):
+    # TASK-569 differential: on every path, the new output is the old one with more of it
+    # replaced by `<redacted>`. `_sanitize` is the whole stream mask before this change; the
+    # token check is the same parity floor as
+    # test_sanitize_line_never_masks_less_than_the_pipeline_it_replaces.
+    rng = random.Random(seed)  # noqa: S311 -- assembling test fixtures, not crypto
+    parts = [
+        "--token",
+        "-token",
+        "--api-key",
+        "--no-secret",
+        "--port",
+        "=",
+        " ",
+        "  ",
+        '"',
+        "'",
+        ",",
+        "-",
+        "tk4492secret",
+        "value",
+        "env_01ABCDEFGHJK",
+        "session_01ZYXWVUTSRQ",
+        "ghp_" + "A" * 20,
+        "sk-" + "B" * 16,
+        "2d783407-cd32-4951-bba5-47fd9b82b8dc",
+        "Bearer " + "C" * 14,
+        "\x1b[1m",
+        "\x1b[0m",
+        "\x07",
+        "​",
+        "\r\n",
+    ]
+    for _ in range(20):
+        line = "".join(rng.choice(parts) for _ in range(rng.randint(1, 14)))
+        before = redact._sanitize(line)
+        visible = redact._INVISIBLE_RE.sub("", redact.strip_ansi(line))
+        outputs = {
+            "stream": redact.sanitize_line(line),
+            "colored": redact._visible(redact.sanitize_line(line, strip_ansi_seq=False)),
+            "disk": redact.redact_for_disk(line),
+        }
+        for path, after in outputs.items():
+            assert _only_masks_more(before, after), (path, line, before, after)
+            for token in _TOKEN_RE.findall(visible):
+                if token not in before:
+                    assert token not in after, (path, token, line)
+
+
+def test_the_flag_mask_is_linear():
+    # A flag starts only after whitespace or a quote, so no flag starts inside another's name
+    # or bare value, and a quoted value ends at the next quote of its kind.
+    def mask(units: int):
+        hostile = ("--token \"--token '--token a-b--token=" + "x" * 8 + " ") * units
+        return lambda: redact.sanitize_line(hostile)
+
+    assert_linear_time(mask, unit=_LINEAR_UNIT)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "--a" + "-a" * 6,  # one long flag name, no separator
+        "--token=a,",  # a bare value with no space to end it
+        "--token '",  # quoted values that never close
+    ],
+)
+def test_the_flag_mask_is_linear_on_one_long_run(unit):
+    def mask(units: int):
+        hostile = " " + unit * units
+        return lambda: redact.sanitize_line(hostile)
+
+    assert_linear_time(mask, unit=_LINEAR_UNIT)

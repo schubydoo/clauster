@@ -449,7 +449,7 @@ and re-tries the same masks anchored at those positions. Tab, carriage return an
 newline are never removed. They are visible separators, and the line structure
 depends on them.
 
-Three shape layers, on top of the exact values in
+Four shape layers, on top of the exact values in
 [Redaction guarantee](#redaction-guarantee):
 
 1. **ID redaction (best effort).** Masks `env_` / `session_` / `cse_`
@@ -464,7 +464,22 @@ Three shape layers, on top of the exact values in
    Clauster API tokens (`clauster_pat_…`), GitLab PATs (`glpat-`), AWS access-key
    IDs (`AKIA…`), OpenAI/Anthropic-style
    `sk-…`, Slack `xox[baprs]-…`, and `Authorization: Bearer …` headers.
-3. The bridge's own `[REDACTED]` output for most secrets — never relied on alone.
+3. **Secret-flag redaction (best effort).** The value of a secret-named
+   command-line flag shows as `<redacted>`. Claude Code copies what an MCP
+   server prints to stderr into the debug log, and a server can print its own
+   `args`. A flag is secret-named by the same names as in the
+   [config editor](guides/config-editor.md): its name holds `token`, `secret`,
+   `password`, `api-key` or a similar word. The forms are `--token=abc`,
+   `--token abc` and the list form `"--token", "abc"`, also with one dash. A
+   quoted value is masked to its closing quote, or to the end of the line.
+   These cases show in clear: a flag with another name, a flag written directly
+   after a word (`x--token abc`), a separate value that starts with `-`, and the
+   value after a `--no-...` flag. A flag that is not a credential can also
+   show a mask, for example the value of `--max-tokens`, and so can the word
+   after such a flag in prose (a transcript turn). This mask runs after
+   the other masks and only masks more. It does not run on the live pty-screen
+   view.
+4. The bridge's own `[REDACTED]` output for most secrets — never relied on alone.
 
 !!! warning "Known limitation (by design)"
     The secret-shape layer is a **shape allow-list** anchored on word

@@ -181,6 +181,13 @@ _GIT_REPO_NOT_FOUND_RE = re.compile(
 #: holds the text ``' not found``.
 _GIT_MISSING_URL_RE = re.compile(r"repository '([^\n]*?)' not found", re.IGNORECASE)
 
+#: Every url that a git error line names, in any message (TASK-570): ``fatal: unable to access
+#: '<url>': The requested URL returned error: 403``, ``fatal: Authentication failed for
+#: '<url>'``, ``warning: redirecting to <url>``. A url runs from its scheme to whitespace or a
+#: quote, so one that holds a ``'`` is cut there: only :data:`_GIT_MISSING_URL_RE` reads past
+#: one. A scheme cannot start right after a scheme character, so each run is read once.
+_GIT_URL_RE = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*+://[^\s'\"]+")
+
 #: ``marketplace remove --scope``'s message for a name the chosen scope's settings file
 #: does not declare (``Marketplace 'x' is not declared in user settings``, confirmed on
 #: 2.1.318): absent at that scope, so a 404 like "not found" — for that verb only.
@@ -494,11 +501,13 @@ def _raise_for_failure(op: str, ident: str, proc: subprocess.CompletedProcess) -
     git_missing = _GIT_REPO_NOT_FOUND_RE.search(raw) is not None
     # For the other verbs the repository url comes from a marketplace file, not from
     # `ident`, so EVERY url git names gets the same masked view before it is shown, also
-    # below GitHub's `remote:` line. Longest first, so a url that starts with a shorter one
-    # is masked whole. For an add, git names `ident` itself, which is already masked above
-    # and is not named a second time.
+    # below GitHub's `remote:` line and in every other git message, such as a 403's
+    # `unable to access '<url>'` (TASK-570). Longest first, so a url that starts with a
+    # shorter one is masked whole. For an add, git names `ident` itself, which is already
+    # masked above and is not named a second time.
     urls = [u for u in _GIT_MISSING_URL_RE.findall(raw) if u and u != shown]
-    for url in sorted(set(urls), key=len, reverse=True):
+    named = {u for u in _GIT_URL_RE.findall(raw) if u != shown}
+    for url in sorted(set(urls) | named, key=len, reverse=True):
         raw = raw.replace(url, _shown_source(url))
     detail = cw.redact_secret_lines(raw)
     if git_missing:
