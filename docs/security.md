@@ -435,8 +435,8 @@ identifier into fragments too short for the word-boundary-anchored regexes. A
 side effect is that these characters are deleted from every redacted view this
 code produces, not only the streamed log. `sanitize_line` also redacts each
 transcript turn (the usage view) and the streamed hosted-agent assistant text,
-and `redact_for_disk` redacts `instance.error_detail`, clone-job errors and agent
-result text. Some of those surfaces are conversational prose, so the effect is
+and `redact_for_disk` redacts `instance.error_detail` (with `redact_log_for_disk`
+for a bridge stderr tail), clone-job errors and agent result text. Some of those surfaces are conversational prose, so the effect is
 visible there: a joiner inside an emoji sequence (a family emoji) renders as its
 separate glyphs, and a bidirectional mark in an Arabic or Hebrew turn is dropped.
 Each is a redacted view, not the verbatim on-disk log, so this is accepted:
@@ -476,8 +476,10 @@ Four shape layers, on top of the exact values in
    the next space, quote or line end, brackets and parentheses included. This
    mask runs after the other masks and only masks more. It runs on the bridge
    log stream, on `clauster logs`, on the on-disk copy that
-   `logs.redact_session_url` writes, and on the bridge's stderr tail in the
-   error detail of a project. See the warning below for what it does not cover.
+   `logs.redact_session_url` writes, and on the stderr tail in the error
+   detail of a standard bridge that failed to start. It does not run on the
+   reason that a failed pty keeper gives. See the warning below for what it
+   does not cover.
 4. The bridge's own `[REDACTED]` output for most secrets — never relied on alone.
 
 !!! warning "Limits of secret-flag redaction: these values show in clear"
