@@ -299,11 +299,13 @@ database](operations.md#recovering-from-a-corrupted-state-database) and
 **What you see:** the project card shows `starting`, then flips to `error`.
 
 **Most likely cause:** the bridge spawned but never registered an environment
-within `startup_grace_seconds` — most often a `claude` login problem (the
-bridge starts, then hangs unauthenticated). The card's reason shows the stderr
-tail of a standard bridge when it wrote some. An Interactive Session, or a bridge
-with no stderr, gets Clauster's reason: the bridge did not register within
-`startup_grace_seconds`.
+within the 15-second readiness wait plus `startup_grace_seconds` — most often a
+`claude` login problem (the bridge starts, then hangs unauthenticated). The
+readiness wait is the time the spawn itself waits for the bridge to register.
+The card's reason shows the stderr tail of a standard bridge when it wrote some.
+An Interactive Session, or a bridge with no stderr, gets Clauster's reason: the
+bridge did not register within `startup_grace_seconds`. That reason names the
+grace alone, and the grace starts at the end of the readiness wait.
 
 ```sh
 clauster doctor                          # read the claude-login row
@@ -561,7 +563,7 @@ the operator's login`` or ``logged out (no access token in ...) — re-run
 ``access token has expired; re-authenticate with `claude` `` or
 `no claudeAiOauth.accessToken in ...`.
 
-A bridge that starts without a login fails at once. A standard bridge card shows
+A bridge that starts without a login fails. A standard bridge card shows
 `Error: You must be logged in to use Remote Control.` An Interactive Session card
 shows "Session failed to start" with
 ``claude is not logged in on this host, or its first-run setup is not finished``.
@@ -570,6 +572,17 @@ and waits for a keypress. The keeper reads those screens at the start of the
 session output, records the error, and stops the bridge about 5 seconds later.
 `claude` can also show these screens when its first-run setup was never finished
 on the host. In both cases, run `claude` interactively once as the service user.
+
+For an Interactive Session, if the first-run setup is finished but there is no
+login, `claude` opens its normal session screen instead, with `Not logged in · run /login` in the status line under
+the prompt box, and it ignores the Remote Control flag. Its debug log then holds
+the line `Remote Control requires a claude.ai subscription ... --rc flag ignored.`
+The keeper waits 30 seconds for a connect link. If no link comes and both signs
+are present, the card shows ``claude is not logged in on this host``. The two
+signs are that status line under the last prompt box that `claude` drew, and that
+line in the debug log. The keeper then stops the bridge about 5 seconds later. If
+`claude.startup_grace_seconds` is about 20 or less, the card can show the general
+"did not register" reason first.
 
 **Most likely cause:** the account that runs Clauster has no usable `claude`
 credentials. Bridges inherit the *operator's* login, so a bridge cannot connect

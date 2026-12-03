@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -731,7 +732,9 @@ def test_keeper_drain_does_not_run_two_slow_renders_back_to_back(
         return seq + 1
 
     monkeypatch.setattr(pty_keeper, "_write_screen_frame", slow_render)
-    drain = pty_keeper._KeeperDrain({}, tmp_path / "k.json", _fresh_screen(), tmp_path / "s.json")
+    drain = pty_keeper._KeeperDrain(
+        {}, tmp_path / "k.json", _fresh_screen(), tmp_path / "s.json", debug_log=None
+    )
     drain._url_found = True  # keep the URL-timeout arm out of this test
     for _ in range(3):
         drain._dirty = True  # a fresh chunk arrived between ticks
@@ -795,7 +798,7 @@ def test_keeper_drain_feed_failure_without_tap_disables_screen(tmp_path: Path) -
             raise RuntimeError("feed boom")
 
     base: dict[str, object] = {"state": "starting"}
-    drain = pty_keeper._KeeperDrain(base, tmp_path / "k.json", _BoomFeed(), None)
+    drain = pty_keeper._KeeperDrain(base, tmp_path / "k.json", _BoomFeed(), None, debug_log=None)
     assert drain._tap is None  # no screen_sidecar => no tap, exercising the False branch
 
     drain.feed(b"not a url\r\n")
@@ -821,7 +824,7 @@ def test_keeper_drain_keeps_both_screen_consumers_after_a_rejected_sequence(
     sidecar = tmp_path / "k.json"
     screen_sidecar = tmp_path / "k.screen.json"
     base: dict[str, object] = {"state": "starting", "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, _fresh_screen(), screen_sidecar)
+    drain = pty_keeper._KeeperDrain(base, sidecar, _fresh_screen(), screen_sidecar, debug_log=None)
 
     drain.feed(_REJECTED_SEQUENCE)
 
@@ -850,7 +853,7 @@ def test_keeper_drain_reports_each_rejected_sequence_type_once(tmp_path: Path, c
     """
     from clauster import pty_keeper
 
-    drain = pty_keeper._KeeperDrain({}, tmp_path / "k.json", _fresh_screen(), None)
+    drain = pty_keeper._KeeperDrain({}, tmp_path / "k.json", _fresh_screen(), None, debug_log=None)
     for chunk in (
         _REJECTED_SEQUENCE,  # TypeError: reported
         b"ordinary output\r\n",
@@ -882,7 +885,7 @@ def test_keeper_drain_notes_a_rejected_sequence_that_ate_the_connect_url(
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, _fresh_screen(), None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, _fresh_screen(), None, debug_log=None)
     drain.feed(chunk)
     assert "session_id" not in base  # pyte dropped the rest of the chunk, URL included
     drain._deadline = time.monotonic() - 1
@@ -900,7 +903,9 @@ def test_keeper_drain_no_note_for_a_rejected_sequence_after_the_url(tmp_path: Pa
     from clauster import pty_keeper
 
     base: dict[str, object] = {"state": "starting", "note": None}
-    drain = pty_keeper._KeeperDrain(base, tmp_path / "k.json", _fresh_screen(), None)
+    drain = pty_keeper._KeeperDrain(
+        base, tmp_path / "k.json", _fresh_screen(), None, debug_log=None
+    )
     drain.feed(_KEEPER_URL_SCREEN_ONLY)
     assert base["session_id"] == "session_01FAULTAAAAAAAAAAAAAA"
     drain.feed(_REJECTED_SEQUENCE)
@@ -1009,7 +1014,9 @@ def test_keeper_drain_degrades_a_render_fault_to_no_match(tmp_path: Path, capsys
     from clauster import pty_keeper
 
     base: dict[str, object] = {"state": "starting"}
-    drain = pty_keeper._KeeperDrain(base, tmp_path / "k.json", _fresh_screen(), None)
+    drain = pty_keeper._KeeperDrain(
+        base, tmp_path / "k.json", _fresh_screen(), None, debug_log=None
+    )
 
     drain.feed(_WIDE_CHAR_FAULT)  # would have raised IndexError out of feed()
 
@@ -1024,7 +1031,9 @@ def test_keeper_drain_reports_a_render_fault_once(tmp_path: Path, capsys) -> Non
     """At drain cadence a persistent fault must not fill the keeper log with duplicates."""
     from clauster import pty_keeper
 
-    drain = pty_keeper._KeeperDrain({}, tmp_path / "k.json", _ScriptedFaultScreen(), None)
+    drain = pty_keeper._KeeperDrain(
+        {}, tmp_path / "k.json", _ScriptedFaultScreen(), None, debug_log=None
+    )
     for _ in range(5):
         drain.feed(_WIDE_CHAR_FAULT)
 
@@ -1049,7 +1058,7 @@ def test_keeper_drain_still_finds_the_url_after_a_render_fault(tmp_path: Path) -
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting"}
-    drain = pty_keeper._KeeperDrain(base, sidecar, _fresh_screen(), None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, _fresh_screen(), None, debug_log=None)
 
     drain.feed(_WIDE_CHAR_FAULT)
     assert drain._screen_scan_failed is True
@@ -1070,7 +1079,9 @@ def test_keeper_drain_reports_a_second_fault_after_a_clean_render(tmp_path: Path
     """
     from clauster import pty_keeper
 
-    drain = pty_keeper._KeeperDrain({}, tmp_path / "k.json", _ScriptedFaultScreen(), None)
+    drain = pty_keeper._KeeperDrain(
+        {}, tmp_path / "k.json", _ScriptedFaultScreen(), None, debug_log=None
+    )
 
     drain.feed(_WIDE_CHAR_FAULT)  # fault 1
     drain.feed(b"ordinary output\r\n")  # clean render -> latch clears
@@ -1670,7 +1681,7 @@ def test_keeper_drain_notes_a_persistent_render_fault_on_the_url_timeout(tmp_pat
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, _ScriptedFaultScreen(), None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, _ScriptedFaultScreen(), None, debug_log=None)
     drain._deadline = time.monotonic() - 1  # the capture window has closed
 
     drain.feed(_WIDE_CHAR_FAULT)
@@ -1697,7 +1708,7 @@ def test_keeper_drain_writes_no_note_when_the_url_simply_never_came(tmp_path: Pa
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, _fresh_screen(), None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, _fresh_screen(), None, debug_log=None)
     drain._deadline = time.monotonic() - 1
 
     drain.feed(b"ordinary output with no url\r\n")
@@ -1720,7 +1731,7 @@ def test_keeper_drain_writes_no_note_when_the_fault_recovered(tmp_path: Path) ->
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, _ScriptedFaultScreen(), None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, _ScriptedFaultScreen(), None, debug_log=None)
 
     drain.feed(_WIDE_CHAR_FAULT)
     assert drain._screen_scan_failed is True
@@ -1739,7 +1750,7 @@ def test_keeper_drain_notes_nothing_once_the_url_was_found(tmp_path: Path) -> No
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, _ScriptedFaultScreen(), None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, _ScriptedFaultScreen(), None, debug_log=None)
 
     drain.feed(b"Continue at https://claude.ai/code/session_01NOTEAAAAAAAAAAAAAAAA\r\n")
     assert drain._url_found is True  # precondition: the deadline no longer applies
@@ -1773,7 +1784,9 @@ def test_keeper_drain_notes_a_screen_that_was_disabled_by_a_feed_failure(
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, _BoomFeed(), None)  # no tap: sidecar is None
+    drain = pty_keeper._KeeperDrain(
+        base, sidecar, _BoomFeed(), None, debug_log=None
+    )  # no tap: sidecar is None
 
     drain.feed(b"anything\r\n")
     assert drain._screen is None  # precondition: the emulator was disabled
@@ -1825,7 +1838,7 @@ def _split_feed(tmp_path: Path, data: bytes, split: int, screen) -> tuple:  # no
 
     base: dict[str, object] = {"state": "starting", "error": None, "note": None}
     sidecar = tmp_path / "k.json"
-    drain = pty_keeper._KeeperDrain(base, sidecar, screen, None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, screen, None, debug_log=None)
     drain.feed(data[:split])
     first = base.get("session_id")
     drain.feed(data[split:])
@@ -1981,7 +1994,7 @@ def test_keeper_drain_fails_closed_at_the_login_screen(tmp_path: Path, capsys) -
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "error": None, "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, None, None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, None, None, debug_log=None)
     cut = _THEME_PICKER.index(b"style")  # inside the second phrase
     drain.feed(_THEME_PICKER[:cut])
     assert drain.stop_required is False
@@ -2009,7 +2022,9 @@ def test_keeper_drain_waits_before_the_login_stop_is_due(tmp_path: Path, monkeyp
     """The bridge is stopped only after the delay that lets the runner read the live error."""
     from clauster import pty_keeper
 
-    drain = pty_keeper._KeeperDrain({"state": "starting"}, tmp_path / "k.json", None, None)
+    drain = pty_keeper._KeeperDrain(
+        {"state": "starting"}, tmp_path / "k.json", None, None, debug_log=None
+    )
     assert drain.stop_due() is False  # nothing seen yet
     drain.feed(_THEME_PICKER)
     assert drain.stop_due() is False  # seen, but the delay has not passed
@@ -2023,7 +2038,7 @@ def test_keeper_drain_ignores_login_text_past_the_first_output(tmp_path: Path) -
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "error": None, "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, None, None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, None, None, debug_log=None)
     drain.feed(b"x" * pty_keeper._FIRST_SCREEN_WINDOW)
     drain.feed(_THEME_PICKER)
     assert drain.stop_required is False
@@ -2037,7 +2052,7 @@ def test_keeper_drain_ignores_login_text_once_the_url_was_found(tmp_path: Path) 
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "error": None, "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, None, None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, None, None, debug_log=None)
     drain.feed(_SPLIT_RAW)
     drain.feed(_THEME_PICKER)
     assert drain.stop_required is False
@@ -2324,7 +2339,9 @@ def test_settings_error_detail_reads_a_long_list_past_8_kib(tmp_path: Path) -> N
     at = _SETTINGS_ERROR_80.index(b"\x1b[3G\x1b[38;5;246m\xe2\x94\x94")
     output = _SETTINGS_ERROR_80[:at] + value * 120 + _SETTINGS_ERROR_80[at:]
     assert len(output) > 8192
-    drain = pty_keeper._KeeperDrain({"state": "starting"}, tmp_path / "k.json", None, None)
+    drain = pty_keeper._KeeperDrain(
+        {"state": "starting"}, tmp_path / "k.json", None, None, debug_log=None
+    )
     for start in range(0, len(output), 4096):  # as the PTY reads it, in pieces
         drain.feed(output[start : start + 4096])
     assert drain.held_screen == "Settings Error screen"
@@ -2389,7 +2406,7 @@ def test_keeper_drain_fails_closed_at_the_settings_error_screen(tmp_path: Path, 
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "error": None, "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, None, None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, None, None, debug_log=None)
     drain.feed(_SETTINGS_ERROR_80[:_MENU_AT])  # a read that ends before the menu
     assert drain.stop_required is False
     drain.feed(_SETTINGS_ERROR_80[_MENU_AT:])
@@ -2419,7 +2436,7 @@ def test_keeper_drain_ignores_settings_error_text_past_the_first_output(tmp_path
 
     sidecar = tmp_path / "k.json"
     base: dict[str, object] = {"state": "starting", "error": None, "note": None}
-    drain = pty_keeper._KeeperDrain(base, sidecar, None, None)
+    drain = pty_keeper._KeeperDrain(base, sidecar, None, None, debug_log=None)
     drain.feed(b"x" * pty_keeper._FIRST_SCREEN_WINDOW)
     drain.feed(_SETTINGS_ERROR_80)
     assert drain.stop_required is False
@@ -2468,6 +2485,471 @@ def test_run_keeper_conpty_stops_a_bridge_held_at_the_settings_error_screen(
 
     assert "could not stop the bridge held at the Settings Error screen" in capsys.readouterr().err
     assert "Settings Error screen" in _read(sidecar)["error"]
+
+
+# -- TASK-567: a pty bridge whose claude finished its setup but is not logged in --------
+# claude then skips the first-run screens and draws its normal session screen, with
+# "Not logged in · run /login" in the status line under the prompt box, and it ignores the
+# Remote Control flag, so no link ever comes. These bytes are what claude 2.1.335 drew
+# with a throwaway HOME whose `.claude.json` marks onboarding done and no login: at the
+# default 80x24 winsize and at the 120x40 TUI size. Only the project path (now a neutral
+# one) is changed.
+
+_RULE = b"\xe2\x94\x80"
+_NOT_LOGGED_IN_80 = (
+    b"\x1b7\x1b[r\x1b8\x1b[?25h\x1b[?25l\x1b[?2004h\x1b[?2031h\x1b[?1004h\x1b]0;Claude "
+    b"Code\x07\x1b[38;5;174m \xe2\x96\x90\x1b[48;5;16m\xe2\x96\x9b\xe2\x96\x88\xe2\x96"
+    b"\x88\xe2\x96\x88\xe2\x96\x9b\xe2\x96\x88\x1b[12G\x1b[39m\x1b[49m\x1b[1mClaude\x1b"
+    b"[19GCode\x1b[24G\x1b[22m\x1b[38;5;246mv2.1.335\x1b[39m\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x9d\xe2\x96\x9c\x1b[48;5;16m\xe2\x96\x88\xe2\x96\x88\xe2"
+    b"\x96\x88\xe2\x96\x88\xe2\x96\x88\x1b[49m\xe2\x96\x88\xe2\x96\x80\x1b[12G\x1b[38;5"
+    b";246mOpus\x1b[17G5.5\x1b[21G\xc2\xb7\x1b[23GAPI\x1b[27GUsage\x1b[33GBilling\x1b[3"
+    b"9m\r\r\n"
+    b"\x1b[38;5;174m \xe2\x96\x9d\xe2\x96\x9d\x1b[7G\xe2\x96\x9d\xe2\x96\x9d\x1b[12G"
+    b"\x1b[38;5;246m/srv/projects/alpha\x1b[39m\r\r\n"
+    b"\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x8e\x1b[3G\x1b[39m\x1b[1mAuto\x1b[8Gmode\x1b[13Gis\x1b[16G"
+    b"now\x1b[20GClaude\x1b[27GCode's\x1b[34Gdefault\x1b[42Gpermission\x1b[53Gmode.\x1b"
+    b"[22m\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x8e\x1b[3G\x1b[38;5;246mAuto\x1b[8Gmode\x1b[13Glets\x1b[18"
+    b"GClaude\x1b[25Ghandle\x1b[32Gpermission\x1b[43Gprompts\x1b[51Gautomatically.\x1b["
+    b"66GClaude\x1b[73Gchecks\x1b[39m\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x8e\x1b[3G\x1b[38;5;246meach\x1b[8Gtool\x1b[13Gcall\x1b[18"
+    b"Gfor\x1b[22Grisky\x1b[28Gactions\x1b[36Gand\x1b[40Gprompt\x1b[47Ginjection\x1b[57"
+    b"Gbefore\x1b[64Gexecuting,\x1b[75Gruns\x1b[39m\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x8e\x1b[3G\x1b[38;5;246mthe\x1b[7Gones\x1b[12Git\x1b[15Gas"
+    b"sesses\x1b[24Gas\x1b[27Glower-risk,\x1b[39Gand\x1b[43Gblocks\x1b[50Gthe\x1b[54Gre"
+    b"st.\x1b[39m\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x8e\x1b[3G\x1b]8;id=awvmy8;https://code.claude.com/docs/en"
+    b"/permission-modes\x07\x1b[38;5;246mhttps://code.claude.com/docs/en/permission-mod"
+    b"es\x1b[39m\x1b]8;;\x07\r\r\n"
+    b"\x1b[3G\x1b[38;5;246m1\x1b[5Gmore\x1b[10Gnotice\x1b[17Ghidden\x1b[24G(ctrl+o\x1b["
+    b"32Gto\x1b[35Gexpand)\x1b[39m\r\r\n"
+    b"\r\r\n"
+    b"\x1b[38;5;244m" + _RULE * 80 + b"\x1b[39m\r\r\n"
+    b"\xe2\x9d\xaf\xc2\xa0\x1b[7m \x1b[27m\r\r\n"
+    b"\x1b[38;5;244m" + _RULE * 80 + b"\x1b[39m\r\r\n"
+    b"\x1b[3G\x1b[38;5;220m\xe2\x8f\xb5\xe2\x8f\xb5\x1b[6Gauto\x1b[11Gmode\x1b[16Gon"
+    b"\x1b[53G\x1b[38;5;211mNot\x1b[57Glogged\x1b[64Gin\x1b[67G\xc2\xb7\x1b[69Grun\x1b["
+    b"73G/login\x1b[39m\r\r\n"
+    b"\x1b[61G\x1b[38;5;246m\xe2\x97\x90\x1b[63Gmedium\x1b[70G\xc2\xb7\x1b[72G/effort"
+    b"\x1b[39m\r\r\n"
+    b"\x1b[2C\x1b[4A\x1b]0;\xe2\x9c\xb3 Claude Code\x07\x1b[2D\x1b[4B\r\x1b[17C\x1b[2A"
+    b"\x1b[38;5;246m (shift+tab to cycle) \xc2\xb7 \xe2\x86\x90 for agents\x1b[39m\x1b["
+    b"K\r\x1b[52C\x1b[1B\x1b[38;5;211mNot logged in \xc2\xb7 run /login\x1b[39m\r\r\n"
+    b"\x1b[61G\x1b[38;5;246m\xe2\x97\x90\x1b[63Gmedium\x1b[70G\xc2\xb7\x1b[72G/effort"
+    b"\x1b[39m\r\r\n"
+    b"\x1b[2C\x1b[5A\x1b[>0q\x1b[?u\x1b]7501;?\x07\x1b[c\x1b[2D\x1b[5B\x1b[2K\x1b[G\x1b"
+    b"[1A\x1b[K\x1b[2C\x1b[4A\x1b[2D\x1b[4B\x1b[2K\x1b[G\x1b[1A\r\x1b[38C\x1b[1A       "
+    b"       \x1b[38;5;211mNot logged in \xc2\xb7 run /login\r\x1b[1B\x1b[39m\x1b[K\x1b"
+    b"[2C\x1b[3A"
+)
+_NOT_LOGGED_IN_120 = (
+    b"\x1b7\x1b[r\x1b8\x1b[?25h\x1b[?25l\x1b[?2004h\x1b[?2031h\x1b[?1004h\x1b]0;Claude "
+    b"Code\x07\x1b[38;5;174m \xe2\x96\x90\x1b[48;5;16m\xe2\x96\x9b\xe2\x96\x88\xe2\x96"
+    b"\x88\xe2\x96\x88\xe2\x96\x9b\xe2\x96\x88\x1b[12G\x1b[39m\x1b[49m\x1b[1mClaude\x1b"
+    b"[19GCode\x1b[24G\x1b[22m\x1b[38;5;246mv2.1.335\x1b[39m\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x9d\xe2\x96\x9c\x1b[48;5;16m\xe2\x96\x88\xe2\x96\x88\xe2"
+    b"\x96\x88\xe2\x96\x88\xe2\x96\x88\x1b[49m\xe2\x96\x88\xe2\x96\x80\x1b[12G\x1b[38;5"
+    b";246mOpus\x1b[17G5.5\x1b[21G\xc2\xb7\x1b[23GAPI\x1b[27GUsage\x1b[33GBilling\x1b[3"
+    b"9m\r\r\n"
+    b"\x1b[38;5;174m \xe2\x96\x9d\xe2\x96\x9d\x1b[7G\xe2\x96\x9d\xe2\x96\x9d\x1b[12G"
+    b"\x1b[38;5;246m/srv/projects/alpha\x1b[39m\r\r\n"
+    b"\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x8e\x1b[3G\x1b[39m\x1b[1mAuto\x1b[8Gmode\x1b[13Gis\x1b[16G"
+    b"now\x1b[20GClaude\x1b[27GCode's\x1b[34Gdefault\x1b[42Gpermission\x1b[53Gmode.\x1b"
+    b"[22m\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x8e\x1b[3G\x1b[38;5;246mAuto\x1b[8Gmode\x1b[13Glets\x1b[18"
+    b"GClaude\x1b[25Ghandle\x1b[32Gpermission\x1b[43Gprompts\x1b[51Gautomatically.\x1b["
+    b"66GClaude\x1b[73Gchecks\x1b[80Geach\x1b[85Gtool\x1b[90Gcall\x1b[95Gfor\x1b[99Gris"
+    b"ky\x1b[105Gactions\x1b[113Gand\x1b[39m\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x8e\x1b[3G\x1b[38;5;246mprompt\x1b[10Ginjection\x1b[20Gbef"
+    b"ore\x1b[27Gexecuting,\x1b[38Gruns\x1b[43Gthe\x1b[47Gones\x1b[52Git\x1b[55Gassesse"
+    b"s\x1b[64Gas\x1b[67Glower-risk,\x1b[79Gand\x1b[83Gblocks\x1b[90Gthe\x1b[94Grest."
+    b"\x1b[39m\r\r\n"
+    b"\x1b[38;5;174m\xe2\x96\x8e\x1b[3G\x1b]8;id=awvmy8;https://code.claude.com/docs/en"
+    b"/permission-modes\x07\x1b[38;5;246mhttps://code.claude.com/docs/en/permission-mod"
+    b"es\x1b[39m\x1b]8;;\x07\r\r\n"
+    b"\x1b[3G\x1b[38;5;246m1\x1b[5Gmore\x1b[10Gnotice\x1b[17Ghidden\x1b[24G(ctrl+o\x1b["
+    b"32Gto\x1b[35Gexpand)\x1b[39m\r\r\n"
+    b"\r\r\n"
+    b"\x1b[38;5;244m" + _RULE * 120 + b"\x1b[39m\r\r\n"
+    b"\xe2\x9d\xaf\xc2\xa0\x1b[7m \x1b[27m\r\r\n"
+    b"\x1b[38;5;244m" + _RULE * 120 + b"\x1b[39m\r\r\n"
+    b"\x1b[3G\x1b[38;5;220m\xe2\x8f\xb5\xe2\x8f\xb5\x1b[6Gauto\x1b[11Gmode\x1b[16Gon"
+    b"\x1b[93G\x1b[38;5;211mNot\x1b[97Glogged\x1b[104Gin\x1b[107G\xc2\xb7\x1b[109Grun"
+    b"\x1b[113G/login\x1b[39m\r\r\n"
+    b"\x1b[101G\x1b[38;5;246m\xe2\x97\x90\x1b[103Gmedium\x1b[110G\xc2\xb7\x1b[112G/effo"
+    b"rt\x1b[39m\r\r\n"
+    b"\x1b[2C\x1b[4A\x1b]0;\xe2\x9c\xb3 Claude Code\x07\x1b[2D\x1b[4B\r\x1b[17C\x1b[2A"
+    b"\x1b[38;5;246m (shift+tab to cycle) \xc2\xb7 \xe2\x86\x90 for agents\x1b[39m\r\r"
+    b"\n"
+    b"\r\n\x1b[2C\x1b[4A\x1b[>0q\x1b[?u\x1b]7501;?\x07\x1b[c\x1b[2D\x1b[4B\x1b[2K\x1b[G"
+    b"\x1b[1A\x1b[K\x1b[2C\x1b[3A\x1b[2D\x1b[3B\r\x1b[38C\x1b[1A               \r\r\n"
+    b"\x1b[2C\x1b[3A"
+)
+_NOTICE_AT = _NOT_LOGGED_IN_80.index(b"\x1b[38;5;211mNot")
+
+
+def _logged_in(output: bytes) -> bytes:
+    """Return ``output`` as a logged-in session draws it: with no notice in the status line.
+
+    In claude's own code the status line renders the notice only while its credential check
+    reads "missing" or "invalid", so a logged-in session draws the same screen without it.
+    """
+    return re.sub(rb"\x1b\[38;5;211mNot.*?/login", b"", output, flags=re.DOTALL)
+
+
+@pytest.mark.parametrize("output", [_NOT_LOGGED_IN_80, _NOT_LOGGED_IN_120])
+def test_shows_not_logged_in_reads_the_real_status_line(output: bytes) -> None:
+    from clauster import pty_keeper
+
+    assert pty_keeper._shows_not_logged_in(output) is True
+    # The three checks never overlap.
+    assert pty_keeper._shows_login_screen(output) is False
+    assert pty_keeper._settings_error_detail(output) is None
+
+
+_BOX_AT = _NOT_LOGGED_IN_80.index(b"\x1b[38;5;244m")  # the prompt box's upper rule
+# The prompt box and its status line, as an operator might paste them into a message.
+_PASTED_BOX = _NOT_LOGGED_IN_80[_BOX_AT : _NOT_LOGGED_IN_80.index(b"/login") + 6] + b"\r\n"
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        # Only the last prompt box decides: a quote earlier in the output does not stop it.
+        _HEALTHY_BANNER
+        + b"\xe2\x9d\xaf claude printed Not logged in \xc2\xb7 run /login under its prompt\r\n"
+        + _NOT_LOGGED_IN_80[_BOX_AT:],
+        _HEALTHY_BANNER + _logged_in(_PASTED_BOX) + _NOT_LOGGED_IN_80[_BOX_AT:],
+    ],
+)
+def test_shows_not_logged_in_reads_the_last_prompt_box(output: bytes) -> None:
+    from clauster import pty_keeper
+
+    assert pty_keeper._shows_not_logged_in(output) is True
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        _logged_in(_NOT_LOGGED_IN_80),
+        _logged_in(_NOT_LOGGED_IN_120),
+        _HEALTHY_BANNER,
+        # A logged-in `--continue` resume whose old conversation quotes the notice: it sits
+        # in the conversation above the prompt box, not in the status line under it.
+        _HEALTHY_BANNER
+        + b"\xe2\x9d\xaf claude printed Not logged in \xc2\xb7 run /login under its prompt\r\n"
+        + _logged_in(_NOT_LOGGED_IN_80)[_BOX_AT:],
+        # The same resume, but the old conversation holds a pasted copy of the whole screen.
+        # The live prompt box comes after it and has no notice.
+        _HEALTHY_BANNER + _PASTED_BOX + _logged_in(_NOT_LOGGED_IN_80)[_BOX_AT:],
+        # Two rules with a line between them that is not an input line.
+        _RULE * 80 + b"\r\n> quoted\r\n" + _RULE * 80 + b"\r\nNot logged in \xc2\xb7 run /login",
+        # An input line too long to be one line.
+        _RULE * 80
+        + b"\r\n\xe2\x9d\xaf "
+        + b"x" * 401
+        + b"\r\n"
+        + _RULE * 80
+        + b"\r\nNot logged in \xc2\xb7 run /login",
+        # The last box has an input line too long to be one line, and a pasted box with
+        # the notice comes before it: the earlier box is not read instead.
+        _PASTED_BOX
+        + _RULE * 80
+        + b"\r\n\xe2\x9d\xaf "
+        + b"x" * 401
+        + b"\r\n"
+        + _RULE * 80
+        + b"\r\n",
+        # One rule only.
+        _RULE * 80 + b"\r\n\xe2\x9d\xaf\r\nNot logged in \xc2\xb7 run /login\r\n",
+        # The status line too long to be one line, so the notice is not on it.
+        _NOT_LOGGED_IN_80[:_NOTICE_AT] + b"x" * 401 + _NOT_LOGGED_IN_80[_NOTICE_AT:],
+        b"Not logged in \xc2\xb7 run /login",
+        b"Continue at https://claude.ai/code/session_01ABC\r\n",
+        b"",
+    ],
+)
+def test_shows_not_logged_in_never_matches_without_the_status_line(output: bytes) -> None:
+    from clauster import pty_keeper
+
+    assert pty_keeper._shows_not_logged_in(output) is False
+
+
+def test_shows_not_logged_in_reads_a_rule_split_by_an_escape() -> None:
+    """An escape inside a rule becomes a space when the escapes are taken out."""
+    from clauster import pty_keeper
+
+    split = _RULE * 40 + b"\x1b[1m" + _RULE * 40
+    assert pty_keeper._shows_not_logged_in(_NOT_LOGGED_IN_80.replace(_RULE * 80, split))
+
+
+def test_shows_not_logged_in_reads_the_status_line_only_up_to_the_next_rule() -> None:
+    """A notice after a later lone rule is not on the live prompt box's status line."""
+    from clauster import pty_keeper
+
+    lone_rule_then_notice = _RULE * 80 + b"\r\nNot logged in \xc2\xb7 run /login\r\n"
+    assert not pty_keeper._shows_not_logged_in(
+        _logged_in(_NOT_LOGGED_IN_80) + lone_rule_then_notice
+    )
+
+
+@pytest.mark.parametrize(("gap", "expected"), [(0, True), (400, True), (401, False)])
+def test_shows_not_logged_in_status_line_length_limit(gap: int, expected: bool) -> None:
+    """Up to `_PROMPT_LINE_LIMIT` bytes may come before the notice on the status line."""
+    from clauster import pty_keeper
+
+    assert pty_keeper._PROMPT_LINE_LIMIT == 400
+    box = _RULE * 80 + b"\r\n\xe2\x9d\xaf \r\n" + _RULE * 80
+    output = box + b"x" * gap + b"Not logged in \xc2\xb7 run /login"
+    assert pty_keeper._shows_not_logged_in(output) is expected
+
+
+# The debug log of the same captured run, with the line claude writes when it drops the
+# Remote Control flag for want of a login (claude 2.1.335). The lines around it are real too.
+_RC_REFUSED_LOG = (
+    b"2026-12-03T18:04:08.299Z [DEBUG] [STARTUP] showSetupScreens() completed in 33ms\n"
+    b"2026-12-03T18:04:08.300Z [WARN] Remote Control requires a claude.ai subscription. Run "
+    b"`claude auth login` to sign in with your claude.ai account. --rc flag ignored.\n"
+    b"2026-12-03T18:04:08.301Z [DEBUG] [LSP MANAGER] initializeLspServerManager() called\n"
+)
+
+
+def _refusing_log(tmp_path: Path, content: bytes = _RC_REFUSED_LOG) -> Path:
+    """Write a bridge debug log holding ``content`` and return its path."""
+    log = tmp_path / "bridge.debug.log"
+    log.write_bytes(content)
+    return log
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        _RC_REFUSED_LOG,
+        _RC_REFUSED_LOG.replace(b"--rc flag ignored.", b"--rc and --project ignored."),
+        _RC_REFUSED_LOG.replace(b"\n", b"\r\n"),
+    ],
+)
+def test_debug_log_refuses_remote_control_reads_claudes_line(
+    tmp_path: Path, content: bytes
+) -> None:
+    from clauster import pty_keeper
+
+    assert pty_keeper._debug_log_refuses_remote_control(_refusing_log(tmp_path, content))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        _RC_REFUSED_LOG.splitlines(keepends=True)[0],
+        # The text quoted inside another line, not a line of its own.
+        b"2026-12-03T18:04:09.000Z [DEBUG] tool output: "
+        + _RC_REFUSED_LOG.splitlines()[1].split(b" ", 1)[1]
+        + b"\n",
+        # Not at the WARN level.
+        _RC_REFUSED_LOG.replace(b"[WARN]", b"[DEBUG]"),
+        # A different refusal reason.
+        _RC_REFUSED_LOG.replace(b"requires a claude.ai subscription", b"is not available"),
+    ],
+)
+def test_debug_log_refuses_remote_control_needs_claudes_own_line(
+    tmp_path: Path, content: bytes
+) -> None:
+    from clauster import pty_keeper
+
+    assert pty_keeper._debug_log_refuses_remote_control(_refusing_log(tmp_path, content)) is False
+
+
+def test_debug_log_refuses_remote_control_reports_a_log_it_cannot_read(
+    tmp_path: Path, capsys
+) -> None:  # noqa: ANN001
+    from clauster import pty_keeper
+
+    assert pty_keeper._debug_log_refuses_remote_control(None) is False
+    assert capsys.readouterr().err == ""
+    assert pty_keeper._debug_log_refuses_remote_control(tmp_path / "missing.log") is False
+    assert "could not read the bridge debug log" in capsys.readouterr().err
+
+
+def test_debug_log_refuses_remote_control_reads_only_the_head(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    from clauster import pty_keeper
+
+    monkeypatch.setattr(pty_keeper, "_DEBUG_LOG_READ_LIMIT", 64)
+    log = _refusing_log(tmp_path, b"x" * 64 + b"\n" + _RC_REFUSED_LOG)
+    assert pty_keeper._debug_log_refuses_remote_control(log) is False
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["claude", "--remote-control", "--debug-file", "/srv/b.log"], Path("/srv/b.log")),
+        (["claude", "--remote-control"], None),
+        (["claude", "--remote-control", "--debug-file"], None),  # no value: not a path
+    ],
+)
+def test_debug_log_from_argv(argv: list[str], expected: Path | None) -> None:
+    from clauster import pty_keeper
+
+    assert pty_keeper._debug_log_from_argv(argv) == expected
+
+
+def test_keeper_drain_fails_closed_at_the_not_logged_in_status_line(
+    tmp_path: Path, capsys
+) -> None:  # noqa: ANN001
+    """At the URL timeout the sidecar goes to `error` saying claude is not logged in."""
+    from clauster import pty_keeper
+
+    sidecar = tmp_path / "k.json"
+    base: dict[str, object] = {"state": "starting", "error": None, "note": None}
+    drain = pty_keeper._KeeperDrain(base, sidecar, None, None, debug_log=_refusing_log(tmp_path))
+    drain.feed(_NOT_LOGGED_IN_80)
+    drain.tick()
+    # Not before the URL timeout: a session whose login is refreshed prints its link first.
+    assert drain.stop_required is False
+    assert base["state"] == "starting"
+
+    # A screen fault latched at the deadline does not turn the error into the fault note.
+    drain._screen_scan_failed = True
+    drain._deadline = time.monotonic() - 1
+    drain.tick()
+    assert drain.stop_required is True
+    assert drain.held_screen == '"Not logged in" status line'
+    assert _read(sidecar)["state"] == "error"  # NOT promoted to ready
+    assert _read(sidecar)["error"] == pty_keeper._NOT_LOGGED_IN_ERROR
+    assert _read(sidecar)["note"] is None
+    assert "claude is not logged in" in pty_keeper._NOT_LOGGED_IN_ERROR
+
+    drain.tick()  # one report
+    drain.feed(_SPLIT_RAW)  # a URL cannot undo the error
+    assert capsys.readouterr().err.count('"Not logged in" status line') == 1
+    assert _read(sidecar)["state"] == "error"
+    assert _read(sidecar).get("connect_url") is None
+
+    drain.finish(-15)  # the terminal sidecar keeps the error and gets no fault note
+    assert _read(sidecar)["error"] == pty_keeper._NOT_LOGGED_IN_ERROR
+    assert _read(sidecar)["note"] is None
+
+
+def test_keeper_drain_takes_a_link_that_comes_before_the_timeout(tmp_path: Path) -> None:
+    """A link printed after the notice wins: Remote Control works, so the session is up."""
+    from clauster import pty_keeper
+
+    sidecar = tmp_path / "k.json"
+    base: dict[str, object] = {"state": "starting", "error": None, "note": None}
+    drain = pty_keeper._KeeperDrain(base, sidecar, None, None, debug_log=_refusing_log(tmp_path))
+    drain.feed(_NOT_LOGGED_IN_80)
+    drain.feed(_SPLIT_RAW)
+    drain._deadline = time.monotonic() - 1
+    drain.tick()
+    assert drain.stop_required is False
+    assert _read(sidecar)["state"] == "ready"
+    assert _read(sidecar)["error"] is None
+
+
+_PADDING = b"\r\n".join([b"old conversation line"] * 2000) + b"\r\n"  # past 32 KiB
+
+
+@pytest.mark.parametrize(
+    ("output", "log"),
+    [
+        # The same screen without the notice is a session that is still coming up, even
+        # with the log line.
+        (_logged_in(_NOT_LOGGED_IN_80), _RC_REFUSED_LOG),
+        # The notice alone: claude may draw it for a moment and erase it, and the byte
+        # stream still holds it. Without claude's log line the bridge is promoted as before.
+        (_NOT_LOGGED_IN_80, b""),
+        (_NOT_LOGGED_IN_80, None),
+        # A logged-in `--continue` resume whose long old conversation holds a pasted copy of
+        # the screen: only the live prompt box, after the first 32 KiB, decides.
+        (
+            _HEALTHY_BANNER + _PASTED_BOX + _PADDING + _logged_in(_NOT_LOGGED_IN_80)[_BOX_AT:],
+            _RC_REFUSED_LOG,
+        ),
+    ],
+)
+def test_keeper_drain_promotes_without_both_signals(
+    tmp_path: Path, output: bytes, log: bytes | None
+) -> None:
+    from clauster import pty_keeper
+
+    sidecar = tmp_path / "k.json"
+    base: dict[str, object] = {"state": "starting", "error": None, "note": None}
+    debug_log = None if log is None else _refusing_log(tmp_path, log)
+    drain = pty_keeper._KeeperDrain(base, sidecar, None, None, debug_log=debug_log)
+    drain.feed(output)
+    drain._deadline = time.monotonic() - 1
+    drain.tick()
+    assert drain.stop_required is False
+    assert _read(sidecar)["state"] == "ready"
+    assert _read(sidecar)["error"] is None
+
+
+def test_keeper_drain_reads_the_live_prompt_box_past_the_first_screen_window(
+    tmp_path: Path,
+) -> None:
+    """The check reads all output so far, not only the first-screen window."""
+    from clauster import pty_keeper
+
+    output = _HEALTHY_BANNER + _PADDING + _NOT_LOGGED_IN_80[_BOX_AT:]
+    assert _NOT_LOGGED_IN_80[_BOX_AT:] not in output[: pty_keeper._FIRST_SCREEN_WINDOW]
+    sidecar = tmp_path / "k.json"
+    base: dict[str, object] = {"state": "starting", "error": None, "note": None}
+    drain = pty_keeper._KeeperDrain(base, sidecar, None, None, debug_log=_refusing_log(tmp_path))
+    drain.feed(output)
+    drain._deadline = time.monotonic() - 1
+    drain.tick()
+    assert drain.stop_required is True
+    assert _read(sidecar)["error"] == pty_keeper._NOT_LOGGED_IN_ERROR
+
+
+def test_run_keeper_stops_a_bridge_that_is_not_logged_in(
+    tmp_path: Path, monkeypatch, _restore_sighup
+) -> None:  # noqa: ANN001
+    from clauster import pty_keeper
+
+    # Long enough for a fresh interpreter to print on a loaded runner: the check reads
+    # the output once, at this deadline.
+    monkeypatch.setattr(pty_keeper, "_URL_TIMEOUT", 5.0)
+    monkeypatch.setattr(pty_keeper, "_HELD_STOP_DELAY", 0.0)
+    script = tmp_path / "not_logged_in_bridge.py"
+    script.write_text(
+        "import sys, time\n"
+        f"sys.stdout.buffer.write({_NOT_LOGGED_IN_80!r})\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(40)\n"
+    )
+    sidecar = tmp_path / "k.json"
+    started = time.monotonic()
+    argv = [sys.executable, str(script), "--debug-file", str(_refusing_log(tmp_path))]
+    rc = pty_keeper.run_keeper(argv, sidecar, cwd=str(tmp_path))
+    assert time.monotonic() - started < 30  # stopped, not waited out
+    assert rc == -signal.SIGTERM
+    info = _read(sidecar)
+    assert info["state"] == "exited"
+    assert info["error"] == pty_keeper._NOT_LOGGED_IN_ERROR  # survives the terminal write
+    assert info["connect_url"] is None
+
+
+def test_run_keeper_conpty_stops_a_bridge_that_is_not_logged_in(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    from clauster import pty_keeper
+
+    monkeypatch.setattr(pty_keeper, "_URL_TIMEOUT", -1.0)  # the deadline is already past
+    monkeypatch.setattr(pty_keeper, "_HELD_STOP_DELAY", 0.0)
+    fake = _fake_conpty(chunks=[_NOT_LOGGED_IN_120.decode(), "redraw\r\n"], exit_code=1)
+    monkeypatch.setattr(pty_keeper, "_load_pty_process", lambda: fake)
+    sidecar = tmp_path / "b.keeper.json"
+    argv = ["claude", "--remote-control", "--debug-file", str(_refusing_log(tmp_path))]
+    pty_keeper._run_keeper_conpty(argv, sidecar, None, None)
+
+    assert fake.calls.count({"terminated": True}) == 1
+    data = _read(sidecar)
+    assert data["state"] == "exited"
+    assert data["error"] == pty_keeper._NOT_LOGGED_IN_ERROR
 
 
 def test_run_keeper_on_windows_never_restamps_an_unpack_dir(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001

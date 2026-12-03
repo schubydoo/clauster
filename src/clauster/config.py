@@ -192,7 +192,10 @@ class ClaudeConfig(BaseModel):
         default=60.0,
         gt=0,
         description="How long (>0) a freshly-spawned bridge may stay alive without "
-        'registering an environment before it is marked `ERROR`. Liveness alone is not "running".',
+        'registering an environment before it is marked `ERROR`. Liveness alone is not "running". '
+        "The time starts after the 15-second readiness wait of the spawn, so a bridge that never "
+        "registers reads `ERROR` about 15 seconds plus this value after the spawn (about 75 "
+        "seconds at the default).",
     )
     auto_enable_remote_control: bool = Field(
         default=True,

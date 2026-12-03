@@ -28,7 +28,7 @@ claude:
   # Tuning knobs — sensible defaults; the full list is in docs/reference/config.md (claude section):
   # min_version: "2.1.145"
   # agents_json_poll_interval_seconds: 30    # liveness/crash-detection poll cadence
-  # startup_grace_seconds: 60                # a bridge alive-but-unregistered past this -> ERROR
+  # startup_grace_seconds: 60                # alive but unregistered this long after the 15 s ready wait -> ERROR
   # auto_enable_remote_control: true         # pre-ack remote control so a detached bridge skips the prompt
   # resume_recap: false                      # SessionStart hook: recap the prior transcript into a restart
   # path_append: ["~/.local/bin"]            # dirs appended to the bridge PATH (~ expanded)

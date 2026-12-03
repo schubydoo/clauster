@@ -443,15 +443,16 @@ Bridge lifecycle states you will see on a card or in `clauster_bridges`:
 
 | Status | Meaning |
 | --- | --- |
-| `starting` | Spawned; waiting to register an environment within `startup_grace_seconds`. |
+| `starting` | Spawned; waiting to register an environment within the 15-second readiness wait plus `startup_grace_seconds`. |
 | `running` | Live and ready. |
 | `stopped` | Stopped via the Stop button (resumable). |
 | `crashed` | Exited unexpectedly (not via Stop) — read the debug log. |
 | `error` | Failed to become ready (e.g. didn't register in time, or the spawn errored). |
 
 A bridge stuck in `starting` → `error` most often means a `claude-login` problem
-(see `clauster doctor` above) or that the bridge couldn't register within
-`startup_grace_seconds`.
+(see `clauster doctor` above) or that the bridge couldn't register within the
+15-second readiness wait plus `startup_grace_seconds` (about 75 seconds at the
+default).
 
 A bridge **adopted from another Clauster process** (one started by `clauster start` or
 `clauster mcp`, or one that outlived a restart) has no `startup_grace_seconds` deadline of
