@@ -1120,8 +1120,9 @@ def _list_agents(root: Path, source: str) -> list[dict[str, Any]]:
             frontmatter = _parse_shown_frontmatter(raw.decode("utf-8"))
             value = frontmatter.get("description")
             if isinstance(value, str):
-                # Masked as the editor masks it (a `${VAR}` or a credential URL in it).
-                description = cw.redact_secrets(value, "description")
+                # Masked as the editor masks it (a `${VAR}` or a credential URL in it,
+                # anywhere in the text: TASK-572).
+                description = _mask_url_cred_values(cw.redact_secrets(value, "description"), {})
         except (UnicodeDecodeError, cw.InvalidCandidateError):
             description = None
         out.append(
@@ -1434,6 +1435,38 @@ def _server_item_view(item: Any) -> Any:
     return cw.redact_secrets(item)
 
 
+def _has_url_creds(text: str) -> bool:
+    """Whether ``text`` holds a ``scheme://user@`` credential URL anywhere in it."""
+    return next(cw._url_cred_spans(text), None) is not None
+
+
+def _mask_url_cred_values(value: Any, memo: dict[int, Any]) -> Any:
+    """Return ``value`` with each string that holds a credential URL anywhere masked whole.
+
+    :func:`~clauster.config_write.redact_secrets` masks such a URL only at the start of a
+    value, so ``model: see https://u:pw@h/x`` showed the password (TASK-572). The value is
+    masked whole, not in place, so a save that sends the mask back binds it to the stored
+    value by key or list place (:func:`_merge_frontmatter`). ``value`` is a view built by
+    ``redact_secrets``: dicts, lists and scalars only. A container with nothing to mask is
+    returned as it is, and a shared one (a YAML alias) is walked once (``memo``).
+    """
+    if isinstance(value, str):
+        return cw.REDACTION_SENTINEL if _has_url_creds(value) else value
+    if not isinstance(value, dict | list):
+        return value
+    if id(value) in memo:
+        return memo[id(value)]
+    out: Any
+    if isinstance(value, dict):
+        masked = {k: _mask_url_cred_values(v, memo) for k, v in value.items()}
+        out = masked if any(masked[k] is not v for k, v in value.items()) else value
+    else:
+        items = [_mask_url_cred_values(v, memo) for v in value]
+        out = items if any(a is not b for a, b in zip(items, value, strict=True)) else value
+    memo[id(value)] = out
+    return out
+
+
 def frontmatter_view(frontmatter: dict[str, Any]) -> dict[str, Any]:
     """Return the editor's copy of a parsed frontmatter, with every secret value masked.
 
@@ -1448,12 +1481,19 @@ def frontmatter_view(frontmatter: dict[str, Any]) -> dict[str, Any]:
       hint: a server called ``oauth-gw`` keeps its ``type`` and ``url`` visible;
     * ``hooks``: the Hooks tab's masking (:func:`clauster.config_write_hooks._redact_hooks`:
       every ``headers`` value, URL credentials and token-like URL parts, ``input``);
-    * ``env``: every non-empty string value, as on the MCP tab.
+    * ``env``: every non-empty string value, as on the MCP tab;
+    * every other field, and a ``mcpServers`` or ``hooks`` field that is not a mapping or a
+      list: a string with a credential URL anywhere in it is masked whole
+      (:func:`_mask_url_cred_values`, TASK-572).
 
     :func:`_merge_frontmatter` is the write-side twin. Whole keys are replaced on the copy,
     never a nested value in place (``redact_secrets`` may share nested objects).
     """
     view = cw.redact_secrets(frontmatter)
+    memo: dict[int, Any] = {}
+    for key, value in view.items():
+        if key not in _OWN_MERGE_FIELDS or not isinstance(value, dict | list):
+            view[key] = _mask_url_cred_values(value, memo)
     servers = frontmatter.get("mcpServers")
     if isinstance(servers, dict):
         view["mcpServers"] = {name: _redact_entry(entry) for name, entry in servers.items()}

@@ -77,6 +77,7 @@ from .claude_json import (
 )
 from .config import ClausterConfig
 from .discovery import is_valid_project_name
+from .redact import redact_secrets as _known_token_shapes
 
 _log = logging.getLogger("clauster.config_write")
 
@@ -974,32 +975,105 @@ def redact_secret_lines(text: str) -> str:
 #: the ``=`` of a ``--name=value`` item if it has one.
 _ARG_FLAG_RE = re.compile(r"-{1,2}(?P<name>[A-Za-z0-9][\w.\-]*)(?P<eq>=?)")
 
+#: A key and its separator inside an ``args`` item: ``--token=``, ``API_KEY=``,
+#: ``Authorization:`` (with the spaces after it), or a flag and the whitespace of the
+#: one-item form ``--token abc`` (group ``ws``). The key class holds no ``:``, ``=`` or
+#: whitespace, so a match anchored at one place costs at most one pass over the key.
+_ARG_KEY_RE = re.compile(r"(?P<key>[\w.\-]+)(?:[ \t]*=|[ \t]*:(?P<pad>[ \t]*)|(?P<ws>\s+))")
+
+#: A flag or key name that holds a word of :data:`_SECRET_KEY_RE` but names no secret: a
+#: count of model tokens (``--max-tokens``, ``--max-output-tokens``, ``num_tokens``) or a
+#: tokenizer. Matched whole, after the leading dashes are removed, ``_`` and ``.`` read as
+#: ``-``, in any letter case.
+_NOT_SECRET_NAME_RE = re.compile(
+    r"(?:max|min|num)-?(?:(?:output|input|new|completion|thinking|context|prompt|response"
+    r"|total)-?)?tokens?|tokenizer",
+    re.IGNORECASE,
+)
+
+#: A separate item that reads as the next flag, not as the value of a secret-named flag:
+#: ``--name``, ``--name=value``, or a one-character short flag such as ``-v``. Any other
+#: item after a secret-named flag, ``-abc`` included, is read as its value.
+_READS_AS_FLAG_RE = re.compile(r"--[A-Za-z][\w.\-]*(?:=.*)?|-[A-Za-z0-9]", re.DOTALL)
+
+
+def _secret_name(name: str) -> bool:
+    """Whether an ``args`` flag or key name names a secret (:data:`_SECRET_KEY_RE`).
+
+    A token count or a tokenizer (:data:`_NOT_SECRET_NAME_RE`) does not (TASK-568).
+    """
+    if not _SECRET_KEY_RE.search(name):
+        return False
+    plain = name.lstrip("-").replace("_", "-").replace(".", "-")
+    return _NOT_SECRET_NAME_RE.fullmatch(plain) is None
+
+
+def _arg_item_view(item: str) -> str:
+    """Return the view of one ``args`` item read alone (see :func:`mask_secret_args`).
+
+    Three rules, each one only adds masking:
+
+    * Key and value. The item is read as a chain of ``key=``/``key:`` pairs from its
+      start, and a dashed flag at the start may also end at whitespace (``--token abc``,
+      ``--header Authorization: Bearer x``). After the first secret-named key, the rest of
+      the item shows as the sentinel. So ``API_KEY=x`` shows as ``API_KEY=********`` and
+      ``--token=ab(cd)ef`` as ``--token=********``: nothing in the value ends the mask.
+    * A credential URL anywhere in the item (``--db=postgres://u:pw@h``) shows its
+      ``scheme://user@`` part as the sentinel, as the line masker shows it.
+    * If the text left visible still holds a known token shape
+      (:func:`clauster.redact.redact_secrets`, for example ``ghp_...`` or ``sk-...``), the
+      whole item shows as the sentinel. This catches a positional secret.
+
+    Linear in the length of the item: each key match starts where the last one ended.
+    """
+    shown = item
+    pos = 0
+    while (pair := _ARG_KEY_RE.match(item, pos)) is not None:
+        if pair["ws"] is not None and (pos or not item.startswith("-")):
+            break  # free text such as `see the auth docs` is not a chain of keys
+        if _secret_name(pair["key"]):
+            # A value of only spaces after `key:` still shows as the mask.
+            start = pair.end() if pair.end() < len(item) else pair.end() - len(pair["pad"] or "")
+            if start < len(item):
+                shown = item[:start] + REDACTION_SENTINEL
+            break
+        pos = pair.end()
+    shown = _mask_url_creds(shown, f"{REDACTION_SENTINEL}@")
+    if _known_token_shapes(shown) != shown:
+        return REDACTION_SENTINEL
+    return shown
+
 
 def mask_secret_args(args: list[Any]) -> list[Any]:
-    """Return a copy of an ``args`` list with the value of each secret-named flag masked.
+    """Return a copy of an ``args`` list with each secret-shaped value masked.
 
-    A flag is secret-named when its name matches :data:`_SECRET_KEY_RE`. ``--api-key=x``
-    keeps its flag and shows as ``--api-key=********``. For the separate form (``--token``,
-    ``x``) the next item shows as the sentinel. That item is left alone when it is empty,
-    is not a string, or starts with ``-``, because it is then another flag. A ``--no-*``
-    flag takes no value, so the item after it is left alone too.
+    Each string item gets the view of :func:`_arg_item_view`: the value after a
+    secret-named key (``--api-key=********``, ``--token ********``, ``API_KEY=********``,
+    ``Authorization: ********``), a credential URL, and a known token shape. A name is
+    secret-named when it matches :data:`_SECRET_KEY_RE`, but a token count such as
+    ``--max-tokens`` is not (:func:`_secret_name`).
 
-    Best effort, by flag name only (TASK-558): a secret under another flag name, or a
-    secret value that starts with ``-``, is not detected. Every item keeps its index, so a
-    mask binds back to the stored value at the same place. One pass over the items.
+    For the separate form (``--token``, ``x``) the next item shows as the sentinel. That
+    holds after a ``--no-*`` flag too, and for a value that starts with ``-``. The item is
+    left alone when it is empty, is not a string or a number, or reads as the next flag
+    (:data:`_READS_AS_FLAG_RE`). A number shows as the sentinel because a frontmatter list
+    loads ``123456`` as one, and the Skills editor, which reads the text, masks it.
+
+    Best effort (TASK-558, TASK-568): a secret with no secret-named key and no known token
+    shape is not detected. Every item keeps its index, so a mask binds back to the stored
+    value at the same place. One pass over the items.
     """
-    out = list(args)
+    out = [_arg_item_view(item) if isinstance(item, str) else item for item in args]
     for index, item in enumerate(args):
         flag = _ARG_FLAG_RE.match(item) if isinstance(item, str) else None
-        if flag is None or not _SECRET_KEY_RE.search(flag["name"]):
+        if flag is None or flag["eq"] or flag.end() < len(item) or not _secret_name(item):
             continue
-        if flag["eq"]:
-            if flag.end() < len(item):
-                out[index] = item[: flag.end()] + REDACTION_SENTINEL
-        elif flag.end() == len(item) and not flag["name"].lower().startswith("no-"):
-            value = args[index + 1] if index + 1 < len(args) else None
-            if isinstance(value, str) and value and not value.startswith("-"):
+        value = args[index + 1] if index + 1 < len(args) else None
+        if isinstance(value, str):
+            if value and _READS_AS_FLAG_RE.fullmatch(value) is None:
                 out[index + 1] = REDACTION_SENTINEL
+        elif isinstance(value, int | float):  # `bool` is an `int`: `--token true` too
+            out[index + 1] = REDACTION_SENTINEL
     return out
 
 
