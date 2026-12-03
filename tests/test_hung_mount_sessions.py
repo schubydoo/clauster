@@ -356,8 +356,8 @@ def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch,
     # Called in a worker: a hung cwd must not hold a default-executor thread, and an
     # unanswered cwd is not adoptable (fail closed). "both": the bridge's cwd IS the
     # project folder, the common case, so neither side answers. Two missing answers
-    # must never compare equal. "project folder": the bridge's cwd answers, the project
-    # folder does not; one answer alone must never match.
+    # must never compare equal. "project folder": the bridge's cwd answers and resolves
+    # to the project folder, which does not answer; one answer alone must never match.
     _fresh_prober(monkeypatch)
     monkeypatch.setattr(disc._DISCOVERY_CACHE, "_ttl", 3600.0)
     config = runner_config[0]
@@ -372,11 +372,16 @@ def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch,
     monkeypatch.setattr("clauster.runner.procutil.is_live_standard_bridge", lambda *a, **k: True)
     monkeypatch.setattr("clauster.runner.procutil.proc_cwd", lambda pid: cwd["path"])
     assert runner.adoptable_external_projects() == {"alpha"}
-    if side != "both":
+    if side == "bridge cwd":
         cwd["path"] = hung
     # The grouping is tested above; here only the attribution compare may meet the hang.
     grouped = runner.external_sessions_by_project()
     monkeypatch.setattr(runner, "external_sessions_by_project", lambda: grouped)
+    if side == "project folder":
+        # Another spelling of alpha: only the missing project answer can refuse it.
+        (alpha / "sub").mkdir()
+        cwd["path"] = alpha / "sub" / ".."
+        assert runner.adoptable_external_projects() == {"alpha"}
     held = {alpha} if side == "project folder" else {cwd["path"]}
     release, calls = _hold(monkeypatch, type(hung), "resolve", held)
     try:
@@ -449,7 +454,7 @@ async def test_standard_spawn_refuses_while_the_live_bridge_folder_hangs(
         raise AssertionError("must not start a second bridge beside a live one")
 
     monkeypatch.setattr(runner._launch, "_popen", _no_popen)
-    release, _ = _hold(monkeypatch, type(hung), "resolve", {hung})
+    release, calls = _hold(monkeypatch, type(hung), "resolve", {hung})
     try:
         with pytest.raises(BridgeFolderUnanswered):
             await runner.spawn_detailed("alpha")
@@ -459,6 +464,7 @@ async def test_standard_spawn_refuses_while_the_live_bridge_folder_hangs(
         assert not runner._spawn_lock_for("alpha").locked()
         with pytest.raises(BridgeFolderUnanswered):
             await asyncio.wait_for(runner.spawn_detailed("alpha"), _HOLD_TIMEOUT)
+        assert calls["n"] == 1  # the retry skipped the stuck folder, no second wait
     finally:
         release.set()
 
@@ -467,6 +473,9 @@ async def test_standard_spawn_refuses_while_the_live_bridge_folder_hangs(
 
 
 async def test_forget_on_a_hung_project_folder_is_bounded(runner_config, monkeypatch, caplog):
+    # Only the pointer-clear resolve is held here. On POSIX the bridge flock's key also
+    # resolves the folder (atomicio._lock_key), unbounded and off the loop: a real hung
+    # folder holds forget there, as docs/troubleshooting.md says.
     _fresh_prober(monkeypatch)
     config = runner_config[0]
     runner = SessionRunner(config, claude_json=runner_config[1])
