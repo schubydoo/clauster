@@ -568,8 +568,9 @@ the warning stays until the next clean stop:
 - **A second `clauster run` uses the same `state_dir`** while the service runs.
   Only one process at a time can write the baseline. The running process holds
   a lock on `task-limit-baseline.lock` in the `state_dir`.
-- **The file cannot be written.** Then the time in the text is the time of the
-  older baseline.
+- **The file cannot be written.** The older baseline stays, and the time in the
+  text is its time. If there is no older baseline, the check warns about the
+  full count.
 
 If a check has no usable baseline, it warns about the full count that the kernel
 keeps. A baseline is not usable in these cases:
