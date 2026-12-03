@@ -3501,6 +3501,27 @@ def test_the_list_shows_the_description_of_a_header_only_yaml_1_2_reads(
     assert sub.read_project_agent(tmp_path, "my-agent")["frontmatter"] == {}
 
 
+@pytest.mark.parametrize("env", ["env:\n  FOO: qv-env-value\n", "env: {FOO: qv-env-value}\n"])
+@pytest.mark.parametrize(
+    "split",
+    [
+        "x: &a:b c\n",  # refused since TASK-573; loaded with `env` masked before
+        "hint: run: now\nm:\n  k: &a:b c\n",  # the same split in the retry text
+        "hint: run: now\nm:\n  k: [a, ?b]\n",  # a flow `?` in the retry text
+        "x: [a, ?b]\n",  # a flow `?` in the written header
+        "model: a\tb\n",  # a header only the YAML 1.2 loader reads
+    ],
+)
+def test_an_unloaded_header_never_shows_an_env_value(tmp_path: Path, env: str, split: str) -> None:
+    # Review on this branch: a header that the seam refuses takes the line-by-line view,
+    # which did not know `env`, so a value the loaded view masked by its key showed.
+    text = f"---\nname: my-agent\ndescription: d\n{env}{split}---\nYou help.\n"
+    _place(tmp_path, "my-agent", text)
+    doc = sub.read_project_agent(tmp_path, "my-agent")
+    listed = sub._list_agents(sub.project_agents_dir(tmp_path), "project")
+    assert "qv-env-value" not in json.dumps(doc) + json.dumps(listed)
+
+
 def test_a_credential_url_inside_a_tab_description_is_masked(tmp_path: Path) -> None:
     # The line masks hide the credential that `redact_secrets` leaves in the middle of a
     # value. Only the password is checked, not the exact view: the TASK-572 mask of the

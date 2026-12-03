@@ -118,7 +118,7 @@ from .config_write_mcp import (
 )
 from .config_write_permissions import RECOGNIZED_MODES, is_bypass_mode
 from .config_write_settings import _orphan_sentinel_path
-from .config_write_skills import _mask_header_values, _merge_line_views
+from .config_write_skills import _mask_header_values, _masked_whole, _merge_line_views
 
 #: The directory name holding subagent files under ``.claude/`` at either scope.
 AGENTS_DIRNAME = "agents"
@@ -1916,6 +1916,11 @@ def _rewrite_values(text: str, target: dict[str, Any], *, stored: str | None) ->
     return None
 
 
+#: Text that may spell an ``env`` key, which :func:`frontmatter_view` masks by key. Wide on
+#: purpose (``environment`` matches too): a match only masks more.
+_ENV_TEXT_RE = re.compile("env", re.IGNORECASE)
+
+
 def _unloaded_header_view(header: str) -> str:
     """Return the view of a frontmatter ``header`` that the shared seam refuses.
 
@@ -1930,8 +1935,18 @@ def _unloaded_header_view(header: str) -> str:
     :func:`~clauster.config_write_skills._no_less_masked`: the result never shows text that
     the old view (the line masks alone) hid. A save cannot keep a mask in such a header
     (:func:`_keep_masked_values`).
+
+    A header that may hold an ``env`` value (the text ``env`` in any case, anywhere) has
+    every non-blank line masked whole first: :func:`frontmatter_view` masks every ``env``
+    value by its key, which the Skills view and the line masks do not know. Without this,
+    a header that loaded before and is refused now (an anchor split, TASK-573) showed its
+    ``env`` values that the loaded view masked.
     """
-    shown = cw.redact_secret_lines(_mask_header_values(header, readable=True))
+    if _ENV_TEXT_RE.search(header) is not None:
+        header_view = "".join(_masked_whole(line) for line in header.splitlines(keepends=True))
+    else:
+        header_view = _mask_header_values(header, readable=True)
+    shown = cw.redact_secret_lines(header_view)
     return _merge_line_views(header, cw.redact_secret_lines(header), shown)
 
 

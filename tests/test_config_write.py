@@ -2315,6 +2315,8 @@ def test_a_block_scalar_both_versions_refuse_stays_refused(parse, lines: str) ->
     [
         ("when: |\t\n  x\n", True),
         ("when: | \t# c\n  x\n", True),
+        ("when: |\t \n  x\n", True),
+        ("a: b\n\t\nc: d\n", False),  # a tab PyYAML refuses outside a block header
         ("when: |\tx\n  y\n", False),  # text after the tab: YAML 1.2 refuses it too
         ("when: |0\n  y\n", False),
         ("when: |\n\ty\n", False),
