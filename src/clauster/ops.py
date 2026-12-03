@@ -364,7 +364,7 @@ def run_doctor(
         checks.append(killmode)
 
     # the service task limit, its use, and forks it refused (only for a loaded unit)
-    service_tasks = _check_service_tasks()
+    service_tasks = _check_service_tasks(state_dir=config.state_dir)
     if service_tasks is not None:
         checks.append(service_tasks)
 
@@ -901,12 +901,27 @@ def _check_systemd_killmode(unit: str = "clauster.service") -> Check | None:
     )
 
 
-def _check_service_tasks(unit: str = "clauster.service") -> Check | None:
+def _refusals_since_baseline(state_dir: Path, cgroup: Path, total: int) -> tuple[int, str | None]:
+    """Return the refusals after the stored baseline of ``cgroup``, and the baseline time.
+
+    Clauster stores the baseline at a clean stop (see :func:`task_limits.finish_baselines`).
+
+    Without a usable baseline, or with a counter below it, every refusal counts as new and the
+    time is ``None``. A failure to read the baseline thus shows a warning, never hides one.
+    """
+    base = task_limits.baseline_for(state_dir, cgroup)
+    if base is None or total < base.count:
+        return total, None
+    return total - base.count, base.taken_at.strftime("%Y-%m-%d %H:%M %Z").strip()
+
+
+def _check_service_tasks(unit: str = "clauster.service", *, state_dir: Path) -> Check | None:
     """Report the service task limit, its current use, and the forks that it refused.
 
     A WARN and never a FAIL, because a refused fork can be long past. The kernel keeps the
-    count until the cgroup is recreated, usually at a reboot, and the text says so. Returns
-    None when there is no loaded unit to report on.
+    count until the cgroup is recreated, usually at a reboot. Only refusals after the baseline
+    that Clauster stored at its last clean stop warn; the text still gives the total and the
+    time of the baseline. Returns None when there is no loaded unit to report on.
     """
     systemctl = shutil.which("systemctl")
     if systemctl is None:
@@ -933,12 +948,20 @@ def _check_service_tasks(unit: str = "clauster.service") -> Check | None:
     usage = f"{unit}: {used} tasks, limit {cap}"
     cgroup = task_limits.cgroup_path(props.get("ControlGroup", ""))
     refused = task_limits.refused_forks(cgroup) if cgroup is not None else None
-    if refused:
+    if refused and cgroup is not None:
+        new, since = _refusals_since_baseline(state_dir, cgroup, refused)
+        if since is None:
+            return Check(
+                "service tasks",
+                WARN,
+                f"{usage}; the limit refused {refused} process or thread starts. The count "
+                "stays until the cgroup is recreated, usually at a reboot, so it can be old.",
+            )
         return Check(
             "service tasks",
-            WARN,
-            f"{usage}; the limit refused {refused} process or thread starts. The count stays "
-            "until the cgroup is recreated, usually at a reboot, so it can be old.",
+            WARN if new else OK,
+            f"{usage}; the limit refused {new} process or thread starts after the baseline "
+            f"of {since}, {refused} in total",
         )
     if refused == 0:
         return Check("service tasks", OK, f"{usage}; no refused process or thread starts")
@@ -968,11 +991,22 @@ def _check_bridge_task_limit(config: ClausterConfig) -> Check | None:
     if support.available:
         refused = task_limits.bridge_slice_refused()
         if refused:
+            new, since = _refusals_since_baseline(
+                config.state_dir, task_limits.bridge_slice(), refused
+            )
+            scoped = f"new bridges start in scopes, limit {limit} tasks; bridge scopes refused"
+            if since is None:
+                return Check(
+                    "bridge task limit",
+                    WARN,
+                    f"{scoped} {refused} process or thread starts since "
+                    f"{bridge_scope.BRIDGE_SLICE} started",
+                )
             return Check(
                 "bridge task limit",
-                WARN,
-                f"new bridges start in scopes, limit {limit} tasks; bridge scopes refused "
-                f"{refused} process or thread starts since {bridge_scope.BRIDGE_SLICE} started",
+                WARN if new else OK,
+                f"{scoped} {new} process or thread starts after the baseline of {since}, "
+                f"{refused} since {bridge_scope.BRIDGE_SLICE} started",
             )
         return Check("bridge task limit", OK, f"new bridges start in scopes, limit {limit} tasks")
     return Check(

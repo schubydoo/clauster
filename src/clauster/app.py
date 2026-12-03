@@ -7,9 +7,10 @@ import logging
 import re
 import secrets
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
@@ -28,6 +29,7 @@ from . import (
     login_shepherd,
     login_status,
     setup_wizard,
+    task_limits,
     usage,
 )
 from .auth import LoginThrottle
@@ -473,6 +475,18 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
         """
         await app.state.hosted.on_connected(client, history_for=_hosted_history)
 
+    async def _task_limit_baseline(step: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Run a TASK-587 baseline step off the event loop; a failure logs, never stops the app.
+
+        The baseline only helps doctor read the task-limit counters. A failed step leaves the
+        older baseline, which shows more refusals, never fewer. Returns ``None`` on failure.
+        """
+        try:
+            return await asyncio.to_thread(step, *args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - a doctor aid must not block start or stop
+            logger.warning("task-limit baseline step %s failed: %s", step.__name__, exc)
+            return None
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         """Start the poll loop and hosted daemon on startup; detach from both on shutdown.
@@ -481,6 +495,9 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
         it only detaches, cancels the poll task, reaps the login shepherd, and disposes
         the DB connection pool.
         """
+        # TASK-587: become the one writer of the refused-fork baseline for this state dir.
+        # Linux only. A start never writes the baseline; a clean stop does.
+        baseline_writer = await _task_limit_baseline(task_limits.claim_baseline, config.state_dir)
         await runner.start_poll_loop()  # rediscover running bridges + begin polling
         # #1663: keep the one-file build's unpacked files out of an age-based temp
         # cleanup. Nothing to do (no task) for a source, PyPI or Docker install.
@@ -526,6 +543,18 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
                 await daemon.aclose()  # drop our connection; leave the daemon running
             await runner.shutdown()  # cancel poll task; leave bridges running (survive re-exec)
             runner.persistence.dispose()  # close the DB engine's connection pool
+            # TASK-587: last, so a shutdown that fails earlier stores nothing and the next
+            # start keeps the older baseline. The lock goes with the process either way.
+            # Store only for a clean stop of a server that bound its port. uvicorn runs this
+            # shutdown also after a failed bind (``started`` stays False), and an exception
+            # that ends its loop reaches here without a stop request (``should_exit`` False).
+            # Under a TestClient there is no uvicorn server.
+            server = app.state.uvicorn_server
+            clean = server is None or (
+                bool(getattr(server, "started", False))
+                and bool(getattr(server, "should_exit", False))
+            )
+            await _task_limit_baseline(task_limits.finish_baselines, baseline_writer, store=clean)
 
     # OpenAPI docs (#302): off by default (explicit, not the FastAPI implicit
     # default) — `/docs` + `/openapi.json` simply aren't registered as routes

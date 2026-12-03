@@ -278,6 +278,19 @@ def _reset_nvm_bin_dir_cache():
 
 
 @pytest.fixture(autouse=True)
+def _no_host_task_limit_cgroups(monkeypatch):
+    """Keep the app lifespan's task-limit baseline (TASK-587) off the host's real cgroups.
+
+    On Linux every ``create_app`` lifespan would otherwise read the test process's own
+    cgroup and the real ``clauster_bridges.slice``. Tests that exercise ``own_cgroups``
+    keep a reference to the real function and run it against fake roots.
+    """
+    from clauster import task_limits
+
+    monkeypatch.setattr(task_limits, "own_cgroups", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _reset_atomicio_lock_dir():
     """Reset atomicio's process-wide cross-process lock-dir state around each test.
 
