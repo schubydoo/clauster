@@ -262,6 +262,23 @@ def test_open_capture_fd_closes_the_fd_when_the_header_write_fails(monkeypatch, 
     assert len(closed) == 1
 
 
+def test_open_capture_fd_refuses_a_short_header_write(monkeypatch, tmp_path):
+    # A partial header would show in error_detail and never match the trim's check.
+    monkeypatch.setattr(bridge_launch.os, "write", lambda _fd, data: len(data) - 1)
+    with pytest.raises(OSError, match="header"):
+        bridge_launch.open_capture_fd(tmp_path / "b.stderr.log")
+
+
+def test_open_capture_fd_never_empties_an_existing_file(tmp_path, small_cap):
+    # Stems are unique per spawn, so this does not happen. If it did, both OSes keep the old
+    # content, the header lands after it, and the trim leaves that file alone (fail safe).
+    path = tmp_path / "b.stderr.log"
+    path.write_bytes(b"older\n" * _CAP)
+    os.close(bridge_launch.open_capture_fd(path))
+    assert path.read_bytes().startswith(b"older\n")
+    assert bridge_launch.trim_capture_log(path) is False
+
+
 # ----- the runner's per-instance cap ----------------------------------------
 
 

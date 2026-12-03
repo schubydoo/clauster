@@ -76,8 +76,8 @@ def _append_fd(path: Path, *, create: bool) -> int:
     POSIX gets this from ``O_APPEND``, which a child that inherits the descriptor shares. On
     Windows, the C runtime only emulates ``O_APPEND`` in the process that opened the file, so
     the handle is opened with ``FILE_APPEND_DATA`` and without ``FILE_WRITE_DATA``: the OS then
-    appends every write, also a child's. ``create`` makes (and on POSIX empties) the file;
-    without it a missing file raises ``FileNotFoundError``.
+    appends every write, also a child's. ``create`` makes a missing file, and keeps an existing
+    one as it is on both OSes; without it a missing file raises ``FileNotFoundError``.
     """
     if sys.platform == "win32":
         import _winapi
@@ -99,7 +99,7 @@ def _append_fd(path: Path, *, create: bool) -> int:
             raise
     flags = os.O_WRONLY | os.O_APPEND
     if create:
-        flags |= os.O_CREAT | os.O_TRUNC
+        flags |= os.O_CREAT
     return os.open(path, flags, 0o666)
 
 
@@ -109,11 +109,14 @@ def open_capture_fd(path: Path) -> int:
     :func:`trim_capture_log` cuts the file while the detached bridge still holds it open. Only
     an append-only descriptor then writes after the cut. A plain one keeps writing at its old
     offset, so the file grows back to its old size with a hole or zeros in front. Each spawn has
-    a unique log stem, so the file is new.
+    a unique log stem, so the file is new. If it were not, the header would land after the old
+    content and the trim would leave that file alone, which fails safe.
     """
     fd = _append_fd(path, create=True)
     try:
-        os.write(fd, CAPTURE_HEADER)
+        if os.write(fd, CAPTURE_HEADER) != len(CAPTURE_HEADER):
+            # A short write (disk full) leaves a partial header: fail the spawn cleanly.
+            raise OSError("could not write the stderr-log header")
     except OSError:
         os.close(fd)
         raise
@@ -137,8 +140,9 @@ def trim_capture_log(path: Path) -> bool:
     if not head.startswith(CAPTURE_HEADER):
         return False
     # Cut where an earlier trim's note starts, so notes do not stack, or else at a line end,
-    # so the kept head ends with no half line, escape, or credential id. The header ends with
-    # a line end, so the cut never removes it.
+    # so the kept head ends with no half line, escape, or credential id. (Output the bridge
+    # appends between a cut and its note can still leave a short fragment before that note.)
+    # The header ends with a line end, so the cut never removes it.
     keep = head.find(_TRIM_NOTE_PREFIX, len(CAPTURE_HEADER))
     if keep == -1:
         keep = head.rfind(b"\n") + 1

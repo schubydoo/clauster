@@ -426,7 +426,8 @@ over a WebSocket to the dashboard's live log view.
   `<label>-<timestamp>-<seq>.stderr.log`. When the file passes a fixed 1 MiB,
   the next poll cuts it back: Clauster keeps the full lines of the first 64 KiB
   and adds a note, and the bridge writes its newer output after the note. The
-  poll does not cut the file while the bridge is still starting.
+  poll does not cut the file while this Clauster's spawn or startup watch still
+  owns the bridge.
   `clauster logs <instance>` reads a dead bridge's log too, so you do not
   have to find the file yourself — see [reading a stopped or crashed bridge's
   log](reference/cli.md#reading-a-stopped-or-crashed-bridges-log).
