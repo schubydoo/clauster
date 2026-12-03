@@ -378,9 +378,10 @@ def test_adoptable_skips_a_hung_bridge_cwd(runner_config, tmp_path, monkeypatch,
     grouped = runner.external_sessions_by_project()
     monkeypatch.setattr(runner, "external_sessions_by_project", lambda: grouped)
     if side == "project folder":
-        # Another spelling of alpha: only the missing project answer can refuse it.
-        (alpha / "sub").mkdir()
-        cwd["path"] = alpha / "sub" / ".."
+        # Another spelling of alpha: only the missing project answer can refuse it. Not
+        # lexically under alpha, so no probe order lets the prober skip it as stuck.
+        (alpha.parent / "x").mkdir()
+        cwd["path"] = alpha.parent / "x" / ".." / "alpha"
         assert runner.adoptable_external_projects() == {"alpha"}
     held = {alpha} if side == "project folder" else {cwd["path"]}
     release, calls = _hold(monkeypatch, type(hung), "resolve", held)

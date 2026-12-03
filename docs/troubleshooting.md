@@ -507,9 +507,9 @@ The same bound applies to these cases:
   not answer. A standard **Start** or **Resume** and an **Adopt** for that project
   then fail with `did not answer (a hung mount?); try again when it answers`.
   Clauster does not start a second bridge beside the live one. On Linux and macOS,
-  the previous item applies instead when that folder is the project folder and it
-  hung before the action started.
-- Each folder that does not answer holds all of Clauster, `/healthz` included, for
+  the previous item applies instead when the project folder hung before the action
+  started.
+- Each folder that does not answer can hold all of Clauster, `/healthz` included, for
   up to 1 second the first time Clauster meets it. Two session folders under the
   same hung mount count as two folders. If many folders hang at the same time,
   Clauster can pause for that many seconds once.
