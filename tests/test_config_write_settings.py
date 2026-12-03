@@ -1700,6 +1700,31 @@ def test_non_string_url_compares_by_exact_json_text(tmp_path: Path) -> None:
         cws.write_project_settings(tmp_path, view, h)
 
 
+def test_url_that_holds_a_mask_with_its_clear_part_changed_is_refused(tmp_path: Path) -> None:
+    stored = {"a": {"url": ["https://a.example/", "${TOKEN}"], "apiKey": "sk-OLD"}}
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    view["M"]["a"]["url"][0] = "https://evil.example/"
+    with pytest.raises(cw.InvalidCandidateError, match="a url changed"):
+        cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == {"M": stored}
+
+
+def test_list_element_url_must_already_be_in_the_same_stored_list(tmp_path: Path) -> None:
+    # The text of the new url is stored elsewhere in the key, but not in this list, so it
+    # is a new url beside the list's mask.
+    stored = {
+        "inner": [{"apiKey": "sk-OLD"}, {"url": "https://a.example/"}],
+        "elsewhere": {"url": "https://other.example/"},
+    }
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    view["M"]["inner"][1] = {"url": "https://other.example/"}
+    with pytest.raises(cw.InvalidCandidateError, match=r"^M\.inner: a url changed"):
+        cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == {"M": stored}
+
+
 def test_url_that_holds_a_mask_resent_unchanged_keeps_its_neighbors(tmp_path: Path) -> None:
     # A url that is a list with a masked element is unchanged apart from its mask.
     stored = {"a": {"url": ["https://a.example/", "${TOKEN}"], "n": 1}}

@@ -1265,9 +1265,10 @@ def _url_values(value: Any) -> list[str]:
 def _url_moved(incoming: dict[str, Any], held: dict[str, Any]) -> bool:
     """Whether the ``url`` of ``incoming`` was added, removed or changed against ``held``.
 
-    Compared as canonical JSON text, so ``1``, ``1.0`` and ``true`` differ. A url that holds
-    a mask (the whole url, or a masked part of a url that is a list or an object) keeps the
-    stored url only when it is unchanged apart from its masks.
+    A url with no mask is compared as canonical JSON text, so ``1``, ``1.0`` and ``true``
+    differ. A url that holds a mask (the whole url, or a masked part of a url that is a list
+    or an object) keeps the stored url only when :func:`_unchanged_but_masks` says it is
+    unchanged apart from its masks; that check compares scalars with ``==``.
     """
     if "url" not in incoming or "url" not in held:
         return ("url" in incoming) != ("url" in held)
