@@ -240,6 +240,19 @@ jobs:
             echo "| $MATRIX_OS | $PYTHON_VERSION | $cpus | ${dur}s | $([ "$rc" -eq 0 ] && echo pass || echo FAIL) |"
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      # The codecov-action uploader checks its own signature with gpg and exits before
+      # the upload when gpg is missing. GitHub's macOS image has gpg, the self-hosted Mac
+      # VM image does not, so install it there. Never set skip_validation instead: that
+      # drops the signature check.
+      - name: Install gpg for the Codecov uploader (self-hosted Mac only)
+        if: ${{ !cancelled() && runner.environment == 'self-hosted' && runner.os == 'macOS' }}
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          /opt/homebrew/bin/brew install --quiet gnupg
+          echo /opt/homebrew/bin >> "$GITHUB_PATH"
       # Upload coverage from EVERY cell, tagged with its OS as a Codecov flag
       # (Linux/macOS/Windows), so coverage is broken out per platform — the axis
       # where clauster actually varies (74 sys.platform branches; zero version
