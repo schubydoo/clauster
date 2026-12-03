@@ -127,6 +127,7 @@ Only the non-owned top-level keys are ever written; ``permissions``/``autoMode``
 
 from __future__ import annotations
 
+import bisect
 import json
 from pathlib import Path
 from typing import Any
@@ -1180,6 +1181,182 @@ def _reject_orphan_sentinels(incoming: dict[str, Any], stored: dict[str, Any]) -
             _reject_masks_sent_to_a_new_url(incoming[key], stored.get(key), key)
 
 
+def _reject_masks_beside_moved_urls(
+    incoming: dict[str, Any], stored: dict[str, Any], *, raw: dict[str, Any]
+) -> None:
+    """Refuse (422) a mask kept beside a changed ``url`` in any key but the marketplace keys.
+
+    See :func:`_bind_masks_to_urls` (TASK-571). ``stored`` is the aligned view that the
+    other checks use, and ``raw`` the stored partition before :func:`_align_masked_lists`.
+    """
+    marketplace_keys = {cwp.EXTRA_MARKETPLACES_KEY, cwp.EXTRA_MARKETPLACES_ALIAS_KEY}
+    for key in sorted(incoming.keys() - marketplace_keys):
+        _bind_masks_to_urls(
+            incoming[key], stored.get(key), raw.get(key), key, index=_UrlIndex(raw.get(key))
+        )
+
+
+class _UrlIndex:
+    """Answer "is this url text under this stored list?" with one walk of the stored value.
+
+    Built on the first question, in one pre-order walk of ``root``: each list gets the span
+    of pre-order positions of the nodes below it, and each url text the sorted positions of
+    the dicts that hold it. A question is then a binary search, so nested lists do not walk
+    the same nodes again (TASK-502). ``root`` must stay alive while the index is used, since
+    lists are keyed by ``id``. A list outside ``root`` holds no url text here.
+    """
+
+    def __init__(self, root: Any) -> None:
+        """Keep ``root``; the walk waits for the first question."""
+        self._root = root
+        self._span: dict[int, tuple[int, int]] | None = None
+        self._at: dict[str, list[int]] = {}
+
+    def _build(self) -> dict[int, tuple[int, int]]:
+        """Walk ``root`` once and record each list's span and each url text's positions."""
+        span: dict[int, tuple[int, int]] = {}
+        order = 0
+        stack: list[tuple[Any, bool]] = [(self._root, False)]
+        while stack:
+            node, done = stack.pop()
+            if done:
+                span[id(node)] = (span[id(node)][0], order)
+                continue
+            children: list[Any] = []
+            if isinstance(node, dict):
+                if "url" in node:
+                    self._at.setdefault(_canonical(node["url"]), []).append(order)
+                children = list(node.values())
+            elif isinstance(node, list):
+                span[id(node)] = (order, order)
+                stack.append((node, True))
+                children = node
+            order += 1
+            stack.extend((child, False) for child in reversed(children))
+        return span
+
+    def under(self, container: Any, text: str) -> bool:
+        """Whether a ``url`` with this text sits anywhere under the stored list ``container``."""
+        if self._span is None:
+            self._span = self._build()
+        span = self._span.get(id(container))
+        positions = self._at.get(text, [])
+        if span is None or not positions:
+            return False
+        i = bisect.bisect_left(positions, span[0])
+        return i < len(positions) and positions[i] < span[1]
+
+
+def _url_values(value: Any) -> list[str]:
+    """Return the text of every ``url`` value under ``value``, at any depth, in one walk."""
+    found: list[str] = []
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if "url" in node:
+                found.append(_canonical(node["url"]))
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return found
+
+
+def _url_moved(incoming: dict[str, Any], held: dict[str, Any]) -> bool:
+    """Whether the ``url`` of ``incoming`` was added, removed or changed against ``held``.
+
+    Compared as canonical JSON text, so ``1``, ``1.0`` and ``true`` differ. A url that holds
+    a mask (the whole url, or a masked part of a url that is a list or an object) keeps the
+    stored url only when it is unchanged apart from its masks.
+    """
+    if "url" not in incoming or "url" not in held:
+        return ("url" in incoming) != ("url" in held)
+    url = incoming["url"]
+    if _has_sentinel(url):
+        return not _unchanged_but_masks(url, held["url"])
+    return _canonical(url) != _canonical(held["url"])
+
+
+def _bind_masks_to_urls(
+    incoming: Any, stored: Any, raw: Any, path: str, *, index: _UrlIndex
+) -> tuple[bool, bool, bool]:
+    """Refuse (422) a mask kept while a ``url`` beside it changes, outside the marketplace keys.
+
+    The marketplace keys have their own rule (:func:`_reject_masks_sent_to_a_new_url`).
+    Any other key can hold an entry such as ``{"url": ..., "apiKey": ...}``: the read view
+    masks ``apiKey``, and a save that changes ``url`` but resends the mask would write the
+    stored secret next to a url it was not set for (TASK-571). Each mask is bound to the
+    nearest dict or list above it that holds a ``url`` at any depth. If any ``url`` under
+    that container changed, was added, or was removed, the write is refused whole and the
+    operator retypes the value. The comparison is the exact text, for the reason that rule
+    gives. A ``url`` that is itself the mask was resent unchanged. ``path`` is the value of
+    one top-level key, so the top level is never a binding container: a mask there (``env``,
+    a credential helper) is not tied to an unrelated url elsewhere in the file. Only a key
+    named ``url`` counts, as for the marketplace keys.
+
+    ``stored`` is the view that :func:`_align_masked_lists` built and ``raw`` the stored
+    value before that. An aligned list element is ``None`` where the incoming element holds
+    no mask and reads as no stored element (an edited or a new element). Such an element
+    keeps no stored value, so its urls count as moved only when the stored list (``raw``)
+    has no url with the same text (``index``, built once for the top-level value): an edit
+    of another field does not refuse the masks of its neighbors. An element removed from
+    such a list does not count as a removed url, because no stored value goes anywhere
+    with it (as on the marketplace keys).
+
+    Returns ``(holds_url, url_moved, loose_mask)`` for ``incoming``: a loose mask has no
+    container with a url between it and ``incoming``. Each incoming node is visited once,
+    each stored subtree that ``incoming`` no longer has is walked once, and ``index`` walks
+    the stored value once (TASK-502).
+    """
+    if incoming == cw.REDACTION_SENTINEL:
+        return False, False, True
+    if not isinstance(incoming, dict | list):
+        # A scalar where the stored value held a url: that url is gone.
+        dropped = bool(_url_values(stored))
+        return dropped, dropped, False
+    if isinstance(incoming, dict):
+        held = stored if isinstance(stored, dict) else {}
+        raw_held = raw if isinstance(raw, dict) else {}
+        pairs: Any = ((k, v, held.get(k), raw_held.get(k)) for k, v in incoming.items())
+        gone: list[Any] = [v for k, v in held.items() if k not in incoming]
+        holds = "url" in incoming or "url" in held
+        moved = _url_moved(incoming, held)
+    else:
+        held_list = stored if isinstance(stored, list) else []
+        subs = [held_list[i] if i < len(held_list) else None for i in range(len(incoming))]
+        # Below this list nothing was aligned, so an element's stored value is also its raw.
+        pairs = ((i, v, sub, sub) for i, (v, sub) in enumerate(zip(incoming, subs, strict=True)))
+        gone = held_list[len(incoming) :]
+        holds = moved = False
+    if isinstance(stored, dict | list) and not isinstance(incoming, type(stored)):
+        gone = [stored]  # a stored value of another type is gone whole
+    if any(_url_values(value) for value in gone):
+        holds = moved = True
+    loose = False
+    for k, v, sub, raw_sub in pairs:
+        # An edited or a new element with no mask (see above): match its urls by text. The
+        # mask test is defensive only: the orphan check already refused a mask with no
+        # stored element behind it.
+        if isinstance(incoming, list) and sub is None and not _has_sentinel(v):
+            urls = _url_values(v)
+            if urls:
+                holds = True
+                moved = moved or any(not index.under(raw, url) for url in urls)
+            continue
+        sub_holds, sub_moved, sub_loose = _bind_masks_to_urls(
+            v, sub, raw_sub, f"{path}.{k}", index=index
+        )
+        holds, moved, loose = holds or sub_holds, moved or sub_moved, loose or sub_loose
+    if holds:
+        if loose and moved:
+            raise cw.InvalidCandidateError(
+                f"{path}: a url changed, so the masked values beside it cannot be kept; "
+                "retype each masked value for the new url"
+            )
+        loose = False
+    return holds, moved, loose
+
+
 def _partly_masked(value: Any) -> bool:
     """Whether ``value`` is a string that holds the sentinel but is not the sentinel."""
     return (
@@ -1370,13 +1547,13 @@ def _locked_write_misc(
         elif cw.hash_bytes(current_bytes) != expected_hash:
             raise cw.StaleConfigWriteError("config file changed on disk since it was loaded")
         current = cw.load_settings_json_obj(current_bytes)
+        raw_misc = _misc_view(current)
         # TASK-473: a list that holds a mask is matched by entry, not position, where
         # every masked entry can be told apart. Every check below runs against that view.
-        stored_misc = _align_masked_lists(
-            incoming, _misc_view(current), _redact_misc(_misc_view(current))
-        )
+        stored_misc = _align_masked_lists(incoming, raw_misc, _redact_misc(raw_misc))
         restored = _restore_marketplace_urls(incoming, stored_misc)
         _reject_orphan_sentinels(restored, stored_misc)
+        _reject_masks_beside_moved_urls(restored, stored_misc, raw=raw_misc)
         merged_misc = cw.merge_redacted(restored, stored_misc)
         # TASK-491: warn (never refuse) about what Claude Code will not read at `scope`.
         warn_values_not_read(merged_misc, scope)

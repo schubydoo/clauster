@@ -1331,6 +1331,25 @@ def update_claude_json_or_invalid(claude_json: Path, apply: Callable[[dict], obj
         raise InvalidCandidateError(str(exc)) from exc
 
 
+def require_claude_json_parseable(claude_json: Path) -> None:
+    """Refuse (422) a ``claude`` CLI run while ``claude_json`` exists but Clauster refuses it.
+
+    The CLI saves the whole ``~/.claude.json`` again, whatever scope its verb targets, and
+    it saves a number that it cannot hold (``1e400``, ``Infinity``, ``NaN``) as ``null``, so
+    that value is lost (TASK-583). Clauster's own writers refuse such a file
+    (:func:`update_claude_json_or_invalid`). This runs the same read before a spawn and
+    writes nothing, so the file stays byte-identical. A missing file passes. A path that is
+    not a readable file (:data:`UNREADABLE_PATH_ERRORS`) raises a plain
+    :class:`ConfigWriteError` (→ 400) naming only the basename, as :func:`read_config_bytes`
+    does. The check and the spawn are two steps: a change made to the file between them is
+    not seen.
+    """
+    try:
+        update_claude_json_or_invalid(claude_json, lambda _data: False)
+    except UNREADABLE_PATH_ERRORS:
+        raise ConfigWriteError(f"cannot read {claude_json.name}: it is unreadable") from None
+
+
 def write_subtree(claude_json: Path, subtree_key: str, mutate: Callable[[Any], Any]) -> None:
     """Locked read → set **only** ``subtree_key`` → atomic replace of ``claude_json``.
 

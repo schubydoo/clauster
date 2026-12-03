@@ -283,7 +283,10 @@ The writer changes `~/.claude.json` only when the file is missing or parses as a
 object that holds no `Infinity`, `NaN` or number too large for a double-precision
 float (such as `1e400`). If the file exists but does not parse, or holds such a number,
 every write stops with an error and the file stays byte-identical. A write that would
-add such a number stops the same way, so Clauster never writes one.
+add such a number stops the same way, so Clauster never writes one. Before a
+config-write runs the `claude mcp` CLI, which saves the whole file again and writes
+such a number as `null`, Clauster reads the file the same way and stops with the same
+error.
 Clauster does not replace a file that it cannot read with only the keys it sets. See [Troubleshooting](troubleshooting.md#claudejson-exists-but-is-not-a-valid-json-object)
 for the repair.
 

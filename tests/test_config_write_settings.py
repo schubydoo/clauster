@@ -1471,6 +1471,246 @@ def test_marketplace_url_change_without_masks_is_accepted(tmp_path: Path) -> Non
     assert _on_disk(tmp_path)["extraKnownMarketplaces"] == moved
 
 
+_KEYED = {"a": {"url": "https://old.example/x", "apiKey": "sk-OLD"}}
+
+
+def _move_url(entry: dict) -> None:
+    entry["url"] = "https://new.example/x"
+
+
+def _drop_url(entry: dict) -> None:
+    del entry["url"]
+
+
+@pytest.mark.parametrize(
+    ("stored", "edit"),
+    [
+        pytest.param(_KEYED, lambda v: _move_url(v["a"]), id="url-changed"),
+        pytest.param(_KEYED, lambda v: _drop_url(v["a"]), id="url-removed"),
+        pytest.param({"a": {"apiKey": "sk-OLD"}}, lambda v: _move_url(v["a"]), id="url-added"),
+        pytest.param(
+            {"a": {"url": "https://old.example/x", "headers": {"Authorization": "Bearer sk"}}},
+            lambda v: _move_url(v["a"]),
+            id="mask-one-level-below",
+        ),
+        pytest.param(
+            {"a": {"conn": {"url": "https://old.example/x"}, "token": "sk-OLD"}},
+            lambda v: _move_url(v["a"]["conn"]),
+            id="url-one-level-below",
+        ),
+        pytest.param(
+            {"a": {"conn": {"url": "https://old.example/x"}, "token": "sk-OLD"}},
+            lambda v: v["a"].update(conn="direct"),
+            id="url-holder-replaced",
+        ),
+        pytest.param(
+            {"a": {"conn": {"url": "https://old.example/x"}, "token": "sk-OLD"}},
+            lambda v: v["a"].pop("conn"),
+            id="url-holder-deleted",
+        ),
+        pytest.param(
+            {"a": {"conn": [{"url": "https://old.example/x"}], "token": "sk-OLD"}},
+            lambda v: v["a"].update(conn={"kind": "direct"}),
+            id="url-holder-type-changed",
+        ),
+        pytest.param(
+            {
+                "a": {
+                    "servers": [{"url": "https://s1.example/x"}, {"url": "https://s2.example/x"}],
+                    "token": "sk-OLD",
+                }
+            },
+            lambda v: v["a"]["servers"].pop(),
+            id="unmasked-list-shrunk-beside-a-mask",
+        ),
+        pytest.param(
+            [{"url": "https://old.example/x", "name": "x"}, {"apiKey": "sk-OLD"}],
+            lambda v: _move_url(v[0]),
+            id="list-element-url-beside-a-masked-element",
+        ),
+        pytest.param(
+            {"url": "https://old.example/x", "token": "sk-OLD"},
+            _move_url,
+            id="top-level-value",
+        ),
+    ],
+)
+def test_keyed_object_url_change_refuses_masked_values(tmp_path: Path, stored, edit) -> None:
+    # TASK-571: outside the two marketplace keys, a mask kept beside a changed url wrote
+    # the stored secret next to the new url. Refuse the write whole; nothing changes.
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    assert cw.REDACTION_SENTINEL in json.dumps(view["M"])
+    edit(view["M"])
+    with pytest.raises(cw.InvalidCandidateError, match="a url changed"):
+        cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == {"M": stored}
+
+
+def test_keyed_object_url_unchanged_keeps_masked_value(tmp_path: Path) -> None:
+    h = _store(tmp_path, {"M": _KEYED})
+    view = cws.read_project_settings(tmp_path)[0]
+    view["M"]["a"]["timeout"] = 5
+    cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == {"M": {"a": {**_KEYED["a"], "timeout": 5}}}
+
+
+def test_keyed_object_url_change_with_retyped_secret_is_accepted(tmp_path: Path) -> None:
+    h = _store(tmp_path, {"M": _KEYED})
+    moved = {"a": {"url": "https://new.example/x", "apiKey": "sk-NEW"}}
+    cws.write_project_settings(tmp_path, {"M": moved}, h)
+    assert _on_disk(tmp_path) == {"M": moved}
+
+
+def test_keyed_object_url_change_leaves_a_sibling_entry_mask_alone(tmp_path: Path) -> None:
+    # Each mask binds to the nearest entry that holds a url: entry `b` moving does not
+    # refuse the mask of entry `a`, whose own url is unchanged.
+    stored = {**_KEYED, "b": {"url": "https://b.example/x", "name": "b"}}
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    view["M"]["b"]["url"] = "https://b2.example/x"
+    cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path)["M"] == {**_KEYED, "b": {"url": "https://b2.example/x", "name": "b"}}
+
+
+def test_list_element_edit_that_keeps_its_url_keeps_a_neighbor_mask(tmp_path: Path) -> None:
+    # The masked element binds by identity (TASK-473), so the edited one aligns to no stored
+    # element. Its url is matched by text against the stored list, so an edit of another
+    # field is not read as a new url.
+    stored = [{"url": "https://a.example/x", "name": "x"}, {"apiKey": "sk-OLD"}]
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    view["M"][0]["name"] = "y"
+    cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path)["M"] == [{"url": "https://a.example/x", "name": "y"}, stored[1]]
+
+
+def test_masked_credential_url_resent_unchanged_keeps_url_and_token(tmp_path: Path) -> None:
+    # A url with a password reads back as the mask; resent, it keeps the stored url, so it
+    # has not moved and the token beside it is kept too.
+    stored = {"a": {"url": "https://bot:pw@old.example/x", "token": "sk-OLD"}}
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    assert view["M"]["a"]["url"] == cw.REDACTION_SENTINEL
+    view["M"]["a"]["timeout"] = 5
+    cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path)["M"] == {"a": {**stored["a"], "timeout": 5}}
+
+
+def test_mask_without_its_own_url_binds_to_the_map_that_holds_one(tmp_path: Path) -> None:
+    # A design boundary, pinned: the mask of p1 has no url on its own path, so it binds to
+    # the nearest container that holds one, the map. A url change in p2 then refuses it.
+    # Over-refusal costs a retype; a narrower rule would miss {"conn": {"url"}, "token"}.
+    stored = {"p1": {"options": {"apiKey": "sk-OLD"}}, "p2": {"options": {"url": "https://a/"}}}
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    view["M"]["p2"]["options"]["url"] = "https://b/"
+    with pytest.raises(cw.InvalidCandidateError, match=r"^M: a url changed"):
+        cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == {"M": stored}
+
+
+def test_top_level_mask_is_not_bound_to_a_url_in_another_key(tmp_path: Path) -> None:
+    # `env` is masked whole on read; the file's top level is never a binding container.
+    h = _store(tmp_path, {"env": {"K": "v"}, "M": {"url": "https://old.example/x"}})
+    view = cws.read_project_settings(tmp_path)[0]
+    view["M"]["url"] = "https://new.example/x"
+    cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == {"env": {"K": "v"}, "M": {"url": "https://new.example/x"}}
+
+
+def test_list_entry_url_change_with_a_mask_is_refused(tmp_path: Path) -> None:
+    # TASK-571 AC: pins the existing refusal of a list entry (_orphan_sentinel_path). The
+    # changed entry no longer reads as its stored entry, so the mask cannot be bound.
+    stored = [{"url": "https://old.example/x", "apiKey": "sk-OLD"}]
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    view["M"][0]["url"] = "https://new.example/x"
+    with pytest.raises(cw.InvalidCandidateError, match=r"M\.0 holds a masked value"):
+        cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == {"M": stored}
+
+
+def test_url_binding_walk_is_linear(tmp_path: Path, monkeypatch) -> None:
+    # TASK-502 rule: one visit per node, not one per container above it. The depth stays
+    # under MAX_NESTING_DEPTH, which the validator enforces first.
+    depth = cw.MAX_NESTING_DEPTH - 4
+    stored: dict = {"url": "https://old.example/x", "apiKey": "sk-OLD"}
+    for _ in range(depth):
+        stored = {"n": stored}
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    calls = {"bind": 0, "walk": 0}
+    real_bind, real_walk = cws._bind_masks_to_urls, cws._url_values
+
+    def counting_bind(*args, **kwargs):
+        calls["bind"] += 1
+        return real_bind(*args, **kwargs)
+
+    def counting_walk(*args):
+        calls["walk"] += 1
+        return real_walk(*args)
+
+    monkeypatch.setattr(cws, "_bind_masks_to_urls", counting_bind)
+    monkeypatch.setattr(cws, "_url_values", counting_walk)
+    cws.write_project_settings(tmp_path, view, h)
+    assert calls["bind"] <= depth + 3
+    # A subtree walk runs only for a scalar or a removed value, never once per container.
+    assert calls["walk"] <= 2
+
+
+def test_url_text_lookup_in_nested_lists_walks_each_stored_node_once(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Each level is a list that gets a new element with a url, so each level asks whether
+    # that url text is in its stored list. The stored urls at the bottom must be read once
+    # in all, not once per list above them (TASK-502).
+    levels, width = 25, 200
+    stored: list = [{"url": f"https://s.example/{i}"} for i in range(width)]
+    for _ in range(levels):
+        stored = [{"n": stored}]
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    node = view["M"]
+    while True:
+        node.append({"url": "https://s.example/0"})
+        if "n" not in node[0]:
+            break
+        node = node[0]["n"]
+    calls = {"n": 0}
+    real = cws._canonical
+
+    def counting(value):
+        calls["n"] += 1
+        return real(value)
+
+    monkeypatch.setattr(cws, "_canonical", counting)
+    cws.write_project_settings(tmp_path, view, h)
+    # Per stored url: two for its own compare and one for the index; one per new url. A
+    # walk per list would be about levels * width.
+    assert calls["n"] <= 3 * width + 2 * (levels + 1)
+
+
+def test_non_string_url_compares_by_exact_json_text(tmp_path: Path) -> None:
+    # `1 == True` in Python, but they are different JSON values, so the url moved.
+    h = _store(tmp_path, {"M": {"a": {"url": 1, "apiKey": "sk-OLD"}}})
+    view = cws.read_project_settings(tmp_path)[0]
+    view["M"]["a"]["url"] = True
+    with pytest.raises(cw.InvalidCandidateError, match="a url changed"):
+        cws.write_project_settings(tmp_path, view, h)
+
+
+def test_url_that_holds_a_mask_resent_unchanged_keeps_its_neighbors(tmp_path: Path) -> None:
+    # A url that is a list with a masked element is unchanged apart from its mask.
+    stored = {"a": {"url": ["https://a.example/", "${TOKEN}"], "n": 1}}
+    h = _store(tmp_path, {"M": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    assert view["M"]["a"]["url"][1] == cw.REDACTION_SENTINEL
+    view["M"]["a"]["n"] = 2
+    cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path)["M"] == {"a": {**stored["a"], "n": 2}}
+
+
 def test_marketplace_moved_to_alias_with_masks_is_rejected(tmp_path: Path) -> None:
     h = _store(tmp_path, {"extraKnownMarketplaces": _HOSTED})
     view = cws.read_project_settings(tmp_path)[0]["extraKnownMarketplaces"]

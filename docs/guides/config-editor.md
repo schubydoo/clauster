@@ -522,6 +522,32 @@ as another one cannot be matched. Then the list must keep its length, and each
 mask must stay in its place. All masks look the same, so to change one masked
 entry of such a list, type the real value of every masked entry in that list.
 
+A masked value stays bound to the `url` beside it. Clauster binds each mask to
+the nearest object or list above it that holds a `url` key, at any depth. For
+example, in `{"a": {"url": "...", "apiKey": "********"}}` the mask of `apiKey` is
+bound to `a`. If you change, add or remove a `url` in that object or list while
+it still holds a mask, the save is refused (`422`, "a url changed") and the
+file is not changed. Any change to the text counts. This stops the stored value
+from going to a new host. Type each masked value again, then save. The top level
+of the file is not such an object, so an `env` mask is not bound to a `url` in
+another key. The marketplace keys keep their own rule, described in
+[Plugins and marketplaces](#plugins-and-marketplaces).
+
+The rule has these limits:
+
+- Only a key named exactly `url` counts. A mask is not bound to `baseUrl`,
+  `endpoint` or a URL in a list of strings. In `env`, a mask is not bound to a
+  variable such as `ANTHROPIC_BASE_URL`, so if you change that variable, the
+  masked `ANTHROPIC_AUTH_TOKEN` keeps its stored value. Type the token again when
+  you change the URL it is sent to.
+- A mask with no `url` on its own path binds to the nearest object or list above
+  it that holds one. For example, in `{"p1": {"apiKey": "********"}, "p2": {"url": "..."}}`
+  the mask is bound to the whole object, so a change to the `url` of `p2` refuses
+  the save until you type the value of `p1` again.
+- In a list that holds a mask, you can edit or delete an element that has no
+  mask. An edited element counts as a changed `url` only when its `url` text is
+  not in the stored list.
+
 The [settings reference](https://code.claude.com/docs/en/settings-reference)
 gives each key a scope. Claude Code reads some keys only from user settings,
 only from user and local settings, only from managed settings, or only from

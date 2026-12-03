@@ -1960,3 +1960,104 @@ def test_route_server_edit_with_masked_value_keeps_stored_and_skips_cli(
     assert not argv_file.exists()  # no `claude mcp` spawn carried a sentinel
     on_disk = json.loads(mcp_json.read_text(encoding="utf-8"))["mcpServers"]["srv"]
     assert on_disk == {**stored, "timeout": 120000}
+
+
+# --- TASK-583: no `claude mcp` spawn over a ~/.claude.json the CLI would rewrite ---------
+
+# Each literal is one the reader refuses: Python reads it as a float that JSON cannot hold,
+# and the real CLI saved such a value back as `null` (seen in the 1.6 sandbox for `1e400`).
+_UNWRITABLE_NUMBERS = ["1e400", "-1e400", "Infinity", "NaN"]
+
+_SCOPE_BODIES = {
+    "user": {"scope": "user", "confirm": cw.USER_SCOPE_TOKEN},
+    "local": {"scope": "local", "project": "alpha", "confirm": "alpha (local)"},
+    "project": {"scope": "project", "project": "alpha", "confirm": "alpha"},
+}
+
+
+def _seed_claude_json(literal: str) -> tuple[Path, bytes]:
+    # write_bytes, not write_text: byte-identical must hold on Windows too (no CRLF).
+    claude_json = Path(os.environ["HOME"]) / ".claude.json"
+    raw = b'{\n  "x": ' + literal.encode() + b',\n  "mcpServers": {"srv": {"command": "a"}}\n}\n'
+    claude_json.write_bytes(raw)
+    return claude_json, raw
+
+
+@pytest.mark.parametrize("literal", _UNWRITABLE_NUMBERS)
+@pytest.mark.parametrize("scope", ["user", "local", "project"])
+@pytest.mark.parametrize("op", ["add", "edit", "remove"])
+def test_route_server_cli_op_refuses_a_claude_json_it_would_rewrite(
+    write_config, tmp_path, projects_root, monkeypatch, literal, scope, op
+) -> None:
+    claude_json, raw = _seed_claude_json(literal)
+    argv_file = tmp_path / "argv.json"
+    monkeypatch.setenv("FAKE_CLAUDE_MCP_ARGV_FILE", str(argv_file))
+    body = {**_SCOPE_BODIES[scope], "op": op, "name": "srv"}
+    if op != "remove":
+        body["entry"] = {"command": "node"}  # a clean entry: the CLI path, not the direct one
+    with _client(write_config, tmp_path, _ON) as c:
+        resp = c.post("/api/config-write/mcp/server", json=body)
+    assert resp.status_code == 422, resp.text
+    assert "Clauster did not change it" in resp.json()["detail"]
+    assert not argv_file.exists()  # `claude mcp` never spawned
+    assert claude_json.read_bytes() == raw
+
+
+def test_route_reset_project_choices_refuses_a_claude_json_it_would_rewrite(
+    write_config, tmp_path, projects_root, monkeypatch
+) -> None:
+    claude_json, raw = _seed_claude_json("1e400")
+    argv_file = tmp_path / "argv.json"
+    monkeypatch.setenv("FAKE_CLAUDE_MCP_ARGV_FILE", str(argv_file))
+    with _client(write_config, tmp_path, _PROJECT_ONLY) as c:
+        resp = c.post(
+            "/api/config-write/mcp/reset-project-choices",
+            json={"project": "alpha", "confirm": "alpha"},
+        )
+    assert resp.status_code == 422, resp.text
+    assert not argv_file.exists()
+    assert claude_json.read_bytes() == raw
+
+
+@pytest.mark.parametrize("route", ["server", "reset"])
+def test_route_cli_op_over_an_unreadable_claude_json_is_400(
+    write_config, tmp_path, projects_root, monkeypatch, route
+) -> None:
+    # A directory at the path fails the read on every OS (IsADirectoryError on POSIX,
+    # PermissionError on Windows): a typed 400 naming only the file, never a 500.
+    (Path(os.environ["HOME"]) / ".claude.json").mkdir()
+    argv_file = tmp_path / "argv.json"
+    monkeypatch.setenv("FAKE_CLAUDE_MCP_ARGV_FILE", str(argv_file))
+    with _client(write_config, tmp_path, _ON) as c:
+        if route == "server":
+            body = {
+                **_SCOPE_BODIES["project"],
+                "op": "add",
+                "name": "n",
+                "entry": {"command": "x"},
+            }
+            resp = c.post("/api/config-write/mcp/server", json=body)
+        else:
+            resp = c.post(
+                "/api/config-write/mcp/reset-project-choices",
+                json={"project": "alpha", "confirm": "alpha"},
+            )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == "cannot read .claude.json: it is unreadable"
+    assert not argv_file.exists()
+
+
+def test_route_server_user_add_with_a_finite_claude_json_reaches_the_cli(
+    write_config, tmp_path, monkeypatch
+) -> None:
+    # The control: the same file with a number Clauster can write back is not refused.
+    _seed_claude_json("1e300")
+    argv_file = tmp_path / "argv.json"
+    monkeypatch.setenv("FAKE_CLAUDE_MCP_ARGV_FILE", str(argv_file))
+    with _client(write_config, tmp_path, _ON) as c:
+        resp = c.post(
+            "/api/config-write/mcp/server",
+            json={**_SCOPE_BODIES["user"], "op": "add", "name": "new", "entry": {"command": "x"}},
+        )
+    assert resp.status_code == 200, resp.text
+    assert json.loads(argv_file.read_text())["argv"][:2] == ["add-json", "new"]

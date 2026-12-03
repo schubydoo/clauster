@@ -220,6 +220,7 @@ async def api_config_write_mcp_server(config: ConfigDep, runner: RunnerDep, body
     def _work() -> None:
         """Dispatch the add/edit/remove to the CLI or to the direct writer."""
         if op == "remove":
+            config_write.require_claude_json_parseable(runner.claude_json)
             config_write_mcp_cli.cli_remove_server(binary, cli_cwd, name, scope)  # type: ignore[arg-type]
             return
         # add / edit always carry an `entry` (validated above); narrow it here so the
@@ -232,6 +233,9 @@ async def api_config_write_mcp_server(config: ConfigDep, runner: RunnerDep, body
         if config_write_mcp_cli.entry_needs_direct_write(entry):
             _direct_write(entry, op)
             return
+        # TASK-583: the CLI saves ~/.claude.json again at every scope, and it would turn a
+        # number Clauster refuses (1e400) into null. The direct writers above refuse it.
+        config_write.require_claude_json_parseable(runner.claude_json)
         if op == "add":
             config_write_mcp_cli.cli_add_server(
                 binary,
@@ -357,12 +361,17 @@ async def api_config_write_mcp_reset_project_choices(
     project = body.get("project")
     config_write.require_confirm("project", project, body.get("confirm"))
     project_dir = _base.resolve_cw_project(config, project, require_exists=True)
+
+    def _work() -> None:
+        """Run the CLI's reset verb once ``~/.claude.json`` reads as a file it can keep."""
+        # The approval lists live in ~/.claude.json, which the CLI saves whole (TASK-583).
+        config_write.require_claude_json_parseable(runner.claude_json)
+        config_write_mcp_cli.cli_reset_project_choices(config.claude.binary, project_dir)
+
     try:
         await _base.audit_config_write(
             config,
-            work=lambda: config_write_mcp_cli.cli_reset_project_choices(
-                config.claude.binary, project_dir
-            ),
+            work=_work,
             watch=_base.config_write_watch(runner, project_dir),
             surface="mcp-approvals",
             scope="project",
