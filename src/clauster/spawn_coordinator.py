@@ -1072,8 +1072,9 @@ class SpawnCoordinator:
         includes a bootloader that could not unpack its own copy (a full temp dir,
         TASK-503), which reports only to the keeper's own log, so its tail is used.
 
-        Redacted and bounded exactly as ``_capture_error_detail`` does for the other
-        ``error_detail`` writer (invariant 4): the field is rendered inline on the card, and
+        Redacted with the shape masks and bounded to the same 2000 characters as
+        ``_capture_error_detail``, the other ``error_detail`` writer, which also masks secret
+        flag values in the bridge stderr (invariant 4): the field is rendered inline, and
         both sources are text no redactor has seen (the keeper interpolates arbitrary
         exception text into its ``error``, #1389).
         """

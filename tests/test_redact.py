@@ -2254,6 +2254,9 @@ def _bridge_log_paths(line: str) -> dict[str, str]:
         ("--password p[ss]4492", "--password <redacted>"),
         ("[--password p[ss]4492]", "[--password <redacted>]"),
         ("--token=a[--token=b4492", "--token=<redacted>"),
+        # A value of one closing bracket is masked, as is a quoted value that never closes.
+        ("[--token ]", "[--token <redacted>"),
+        ('[--token "a b]', "[--token <redacted>"),
         ('--github-token  "tk4492 secret" next', "--github-token  <redacted> next"),
         ("-password tk4492secret", "-password <redacted>"),
         ("--client_secret=-tk4492secret", "--client_secret=<redacted>"),
@@ -2408,6 +2411,9 @@ def test_the_flag_mask_never_masks_less_than_the_stream_before(seed):
         "-",
         "[",
         "(",
+        "]",
+        ")",
+        "\t",
         "tk4492secret",
         "value",
         "env_01ABCDEFGHJK",
@@ -2439,8 +2445,9 @@ def test_the_flag_mask_never_masks_less_than_the_stream_before(seed):
 
 
 def test_the_flag_mask_is_linear():
-    # A flag starts only after whitespace, a quote, `[` or `(`, so no flag starts inside
-    # another's name or bare value, and a quoted value ends at the next quote of its kind.
+    # A flag starts only after whitespace, a quote, `[` or `(`. A flag can start inside another's
+    # bare value (after its `[` or `(`), but each bare run is matched once and the spans are
+    # merged before they apply. A quoted value ends at the next quote of its kind.
     def mask(units: int):
         hostile = ("--token \"--token '--token a-b--token=[--token=(" + "x" * 8 + " ") * units
         return lambda: redact._mask_flag_values(hostile)

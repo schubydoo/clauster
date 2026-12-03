@@ -494,6 +494,8 @@ Four shape layers, on top of the exact values in
     - An unquoted value after a space that starts with `-`, and the value after
       a `--no-...` flag.
     - The rest of a quoted value after an escaped quote (`"ab\"cd"` shows `cd"`).
+    - The last `]` or `)` of an unquoted value, when the flag comes after `[` or
+      `(` (`[--token ab]]` shows one `]`).
 
 A flag that is not a credential can show a mask too, for example the value of
 `--max-tokens`. Secret-flag redaction does not run on the live pty-screen view,
