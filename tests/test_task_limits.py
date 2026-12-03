@@ -348,7 +348,13 @@ def test_doctor_bridge_check_warns_on_slice_refusals(tmp_path, monkeypatch):
 
 def test_doctor_output_includes_service_tasks(write_config, tmp_path, monkeypatch):
     check = ops.Check("service tasks", ops.OK, "x")
-    monkeypatch.setattr(ops, "_check_service_tasks", lambda **_kw: check)
+    seen: list = []
+
+    def _service_tasks(**kw):
+        seen.append(kw)
+        return check
+
+    monkeypatch.setattr(ops, "_check_service_tasks", _service_tasks)
     path = tmp_path / "clauster.yml"
     (tmp_path / "projects").mkdir()
     path.write_text(
@@ -358,6 +364,8 @@ def test_doctor_output_includes_service_tasks(write_config, tmp_path, monkeypatc
     )
     checks, _ok = ops.run_doctor(path)
     assert check in checks
+    # The check reads the baseline from the configured state_dir, where the service writes it.
+    assert [Path(kw["state_dir"]).resolve() for kw in seen] == [(tmp_path / "state").resolve()]
 
 
 async def test_adopted_process_does_not_inherit_the_old_crash_note(
