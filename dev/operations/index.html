@@ -2437,9 +2437,45 @@ next start.</p>
 </ul>
 <p>To see task use, run <code>clauster doctor</code>. The <code>service tasks</code> check shows the
 current count, the limit, and how many process or thread starts the limit
-refused. The kernel keeps that count until the cgroup is recreated, usually at a
-reboot, so a warning can describe an old event. With <code>bridge_task_limit</code> set, the
-<code>bridge task limit</code> check also shows the refusals in <code>clauster_bridges.slice</code>.</p>
+refused. With <code>bridge_task_limit</code> set, the <code>bridge task limit</code> check also shows
+the refusals in <code>clauster_bridges.slice</code>.</p>
+<p>The kernel keeps a refusal count until the cgroup is recreated, usually at a
+reboot. So when Clauster stops cleanly, it stores two counts in
+<code>task-limit-baseline.json</code> in the <code>state_dir</code>: the count of the cgroup of the
+Clauster process, and the count of <code>clauster_bridges.slice</code>. The first is the
+<code>clauster.service</code> cgroup when systemd runs Clauster. These stored counts are
+the baseline. A check warns only when its count rose after the baseline. The
+text gives the new refusals, the time of the baseline in UTC, and the total.</p>
+<p>A clean stop or restart of Clauster clears the warning. This includes a restart
+from the dashboard. To find the cause of a warning, run <code>clauster doctor</code> before
+you restart. The total stays in the text after the restart. The restart that
+installs this version does not clear the warning, because the older version
+stores no baseline. The next clean stop clears it.</p>
+<p>A start never changes the baseline. Other events do not change it either, so
+the warning stays until the next clean stop:</p>
+<ul>
+<li><strong>Clauster crashes.</strong> systemd restarts it, and the refusals before the crash
+  still warn. Refusals while Clauster is stopped also warn.</li>
+<li><strong>Clauster stops before it opens its port</strong>, for example because the port is
+  in use.</li>
+<li><strong>A second <code>clauster run</code> uses the same <code>state_dir</code></strong> while the service runs.
+  Only one process at a time can write the baseline. The running process holds
+  a lock on <code>task-limit-baseline.lock</code> in the <code>state_dir</code>.</li>
+<li><strong>The file cannot be written.</strong> The older baseline stays, and the time in the
+  text is its time. If there is no older baseline, the check warns about the
+  full count.</li>
+</ul>
+<p>If a check has no usable baseline, it warns about the full count that the kernel
+keeps. A baseline is not usable in these cases:</p>
+<ul>
+<li>The file is missing or unreadable. A new installation, and an upgrade from a
+  version without the baseline, have no file until their first clean stop.</li>
+<li>The file has no entry for the cgroup. For example, <code>clauster_bridges.slice</code>
+  has no entry when it did not exist at the last clean stop.</li>
+<li>The cgroup was recreated after the baseline.</li>
+<li>The count is lower than the baseline.</li>
+<li><code>clauster doctor</code> reads a different <code>state_dir</code> from the service.</li>
+</ul>
 <p>If a limit refuses starts shortly before a bridge exits, the crashed row and the
 crash notification say so. The text says "likely" because the timing does not
 prove the cause. If the scope of the bridge is already gone, the text says
