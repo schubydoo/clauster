@@ -3483,10 +3483,6 @@ def test_a_tab_header_is_shown_as_one_that_does_not_load(tmp_path: Path, header:
         ("description: see\t${API_TOKEN}\n", cw.REDACTION_SENTINEL),
         ("description: https://u:qv-tab-pw@h.example/x\tb\n", cw.REDACTION_SENTINEL),
         (
-            "description: see\thttps://u:qv-tab-pw@h.example/x\n",
-            f"see\t{cw.REDACTION_SENTINEL}@h.example/x",
-        ),
-        (
             "description: |\t\n  run it\n  api_key: qv-tab-pw\n",
             f"run it\napi_key: {cw.REDACTION_SENTINEL}",  # the header's last line break
         ),
@@ -3503,6 +3499,18 @@ def test_the_list_shows_the_description_of_a_header_only_yaml_1_2_reads(
     assert "qv-tab-pw" not in json.dumps(listed)
     # The parsed frontmatter field of GET stays empty, as before (out of TASK-584's scope).
     assert sub.read_project_agent(tmp_path, "my-agent")["frontmatter"] == {}
+
+
+def test_a_credential_url_inside_a_tab_description_is_masked(tmp_path: Path) -> None:
+    # The line masks hide the credential that `redact_secrets` leaves in the middle of a
+    # value. Only the password is checked, not the exact view: the TASK-572 mask of the
+    # whole value is more masking, and either must pass here.
+    text = "---\nname: my-agent\ndescription: see\thttps://u:qv-tab-pw@h.example/x\n---\nb\n"
+    _place(tmp_path, "my-agent", text)
+    listed = sub._list_agents(sub.project_agents_dir(tmp_path), "project")
+    description = listed[0]["description"]
+    assert cw.REDACTION_SENTINEL in description
+    assert "qv-tab-pw" not in description
 
 
 @pytest.mark.parametrize(
