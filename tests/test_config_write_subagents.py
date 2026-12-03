@@ -3454,8 +3454,9 @@ def test_a_tab_inside_a_value_saves_and_reads_back(tmp_path: Path) -> None:
 )
 def test_a_tab_header_is_shown_as_one_that_does_not_load(tmp_path: Path, header: str) -> None:
     # The editor's masker composes with plain SafeLoader, which cannot read the tab, so the
-    # content, the frontmatter field and the list show what they showed before the tab
-    # loaded (TASK-485): never less masked.
+    # content and the frontmatter field show what they showed before the tab loaded
+    # (TASK-485): never less masked. The list shows the description (TASK-584), with the
+    # line masks added, so it does not show the credential either.
     text = f"---\nname: my-agent\n{header}---\nYou help.\n"
     _place(tmp_path, "my-agent", text)
     doc = sub.read_project_agent(tmp_path, "my-agent")
@@ -3465,8 +3466,90 @@ def test_a_tab_header_is_shown_as_one_that_does_not_load(tmp_path: Path, header:
     assert doc["content"] == text[: match.start(1)] + header_view + text[match.end(1) :]
     assert doc["frontmatter"] == {}
     listed = sub._list_agents(sub.project_agents_dir(tmp_path), "project")
-    assert [entry["description"] for entry in listed] == [None]
+    description = sub.parse_frontmatter(text)[0].get("description")
+    assert [entry["description"] is None for entry in listed] == [description is None]
     assert "qv-tab-env" not in json.dumps(doc) + json.dumps(listed)
+
+
+@pytest.mark.parametrize(
+    ("header", "shown"),
+    [
+        # TASK-584: plain SafeLoader cannot read these headers; YAML 1.2 and the save path do.
+        ("description: before\tafter\n", "before\tafter"),
+        ("description: runs\tthe checks\ntools: Read,\tBash\n", "runs\tthe checks"),
+        ("description: |\t\n  runs the checks\nmodel: opus\n", "runs the checks\n"),  # TASK-573
+        ("description: d\nmodel: a\tb\n", "d"),  # the tab is in another field
+        # The masks of a header that loads, then the line masks.
+        ("description: see\t${API_TOKEN}\n", cw.REDACTION_SENTINEL),
+        ("description: https://u:qv-tab-pw@h.example/x\tb\n", cw.REDACTION_SENTINEL),
+        (
+            "description: see\thttps://u:qv-tab-pw@h.example/x\n",
+            f"see\t{cw.REDACTION_SENTINEL}@h.example/x",
+        ),
+        (
+            "description: |\t\n  run it\n  api_key: qv-tab-pw\n",
+            f"run it\napi_key: {cw.REDACTION_SENTINEL}",  # the header's last line break
+        ),
+    ],
+)
+def test_the_list_shows_the_description_of_a_header_only_yaml_1_2_reads(
+    tmp_path: Path, header: str, shown: str
+) -> None:
+    text = f"---\nname: my-agent\n{header}---\nYou help.\n"
+    _place(tmp_path, "my-agent", text)
+    assert not sub._safe_loader_composes(sub._FRONTMATTER_RE.match(text).group(1))
+    listed = sub._list_agents(sub.project_agents_dir(tmp_path), "project")
+    assert [entry["description"] for entry in listed] == [shown]
+    assert "qv-tab-pw" not in json.dumps(listed)
+    # The parsed frontmatter field of GET stays empty, as before (out of TASK-584's scope).
+    assert sub.read_project_agent(tmp_path, "my-agent")["frontmatter"] == {}
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        # The description is the value the editor masks by its key (review on this branch).
+        "env:\n  TOKEN: &t qv-alias-pw\ndescription: *t\nmodel: a\tb\n",
+        "mcpServers:\n  - s:\n      type: http\n      url: https://h.example/m\n"
+        "      headers:\n        X-Api-Key: &t qv-alias-pw\ndescription: *t\nmodel: a\tb\n",
+        "description: &t qv-alias-pw\nenv:\n  TOKEN: *t\nmodel: a\tb\n",
+    ],
+)
+def test_a_tab_header_with_an_alias_lists_no_description(tmp_path: Path, header: str) -> None:
+    text = f"---\nname: my-agent\n{header}---\nYou help.\n"
+    _place(tmp_path, "my-agent", text)
+    assert not sub._safe_loader_composes(sub._FRONTMATTER_RE.match(text).group(1))
+    listed = sub._list_agents(sub.project_agents_dir(tmp_path), "project")
+    assert [entry["description"] for entry in listed] == [None]  # as before TASK-584
+    assert "qv-alias-pw" not in json.dumps(listed)
+
+
+def test_the_alias_check_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise yaml.YAMLError
+
+    monkeypatch.setattr(sub.yaml, "scan", broken)
+    assert sub._header_has_alias("---\ndescription: d\n---\nb\n") is True
+    assert sub._header_has_alias("no fence\n") is False
+
+
+def test_a_header_that_loads_lists_its_description_as_before(tmp_path: Path) -> None:
+    # The line masks are added only where SafeLoader cannot read the header, so a header
+    # that loads lists exactly the masks it listed before.
+    text = "---\nname: my-agent\ndescription: |\n  run it\n  api_key: x\n---\nYou help.\n"
+    _place(tmp_path, "my-agent", text)
+    listed = sub._list_agents(sub.project_agents_dir(tmp_path), "project")
+    assert [entry["description"] for entry in listed] == ["run it\napi_key: x"]
+
+
+def test_a_name_with_a_tab_after_its_block_indicator_saves(tmp_path: Path) -> None:
+    # TASK-573: YAML 1.2 reads `name: |-<TAB>` as a literal value; before, this was refused
+    # as invalid YAML.
+    content = "---\nname: |-\t\n  my-agent\ndescription: d\n---\nYou help.\n"
+    sub.write_project_agent(tmp_path, "my-agent", content, None)
+    assert sub.parse_frontmatter(content)[0]["name"] == "my-agent"
+    listed = sub._list_agents(sub.project_agents_dir(tmp_path), "project")
+    assert [entry["description"] for entry in listed] == ["d"]
 
 
 # --- TASK-486: inline mcpServers, zero-indented lists and message wording --------------------
@@ -3552,6 +3635,8 @@ def test_an_inline_refusal_gives_subagent_file_advice(tmp_path: Path, definition
         ("a: b\n", True),
         ("hint: [a] [b]\n", True),  # through the re-quoting retry, as before
         ("when: a\tb\n", False),  # only YAML 1.2 (and FrontmatterLoader) reads it
+        ("when: |\t\n  x\n", False),  # the same for a tab after `|` (TASK-573)
+        ("when: |\t\nx: y\n", False),  # an empty block value: its retry would compose
         ("token: x\t# c\nx: [\n", False),  # the tab still decides, not the later error
         ("a: b\n  c: d\n", False),  # the retry does not compose either
     ],

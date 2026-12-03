@@ -3949,6 +3949,14 @@ def test_a_tab_inside_a_value_saves(line: str, key: str, expected: object) -> No
     assert readings[key] == sk._tagged(expected)
 
 
+def test_a_name_with_a_tab_after_its_block_indicator_saves() -> None:
+    # TASK-573: YAML 1.2 reads `name: |-<TAB>` as a literal value; before, this was refused
+    # as invalid YAML.
+    text = "---\nname: |-\t\n  my-skill\ndescription: d\n---\nBody.\n"
+    sk.validate_skill_md_content(text)  # no raise
+    assert sk.parse_frontmatter(text)[0]["name"] == "my-skill"
+
+
 def test_a_name_with_a_combining_mark_saves() -> None:
     sk.validate_skill_md_content(_fm("name: e\u0301clair"))  # no raise
     with pytest.raises(cw.InvalidCandidateError, match="'name' holds a character"):

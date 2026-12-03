@@ -1324,14 +1324,24 @@ whole save:
   such as `mcpServers: {srv: {url: https://example.com/p?k=v}}`. Another
   example is `[a, ?b]`. Put the value in quotes. A `?` followed by a space at
   the start of an entry, such as `[? a]`, is a key to both and is accepted.
+- An anchor (`&name`) or an alias (`*name`) whose name is followed by `:`,
+  `?`, `%`, `@` or a backquote, such as `description: &https://x/a hello`.
+  YAML 1.1 ends the name at that character, and YAML 1.2 keeps the character
+  in the name. So YAML 1.1 reads `://x/a hello` and Claude Code reads `hello`.
+  Put a space after the name, or quote the value.
 
 A tab between the words of an unquoted value, or between an unquoted value and
-its `#` comment, saves. Clauster reads it as YAML 1.2 does. The editor views
-still show such a frontmatter as one that does not load. If it can hold a URL,
-a server or a hook, every line of it shows as `********`. A Skills save of that
-view keeps the stored lines. A Subagents save of that view is refused, so type
-the real values. For a subagent file with such a tab, the parsed frontmatter
-and the list description stay empty.
+its `#` comment, saves. A tab after the `|` or `>` of a block value, such as
+`name: |`, a tab, then the value on the next lines, saves too. Clauster reads
+both as YAML 1.2 does. The editor views still show such a frontmatter as one
+that does not load. If it can hold a URL, a server or a hook, every line of it
+shows as `********`. A Skills save of that view keeps the stored lines. A
+Subagents save of that view is refused, so type the real values. For a subagent
+file with such a tab, the parsed frontmatter stays empty. The Subagents list
+shows its description. The list masks that description as it masks any other
+description. It also masks secret shapes inside the text, for example the
+password in a URL. It does not mask the whole line as the editor view can. If
+such a file uses an alias (`*name`), its list description stays empty.
 
 Some frontmatter is not valid YAML, but Claude Code still reads it, and so does
 Clauster. When the first parse fails, Claude Code parses a changed copy of the

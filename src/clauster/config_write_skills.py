@@ -2255,10 +2255,12 @@ def _mask_header_values(header: str, *, readable: bool) -> str:
     Code's re-quoting retry (the CLI may not need the retry and read it as written), holds
     a ``?`` in a flow collection that the two YAML versions split (under a masked key,
     ``[?sk-x]`` is a mapping key to PyYAML, which the masked-value walk does not mask, and
-    a value to the CLI, :func:`~clauster.config_write._flow_question_mark`), or holds
-    syntax YAML 1.2 refuses (the CLI then reads the retry, :func:`_yaml12_may_refuse`). A
-    save of ``SKILL.md`` refuses all but the retry case, so masking them whole costs a
-    retype at most. The line count never changes.
+    a value to the CLI, :func:`~clauster.config_write._version_split`), holds an anchor or
+    alias name that the two versions end in different places (the same check), or holds
+    syntax YAML 1.2 refuses
+    (the CLI then reads the retry, :func:`_yaml12_may_refuse`). A save of ``SKILL.md``
+    refuses all but the retry case, so masking them whole costs a retype at most. The line
+    count never changes.
 
     Two checks on the text come first. A header longer than :data:`MAX_FILE_BYTES`, which
     no save can write, is masked whole without being scanned or parsed, so a large member
@@ -2286,7 +2288,7 @@ def _mask_header_values(header: str, *, readable: bool) -> str:
         or "---" in header
         or any(char in header for char in "\x85\u2028\u2029")
         or source != header
-        or cw._flow_question_mark(source) is not None
+        or cw._version_split(source) is not None
         or _yaml12_may_refuse(source, root)
     ):
         return "".join(_masked_whole(line) for line in lines)

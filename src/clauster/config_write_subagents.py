@@ -1097,7 +1097,12 @@ def _list_agents(root: Path, source: str) -> list[dict[str, Any]]:
     (best-effort) to surface its ``description`` for a summary view; a file that
     fails to decode as UTF-8 or parse as frontmatter still appears (its ``content``
     is only unavailable/rejected from the single-agent read, not from this listing),
-    with ``description: None``. A filename that doesn't parse as a valid agent name
+    with ``description: None``. A header that only
+    :class:`~clauster.config_write.FrontmatterLoader` reads (a tab in an unquoted value or
+    after a ``|``) still shows its description, with the line masks of
+    :func:`~clauster.config_write.redact_secret_lines` added (TASK-584), unless the header
+    holds an alias (:func:`_header_has_alias`); its GET ``frontmatter`` stays empty
+    (:func:`_parse_shown_frontmatter`). A filename that doesn't parse as a valid agent name
     is skipped outright — it was never written by this surface and can't be resolved
     by name through :func:`_resolve` either, so it is neither editable nor listable
     as a named resource.
@@ -1139,7 +1144,8 @@ def _list_agents(root: Path, source: str) -> list[dict[str, Any]]:
         read_only = _is_read_only_file(entry, raw)
         description: str | None = None
         try:
-            frontmatter = _parse_shown_frontmatter(raw.decode("utf-8"))
+            text = raw.decode("utf-8")
+            frontmatter, loads_as_before = _parse_frontmatter_for_view(text)
             value = frontmatter.get("description")
             if isinstance(value, str):
                 # Masked as the editor masks it (a `${VAR}` or a credential URL in it,
@@ -1147,6 +1153,15 @@ def _list_agents(root: Path, source: str) -> list[dict[str, Any]]:
                 description = _mask_url_cred_values(cw.redact_secrets(value, "description"), {})
         except (UnicodeDecodeError, cw.InvalidCandidateError):
             description = None
+        else:
+            if description is not None and not loads_as_before:
+                # A header only FrontmatterLoader reads (TASK-584): its editor view masks it
+                # line by line, so the description gets the line masks too, on top of the
+                # masks above (for example a credential URL in the middle of it). One with
+                # an alias lists none: the description can be a value masked by its key.
+                description = (
+                    None if _header_has_alias(text) else cw.redact_secret_lines(description)
+                )
         out.append(
             {
                 "name": name,
@@ -1158,6 +1173,29 @@ def _list_agents(root: Path, source: str) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def _header_has_alias(text: str) -> bool:
+    """Whether the frontmatter Claude Code reads from ``text`` holds an alias (``*name``).
+
+    An alias can make the ``description`` the same value as one that the editor masks by
+    its key (``env: {TOKEN: &t x}`` and ``description: *t``), and the list masks the
+    description by its own shape only. So the list shows no description for a header that
+    only :class:`~clauster.config_write.FrontmatterLoader` reads and holds an alias, which is
+    what it showed before (TASK-584). A scan that cannot finish counts as an alias (fail
+    closed).
+    """
+    match = _FRONTMATTER_RE.match(text)
+    if match is None:
+        return False
+    try:
+        source = cw.cli_frontmatter_text(cw.frontmatter_header(text, match))
+        return any(
+            isinstance(token, yaml.AliasToken)
+            for token in yaml.scan(source, Loader=cw.FrontmatterLoader)
+        )
+    except (yaml.YAMLError, RecursionError):
+        return True
 
 
 def list_user_agents(claude_json: Path) -> list[dict[str, Any]]:
@@ -1924,20 +1962,34 @@ def _mask_agent_text(text: str) -> str | None:
 
 
 def _parse_shown_frontmatter(text: str) -> dict[str, Any]:
-    """Parse ``text``'s frontmatter for a VIEW (content, display field, list), or raise.
+    """Parse ``text``'s frontmatter for a VIEW (content, display field), or raise.
 
     A header that only :class:`~clauster.config_write.FrontmatterLoader` reads (a tab in an
-    unquoted value, TASK-485) raises :class:`~clauster.config_write.InvalidCandidateError`
-    here, as it did before that loader: every view then takes the line-by-line masking of a
-    header that does not load. The structural masks (:func:`frontmatter_view`) are not
-    the whole of that masking, for example a credential URL in the middle of a value, so a
-    view must never show less than it did. Saves still read such a header.
+    unquoted value, TASK-485, or after a ``|``, TASK-573) raises
+    :class:`~clauster.config_write.InvalidCandidateError` here, as it did before that
+    loader: every view then takes the line-by-line masking of a header that does not load.
+    The structural masks (:func:`frontmatter_view`) are not the whole of that masking, for
+    example a credential URL in the middle of a value, so a view must never show less than
+    it did. Saves still read such a header, and so does the list's description, with the
+    line masks added (:func:`_list_agents`, TASK-584).
+    """
+    frontmatter, loads_as_before = _parse_frontmatter_for_view(text)
+    if not loads_as_before:
+        raise cw.InvalidCandidateError("frontmatter is shown as a header that does not load")
+    return frontmatter
+
+
+def _parse_frontmatter_for_view(text: str) -> tuple[dict[str, Any], bool]:
+    """Parse ``text``'s frontmatter, and say whether plain ``SafeLoader`` reads it too.
+
+    The second value is False for a header that only
+    :class:`~clauster.config_write.FrontmatterLoader` reads (:func:`_safe_loader_composes`).
+    Raises :class:`~clauster.config_write.InvalidCandidateError` as :func:`parse_frontmatter`
+    does.
     """
     frontmatter, _body = parse_frontmatter(text)
     match = _FRONTMATTER_RE.match(text)
-    if match is not None and not _safe_loader_composes(cw.frontmatter_header(text, match)):
-        raise cw.InvalidCandidateError("frontmatter is shown as a header that does not load")
-    return frontmatter
+    return frontmatter, match is None or _safe_loader_composes(cw.frontmatter_header(text, match))
 
 
 def _safe_loader_composes(header: str) -> bool:
