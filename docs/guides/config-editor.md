@@ -179,7 +179,7 @@ Common mechanics across the modal:
   mask secret-shaped values on read. The MCP surface also masks every `env`
   and `headers` value, the `headersHelper` command, and the strings in
   `oauth`, whatever their key names. It also masks the query values, the fragment and the token-like path
-  segments of a server `url`, and the value of a secret-named flag in `args`
+  segments of a server `url`, and secret-shaped values in `args`
   (best effort, see [MCP server definitions](#mcp-server-definitions)). A masked value left untouched keeps the stored
   secret on write. If
   Clauster cannot match a mask to its stored value, it refuses the save and
@@ -279,23 +279,43 @@ or a `${...}` reference, shows as one `********`. A URL path segment or query
 key shorter than 20 characters is not masked if it has fewer than 8 letters and
 digits, or only letters, or only digits. Do not put a secret there.
 
-The value of a secret-named flag in `args` shows as `********`. A flag is
-secret-named when its name holds `token`, `secret`, `password`, `passwd`,
+The value of a secret-named flag or key in `args` shows as `********`. A name is
+secret-named when it holds `token`, `secret`, `password`, `passwd`,
 `api-key`, `api_key`, `apikey`, `auth` (but not `author` or `authors`),
-`credential` or `bearer`, in any letter case. For example, `--api-key=abc` shows
-as `--api-key=********`. If the flag and its value are two items (`--token`,
-`abc`), the second item shows as `********`.
+`credential` or `bearer`, in any letter case. A token count is not
+secret-named, and its value shows in clear. A token count is `max`, `min` or
+`num`, then optionally one of `output`, `input`, `new`, `completion`,
+`thinking`, `context`, `prompt`, `response` or `total`, then `token` or
+`tokens`. The parts can be joined by `-`, `_`, `.` or nothing, for example
+`--max-tokens`, `--max_output_tokens` or `--num-token`. The name `--tokenizer`
+is not secret-named either. These `args` forms are masked:
 
-This masking is best effort, because Clauster reads only the flag name. These
-cases show in clear. Put a secret in `env`, which is always masked.
+- A flag and its value in one item: `--api-key=abc` shows as
+  `--api-key=********`, and `--token abc` shows as `--token ********`.
+- A flag and its value in two items: in `--token`, `abc`, the second item shows
+  as `********`. This also applies after a `--no-...` flag, and to a value that
+  starts with `-`. An item that reads as the next flag, such as `--verbose` or
+  `-v`, is not read as the value.
+- A key at the start of an item, also after a flag with another name:
+  `API_KEY=abc` shows as `API_KEY=********`, `--env=GH_TOKEN=abc` shows as
+  `--env=GH_TOKEN=********`, and `Authorization: Bearer abc` shows as
+  `Authorization: ********`.
+- A URL with a user name or password anywhere in an item: its
+  `scheme://user:password` part shows as `********`, and the `@` and the host
+  stay visible. On the MCP tab, an item that starts with such a URL shows as
+  one `********`.
+- An item that holds a known token shape, such as a GitHub token (`ghp_...`) or
+  an `sk-...` key, also with no flag: the whole item shows as `********`.
 
-- A secret after a flag with another name, or in an item with no flag.
-- A separate value that starts with `-`, because it reads as the next flag.
-- The item after a `--no-...` flag, because such a flag takes no value.
-- A flag and its value in one item, separated by a space, such as `--token abc`.
+This masking is best effort, because Clauster reads only names and known token
+shapes. These cases show in clear. Put a secret in `env`, which is always
+masked.
 
-A flag that is not a credential can also show a mask. For example, the value of
-`--max-tokens` shows as `********`.
+- A secret with no secret-named flag or key before it, and with no known token
+  shape.
+- A key that is not at the start of its item, for example after a space, as in
+  `see API_KEY=abc` or `--foo=bar API_KEY=abc`.
+- A separate value that reads as a flag, such as `--abc`.
 
 This masking applies to the editor views. In tests with Claude Code 2.1.330,
 the debug log did not hold the `args` of a server when the server connected,
@@ -635,15 +655,22 @@ Each field is masked as the tab that owns its shape masks it:
 - In an inline `mcpServers` definition, every `env` and `headers` value, a
   `headersHelper` command, a URL with a user name or password, and the query
   values and token-like path segments of a `url` are masked, as on the MCP
-  tab. The value of a
-  [secret-named flag in `args`](#mcp-server-definitions) is masked too, with
+  tab. Each `args` form that
+  [the MCP tab masks](#mcp-server-definitions) is masked too, with
   the same limits. A server name is not a secret, so a server called `oauth-gw`
   keeps its `type` and the plain parts of its `url` visible.
 - In `hooks`, the parts of a hook URL and the `headers` values that the
   [Hooks tab](#the-hooks-tab) masks are masked.
 - Every non-empty `env` value is masked.
 - In every field, a value with a secret-shaped key, a `${...}` reference, or a
-  URL with a user name or password is masked.
+  URL with a user name or password is masked. Outside an `mcpServers` mapping
+  or list and a `hooks` mapping, a value that holds such a URL anywhere, such as
+  `model: see https://user:pw@host/x`, shows as one `********`. This includes a
+  value written as `!!binary`. The `description` in the list of subagents is
+  masked in the same way. Inside an `mcpServers` mapping or list and a `hooks`
+  mapping, only the rules of their own tabs apply. So a `command` with such a
+  URL after other text, such as `curl https://user:pw@host/x`, shows in clear.
+  Do not put a secret there.
 
 The Markdown body after the frontmatter is never masked or changed. Comments in
 the frontmatter are not masked either. Do not put a secret in the body or in a
@@ -681,7 +708,7 @@ Type the real value again to save the change. If a secret is on a value with a
 YAML anchor, an alias, or a merge key, or inside an ordered map or a set, the
 editor cannot mask it in place. It then shows a note and not the file. Edit
 that file on the host. This also applies to a value that is masked only because
-of its flag name, such as the value of `--max-tokens` in a shared `args` list.
+of its flag name, such as the value after `--token` in a shared `args` list.
 
 The Skills editor masks each file line by line: a `key: value` line with a
 secret-shaped key, also as a list item (`- token: ...`), a `${...}` reference,
@@ -731,8 +758,8 @@ In the frontmatter of `SKILL.md`, the Skills editor also masks each value that
 the MCP and Hooks tabs mask, whatever its key name. In `mcpServers`, every
 `headers` and `env` value and a `headersHelper` command show as `********`. For
 example, `headers: {X-Custom: abc}` shows as `headers: {X-Custom: ********}`.
-In `mcpServers`, the value of a
-[secret-named flag in `args`](#mcp-server-definitions) is masked as on the
+In `mcpServers`, each `args` form that
+[the MCP tab masks](#mcp-server-definitions) is masked as on the
 MCP tab, with the same limits, in a block list, a flow list and a quoted item.
 For example, `args: ["--token=abc"]` shows as `args: ["--token=********"]`. Any
 other `args` item shows in clear unless the line masking above masks it, for

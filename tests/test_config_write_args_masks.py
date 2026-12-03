@@ -45,6 +45,16 @@ FAKE_CLAUDE = Path(__file__).resolve().parent / "fixtures" / "fake_claude" / "cl
         (["--auth-token", "x", "--port", "1"], ["--auth-token", MASK, "--port", "1"]),
         (["--token", "x", "--api-key", "y"], ["--token", MASK, "--api-key", MASK]),
         (["serve", "--apikey=x", "--verbose"], ["serve", f"--apikey={MASK}", "--verbose"]),
+        # TASK-568: the item after a --no-* flag is read as its value too.
+        (["--no-auth", "server.py"], ["--no-auth", MASK]),
+        (["--NO-auth", "server.py"], ["--NO-auth", MASK]),
+        # TASK-568: a key with no dash, and the one-item form with a space.
+        (["token=x"], [f"token={MASK}"]),
+        (["--token x"], [f"--token {MASK}"]),
+        (["--token abc", "next"], [f"--token {MASK}", "next"]),
+        # TASK-568: a number after a secret-named flag (a frontmatter list loads one).
+        (["--token", 1], ["--token", MASK]),
+        (["--token", 1.5], ["--token", MASK]),
     ],
 )
 def test_the_value_of_a_secret_named_flag_is_masked(args: list, shown: list) -> None:
@@ -60,14 +70,11 @@ def test_the_value_of_a_secret_named_flag_is_masked(args: list, shown: list) -> 
         ["--token="],  # an empty value hides nothing
         ["--token", ""],
         ["--token", "--verbose"],  # the next item is another flag
-        ["--no-auth", "server.py"],  # a --no-* flag takes no value
-        ["token=x"],  # not a flag
-        ["--token x"],  # one item with a space is not a flag and a value
-        ["--token abc", "next"],  # so the item after it is not its value
-        ["--NO-auth", "server.py"],  # the --no-* check ignores letter case
+        ["--token", "--verbose=1"],
+        ["--token", "-v"],  # a one-character short flag
+        ["--token", None],  # a null hides nothing
         ["-"],
         ["--"],
-        ["--token", 1],  # not a string: a validator refuses it
         [None, {"a": 1}, ["--token=x"]],
     ],
 )

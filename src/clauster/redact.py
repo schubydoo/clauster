@@ -830,9 +830,11 @@ def _flag_value_end(text: str, start: int, run: list[int]) -> int:
 def _mask_flag_values(text: str) -> str:
     """Mask the value of each secret-named command-line flag in ``text`` (TASK-569).
 
-    A flag is secret-named as in ``config_write.mask_secret_args``: its name holds one of the
-    words in :data:`_SECRET_FLAG_NAME_RE`. As there, an unquoted value after a space that
-    starts with ``-`` is another flag, and a ``--no-*`` flag takes no value. ``--api-key=x``
+    A flag is secret-named when its name holds one of the words in
+    :data:`_SECRET_FLAG_NAME_RE`. An unquoted value after a space that starts with ``-`` is
+    read as another flag, and a ``--no-*`` flag takes no value. (The stored ``args`` mask,
+    ``config_write.mask_secret_args``, reads both of those as values since TASK-568, because
+    it sees each item apart. A log line has no item bounds.) ``--api-key=x``
     shows as ``--api-key=<redacted>``. An unquoted value of a flag written after ``[`` or
     ``(`` keeps one ``]`` or ``)`` that ends it readable: ``[--token X]``.
 
