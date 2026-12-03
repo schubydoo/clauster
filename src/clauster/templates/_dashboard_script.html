@@ -8154,6 +8154,11 @@
           // and the list refreshes in the background for the More-options panel.
           this.resumeSessionId[name] = "";
           this.loadResumableSessions(name);
+        } else {
+          // Closing by the Run button is a dismiss too: the popover hides before the
+          // outside-click handler sees the click, so clear the gates and stop a Trust &
+          // start in flight here (TASK-580).
+          this.dismissLaunchPop();
         }
       },
       // Dismiss the popover (outside-click / Escape) AND clear any pending trust/bypass

@@ -2,4 +2,4 @@
 default: patch
 ---
 
-Cancel, Escape or a click outside the launch popover while Trust & start runs now stops that launch, so no bridge starts.
+A launch cancelled while Trust & start runs (Cancel, Escape, Run Claude here, or a click outside the popover) no longer starts a bridge.

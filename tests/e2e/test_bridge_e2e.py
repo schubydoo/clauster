@@ -134,8 +134,8 @@ def _release_trust_and_assert_no_spawn(browser: AgentBrowser, server: Server) ->
     """Let the held trust response through, then show that no bridge starts."""
     browser.eval_json("(() => { window.__releaseTrust(); return true; })()")
     # The trust itself went through (the POST was already sent), so the shield shows.
-    # trust() sets it before the caller resumes, so from here a start would already
-    # have sent its spawn POST. Watch a little longer anyway, then read the disk too.
+    # The shield can also come from a dashboard refresh, so it does not prove that the
+    # cancelled flow resumed: the spawn-POST watch below does that work.
     browser.expect_visible(_GAMMA_SHIELD, timeout_ms=STATUS_TIMEOUT)
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
@@ -145,19 +145,21 @@ def _release_trust_and_assert_no_spawn(browser: AgentBrowser, server: Server) ->
     browser.expect_hidden(STOP_BUTTON)
 
 
-@pytest.mark.parametrize("how", ["cancel-button", "escape"])
+@pytest.mark.parametrize("how", ["cancel-button", "escape", "run-toggle"])
 def test_cancel_during_trust_and_start_never_spawns(
     browser: AgentBrowser, bridge_server: Server, how: str
 ) -> None:
     """A cancel while Trust & start runs stops the launch: no bridge ever starts.
 
-    TASK-580: Cancel (and Escape, which dismisses the popover) stays enabled while the
-    trust POST is in flight. The old code started the bridge once that POST returned, so
-    a cancelled launch still spawned. A later, deliberate Run still launches.
+    TASK-580: Cancel stays enabled while the trust POST is in flight, and Escape or the
+    "Run Claude here" toggle closes the popover. The old code started the bridge once
+    that POST returned, so a cancelled launch still spawned. A later Run still launches.
     """
     _start_held_trust(browser, bridge_server)
     if how == "cancel-button":
         browser.click(f"{_GAMMA_TRUST} button.btn-ghost-secondary")
+    elif how == "run-toggle":
+        browser.click('[data-project="gamma"] [data-test="run-launch"]')
     else:
         browser.eval_json(
             "(() => { window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));"
