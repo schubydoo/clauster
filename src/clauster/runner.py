@@ -531,7 +531,8 @@ class SessionRunner:
         # awaits + clears the SAME task objects and the query methods + tests reach the one
         # `_sessions`. The still-on-runner helpers it calls but does not own — the metrics
         # sampler, the slow-refresh warner, the status reconciler, the session-ownership
-        # predicate, the redacted-mirror flush, discovery, the connect-evidence reader, the
+        # predicate, the redacted-mirror flush, the stderr-log cap, discovery, the
+        # connect-evidence reader, the
         # cross-process adoption, the hosted snapshot, and the rediscover + stale-pointer GC
         # `start_poll_loop` runs first — are injected as callables (the same pattern the
         # earlier collaborators use); the deferring lambdas resolve `self`'s CURRENT attribute
@@ -549,6 +550,7 @@ class SessionRunner:
             reconcile_status=lambda inst, alive: self._reconcile_status(inst, alive),
             can_own_sessions=lambda inst: self._can_own_sessions(inst),
             flush_redacted_mirror=lambda inst: self._flush_redacted_mirror(inst),
+            cap_stderr_log=lambda inst: self._cap_stderr_log(inst),
             discovered=lambda: self._discovered(),
             connect_facts_for=lambda *a, **kw: self._connect_facts_for(*a, **kw),
             adopt_rows_from_store=lambda: self._adopt_rows_from_store(),
@@ -2037,6 +2039,27 @@ class SessionRunner:
         """
         return log_path.with_name(log_path.stem + ".stderr.log")
 
+    @classmethod
+    def _cap_stderr_log(cls, instance: RemoteControlInstance) -> None:
+        """Hold a live standard bridge's ``.stderr.log`` under its fixed size cap (TASK-592).
+
+        The bridge keeps the file open and redraws its status screen on stdout for as long as
+        it runs, so the poll loop calls this on each tick. Over
+        ``bridge_launch.STDERR_LOG_MAX_BYTES`` the file is cut back to its startup output; the
+        bridge appends after that. A file that ``bridge_launch.open_capture_fd`` did not open
+        (no ``CAPTURE_HEADER``) is left alone. A pty bridge has no such file. Best-effort like the
+        redacted-mirror flush: an FS error is logged and never breaks the poll loop.
+        """
+        log_path = instance.bridge_debug_log_path
+        if log_path is None or instance.resume_mode == "pty":
+            return
+        try:
+            bridge_launch.trim_capture_log(cls._stderr_path_for(log_path))
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            _log.warning("could not cap the stderr log of %s: %s", instance.project, exc)
+
     def _bridge_env_overlay(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         """Build the config-driven env overlay (delegates to :class:`BridgeLaunch`).
 
@@ -2621,13 +2644,11 @@ class SessionRunner:
         if log_path is None:
             return
         try:
-            text = (
-                cls._stderr_path_for(log_path)
-                .read_text(encoding="utf-8", errors="replace")
-                .strip()
-            )
+            text = cls._stderr_path_for(log_path).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return
+        # Clauster's own first line (TASK-592) is not the bridge's account of anything.
+        text = text.removeprefix(bridge_launch.CAPTURE_HEADER.decode()).strip()
         if text:
             # Redact before storing: this tail is surfaced inline in the UI, and the bridge's
             # startup banner prints env_/session_/cse_ bearer-credential ids — same posture as

@@ -46,6 +46,120 @@ _SCOPE_SUPPORT: ContextVar[bridge_scope.ScopeSupport | None] = ContextVar(
     "clauster_scope_support", default=None
 )
 
+#: Size cap of a standard bridge's captured stdout+stderr, its ``.stderr.log`` (TASK-592). The
+#: ``claude remote-control`` status screen redraws on stdout for as long as the bridge runs, so
+#: without a cap one long-lived bridge wrote hundreds of MB there. Fixed, not configurable.
+STDERR_LOG_MAX_BYTES = 1024 * 1024
+#: How much of the start of the file a trim keeps, cut back to the last full line: the
+#: bridge's startup output, which is where a failed start leaves its reason.
+STDERR_LOG_KEEP_HEAD_BYTES = 64 * 1024
+#: The first line of a capture file that :func:`open_capture_fd` opened. :func:`trim_capture_log`
+#: cuts only a file that starts with it: a file another writer holds without append semantics
+#: (a bridge an older Clauster started) would grow back to its old size with zeros after a cut.
+CAPTURE_HEADER = b"[clauster] stdout and stderr of this bridge (append-only, size-capped)\n"
+_TRIM_NOTE_PREFIX = b"[clauster] This log reached its"
+
+# Win32 access and creation constants for `_append_fd`. `_winapi` exports only some.
+_FILE_APPEND_DATA = 0x0004
+_FILE_READ_ATTRIBUTES = 0x0080
+_SYNCHRONIZE = 0x00100000
+_FILE_SHARE_READ = 0x0001
+_FILE_SHARE_WRITE = 0x0002
+_OPEN_EXISTING = 3
+_OPEN_ALWAYS = 4
+_FILE_ATTRIBUTE_NORMAL = 0x0080
+
+
+def _append_fd(path: Path, *, create: bool) -> int:
+    """Open ``path`` write-only so that every write goes to the end of the file.
+
+    POSIX gets this from ``O_APPEND``, which a child that inherits the descriptor shares. On
+    Windows, the C runtime only emulates ``O_APPEND`` in the process that opened the file, so
+    the handle is opened with ``FILE_APPEND_DATA`` and without ``FILE_WRITE_DATA``: the OS then
+    appends every write, also a child's. ``create`` makes a missing file, and keeps an existing
+    one as it is on both OSes; without it a missing file raises ``FileNotFoundError``.
+    """
+    if sys.platform == "win32":
+        import _winapi
+        import msvcrt
+
+        handle = _winapi.CreateFile(
+            str(path),
+            _FILE_APPEND_DATA | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE,
+            _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+            0,
+            _OPEN_ALWAYS if create else _OPEN_EXISTING,
+            _FILE_ATTRIBUTE_NORMAL,
+            0,
+        )
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_APPEND)
+        except OSError:
+            _winapi.CloseHandle(handle)
+            raise
+    flags = os.O_WRONLY | os.O_APPEND
+    if create:
+        flags |= os.O_CREAT
+    return os.open(path, flags, 0o666)
+
+
+def open_capture_fd(path: Path) -> int:
+    """Open the bridge's ``.stderr.log`` append-only and write :data:`CAPTURE_HEADER` to it.
+
+    :func:`trim_capture_log` cuts the file while the detached bridge still holds it open. Only
+    an append-only descriptor then writes after the cut. A plain one keeps writing at its old
+    offset, so the file grows back to its old size with a hole or zeros in front. Each spawn has
+    a unique log stem, so the file is new. If it were not, the header would land after the old
+    content and the trim would leave that file alone, which fails safe.
+    """
+    fd = _append_fd(path, create=True)
+    try:
+        if os.write(fd, CAPTURE_HEADER) != len(CAPTURE_HEADER):
+            # A short write (disk full) leaves a partial header: fail the spawn cleanly.
+            raise OSError("could not write the stderr-log header")
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def trim_capture_log(path: Path) -> bool:
+    """Cut a ``.stderr.log`` over the size cap back to its head, and return whether it did.
+
+    Keeps the first full lines up to ``STDERR_LOG_KEEP_HEAD_BYTES``, or the lines before an
+    earlier note, and adds a note that output was removed. The bridge appends its new output
+    after that (:func:`open_capture_fd`), so the file holds the startup output and the latest
+    output. A file that does not start with :data:`CAPTURE_HEADER` is left alone. Raises
+    ``OSError`` when the file cannot be read or cut; a missing file raises
+    ``FileNotFoundError``.
+    """
+    if path.stat().st_size <= STDERR_LOG_MAX_BYTES:
+        return False
+    with path.open("rb") as fh:
+        head = fh.read(STDERR_LOG_KEEP_HEAD_BYTES)
+    if not head.startswith(CAPTURE_HEADER):
+        return False
+    # Cut where an earlier trim's note starts, so notes do not stack, or else at a line end,
+    # so the kept head ends with no half line, escape, or credential id. (Output the bridge
+    # appends between a cut and its note can still leave a short fragment before that note.)
+    # The header ends with a line end, so the cut never removes it.
+    keep = head.find(_TRIM_NOTE_PREFIX, len(CAPTURE_HEADER))
+    if keep == -1:
+        keep = head.rfind(b"\n") + 1
+    os.truncate(path, keep)
+    note = (
+        f"{_TRIM_NOTE_PREFIX.decode()} {STDERR_LOG_MAX_BYTES // 1024} KiB limit. "
+        "Output between the first lines and this line was removed.\n"
+    )
+    # No create: a file that retention deleted after the cut stays deleted. Append-only, so
+    # the note cannot write over output the bridge appended after the cut.
+    fd = _append_fd(path, create=False)
+    try:
+        os.write(fd, note.encode())
+    finally:
+        os.close(fd)
+    return True
+
 
 class BridgeLaunch:
     """Build bridge argv and launch detached bridge/keeper subprocesses (config-only)."""
@@ -260,8 +374,9 @@ class BridgeLaunch:
         # Capture stdout+stderr to a file so a failed start leaves a diagnosable
         # reason behind (the bridge logs the *why* there, not to --debug-file).
         # The detached child inherits its own dup of the fd, so the parent closes
-        # its copy right after spawn; the child keeps writing.
-        err_fh = self._stderr_path_for(log_path).open("wb")
+        # its copy right after spawn; the child keeps writing. Append-only, so the
+        # poll loop's size cap can cut the file under the live bridge (TASK-592).
+        err_fh = open_capture_fd(self._stderr_path_for(log_path))
         try:
             # Detach the bridge into its own session/group so it survives a clauster
             # restart and a SIGINT to clauster never propagates to it. On Windows,
@@ -287,7 +402,7 @@ class BridgeLaunch:
                 start_new_session=True,
             )
         finally:
-            err_fh.close()
+            os.close(err_fh)
 
     def _build_pty_bridge_argv(
         self,
