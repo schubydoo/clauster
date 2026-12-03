@@ -17,7 +17,7 @@ Changing settings from the browser is covered in
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `schema_version` | int | `1` | Config schema version (additive-only). |
-| `projects_root` | path | *(required)* | Directory whose children become project cards. Must exist, be a directory, and be readable — validated at load. `~` is expanded. |
+| `projects_root` | path | *(required)* | Directory whose children become project cards. Must exist, be a directory, and be readable — validated at load. A `projects_root` that does not answer within 1 second (a hung mount) fails the load. `~` is expanded. |
 | `host` | str | `127.0.0.1` | Bind address. A non-loopback host requires enforced auth (see Networking). |
 | `port` | int | `7621` | Bind port (1–65535). |
 | `state_dir` | path | `~/.clauster` | Where `clauster.db` and runtime state live (`state.json` is a legacy import source). `~` is expanded. A hash of the resolved path names the login cookie, so a new path logs every browser out once. |

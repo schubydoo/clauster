@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -177,6 +178,36 @@ class _BoundedProber:
 
 
 _PROBER = _BoundedProber(PROBE_TIMEOUT_SECONDS)
+
+
+def _resolve(path: Path) -> Path:
+    """Return ``path.resolve()`` (a probe for :class:`_BoundedProber`)."""
+    return path.resolve()
+
+
+def resolve_paths(paths: Iterable[Path]) -> dict[Path, Path]:
+    """Return ``{path: path.resolve()}`` for each path that answered within the bound.
+
+    For code outside discovery that resolves a session's working directory or a project
+    path, often on the event loop (TASK-602). It shares discovery's stuck record, so a
+    path under a folder that discovery found hung is left out at once, without a wait.
+    The caller must treat a path that is left out as unknown: it matches nothing.
+    """
+    return _PROBER.map(_resolve, paths)
+
+
+def _dir_state(path: Path) -> tuple[bool, bool]:
+    """Return whether ``path`` is a directory and whether it is readable (a probe)."""
+    return path.is_dir(), os.access(path, os.R_OK)
+
+
+def dir_state(path: Path) -> tuple[bool, bool] | None:
+    """Return ``(is_dir, readable)`` for ``path``; ``None`` when it did not answer in time.
+
+    The bounded form of the ``projects_root`` check that config validation and
+    ``clauster doctor`` run (TASK-602).
+    """
+    return _PROBER.map(_dir_state, [path]).get(path)
 
 
 def _resolve_trusted(trusted: Iterable[Path]) -> set[Path]:

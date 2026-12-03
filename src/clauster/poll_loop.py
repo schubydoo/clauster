@@ -71,6 +71,7 @@ from pathlib import Path
 from . import inspector, procutil, task_limits
 from .claude_cli import ClaudeNotFound
 from .config import ClausterConfig, ResumeMode
+from .discovery import resolve_paths
 from .field_decode import _ticks_on_exact_match
 from .models import (
     Attribution,
@@ -686,13 +687,20 @@ class PollLoop:
 
         def _owners_by_cwd() -> dict[Path, set[int]]:
             """Map each external session's resolved cwd to the bridge pids that own it."""
-            out: dict[Path, set[int]] = {}
+            owned: list[tuple[Path, int]] = []
             for s in reconciled:
                 if s.attribution is not Attribution.EXTERNAL:
                     continue  # first: bounds the psutil walk to external sessions
                 owner = procutil.bridge_ancestor(s.pid)
                 if owner is not None:
-                    out.setdefault(s.cwd.resolve(), set()).add(owner)
+                    owned.append((s.cwd, owner))
+            # Bounded (TASK-602): a cwd that does not answer is no evidence, so it can
+            # never prune a card. Unbounded, it held this worker and the whole tick.
+            real = resolve_paths(cwd for cwd, _ in owned)
+            out: dict[Path, set[int]] = {}
+            for cwd, owner in owned:
+                if cwd in real:
+                    out.setdefault(real[cwd], set()).add(owner)
             return out
 
         owners_by_cwd = await asyncio.to_thread(_owners_by_cwd)
@@ -771,10 +779,16 @@ class PollLoop:
         # Only projects with a live registry entry: this is N `realpath` syscalls per poll on
         # the hot path (and `resolve()` is materially costlier on Windows), and a project with
         # no instance can contribute neither an exclusion nor a prune candidate.
-        cwd_of_project = {
-            name: Path(discovered[name].path).resolve()
+        # Bounded, because this runs on the event loop (TASK-602). A project whose folder
+        # does not answer is left out: it gets no exclusion and is no prune candidate.
+        project_paths = {
+            name: Path(discovered[name].path)
             for name in {i.project for i in self._registry._instances.values()}
             if name in discovered
+        }
+        real_paths = resolve_paths(project_paths.values())
+        cwd_of_project = {
+            name: real_paths[path] for name, path in project_paths.items() if path in real_paths
         }
         own_project_pids: dict[Path, set[int]] = {}
         for inst in self._registry._instances.values():

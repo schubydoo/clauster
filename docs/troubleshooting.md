@@ -496,12 +496,15 @@ The same bound applies to these cases:
 - While a folder does not answer, the ghost-environment reaper refuses to run. A fork
   of a conversation is refused for a project whose transcript directory that folder
   can share.
-- A bridge that runs in the folder shows its sessions as external until the folder
-  answers.
-
-This protects the project list only. If a session runs in the folder that hangs,
-Clauster can still wait on that folder when it checks the session, and the dashboard
-can then stop answering until the folder answers.
+- The warning can name the folder of a running session, inside or outside
+  `projects_root`. Clauster leaves that session out of the dashboard counts until
+  the folder answers. It never shows it as an external session, and never offers to
+  adopt it. It also never takes it as a reason to remove a stopped card.
+- `clauster doctor` and the dashboard checks show `projects_root did not answer
+  within 1.0s (a hung mount?)` when `projects_root` hangs. A config load and a
+  config write fail with the same message. So if `projects_root` hangs when
+  Clauster starts, Clauster does not start. Under the `install-service` unit,
+  systemd starts it again after 5 seconds.
 
 **Fix:**
 

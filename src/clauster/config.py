@@ -1445,7 +1445,8 @@ class ClausterConfig(BaseModel):
     )
     projects_root: Path = Field(
         description="Directory whose children become project cards. Must exist, be a "
-        "directory, and be readable — validated at load. `~` is expanded.",
+        "directory, and be readable — validated at load. A `projects_root` that does not "
+        "answer within 1 second (a hung mount) fails the load. `~` is expanded.",
     )
     host: str = Field(
         default="127.0.0.1",
@@ -1605,10 +1606,25 @@ class ClausterConfig(BaseModel):
     @field_validator("projects_root")
     @classmethod
     def _projects_root_exists(cls, v: Path) -> Path:
-        """Require ``projects_root`` to be an existing, readable directory."""
-        if not v.is_dir():
+        """Require ``projects_root`` to be an existing, readable directory.
+
+        The check is bounded (TASK-602): a ``projects_root`` on a hung mount fails the load
+        after :data:`~clauster.discovery.PROBE_TIMEOUT_SECONDS` instead of blocking it, so
+        ``clauster doctor`` reports it and a config write is refused.
+        """
+        # Deferred: discovery imports models, which imports this module.
+        from .discovery import PROBE_TIMEOUT_SECONDS, dir_state
+
+        state = dir_state(v)
+        if state is None:
+            raise ValueError(
+                f"projects_root did not answer within {PROBE_TIMEOUT_SECONDS:.1f}s "
+                f"(a hung mount?): {v}"
+            )
+        is_dir, readable = state
+        if not is_dir:
             raise ValueError(f"projects_root does not exist or is not a directory: {v}")
-        if not os.access(v, os.R_OK):
+        if not readable:
             raise ValueError(f"projects_root is not readable: {v}")
         return v
 

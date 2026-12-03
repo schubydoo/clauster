@@ -77,6 +77,7 @@ from .discovery import (
     discover_projects_cached,
     invalidate_discovery_cache,
     is_valid_project_name,
+    resolve_paths,
     unanswered_entries,
 )
 
@@ -1273,9 +1274,14 @@ class SessionRunner:
         isn't managing — e.g. a bridge started from the terminal or Claude
         Desktop, which the pointer-walk misses but the ``agents --json``
         cross-check (computed in :meth:`poll_once`) already sees.
+
+        The routes call this on the event loop, so every path resolves through the
+        bounded prober (TASK-602). A project or a session cwd that does not answer
+        matches nothing, so its sessions are left out: a hung mount can only hide an
+        external session, never show one.
         """
-        by_path = {p.path.resolve(): name for name, p in self._discovered().items()}
-        out: dict[str, list[WorkingSession]] = {}
+        project_paths = {name: p.path for name, p in self._discovered().items()}
+        shown: list[WorkingSession] = []
         for session in self._sessions:
             if session.attribution is Attribution.ORPHANED:
                 # Back to today's display as soon as the row is no longer crashed (a Resume
@@ -1284,7 +1290,15 @@ class SessionRunner:
                     continue
             elif session.attribution is not Attribution.EXTERNAL:
                 continue
-            name = by_path.get(session.cwd.resolve())
+            shown.append(session)
+        if not shown:
+            return {}
+        real = resolve_paths([*project_paths.values(), *(s.cwd for s in shown)])
+        by_path = {real[path]: name for name, path in project_paths.items() if path in real}
+        out: dict[str, list[WorkingSession]] = {}
+        for session in shown:
+            cwd = real.get(session.cwd)
+            name = by_path.get(cwd) if cwd is not None else None
             if name is not None:
                 out.setdefault(name, []).append(session)
         return out
@@ -1379,30 +1393,38 @@ class SessionRunner:
         # RUNNING session there read as dormant and the Conversation (fork) picker's
         # `!live && turn_count > 0` filter surfaced it.
         worktree_prefix = pointers.sanitize_cwd(Path(project_path) / pointers.WORKTREE_SUBDIR)
-        try:
-            project_root = Path(project_path).resolve()
-        except OSError:  # pragma: no cover - resolve() on a pathological path
-            project_root = Path(project_path)
-
-        def _belongs(cwd: Path) -> bool:
-            """Decide whether ``cwd`` is this project's, pairing the name rule with containment."""
-            sanitized = pointers.sanitize_cwd(cwd)
+        project_root = Path(project_path)
+        live: set[str] = set()
+        in_worktrees: list[WorkingSession] = []
+        for s in self._sessions:
+            sanitized = pointers.sanitize_cwd(Path(s.cwd))
             if sanitized == target:
-                return True
+                live.add(s.local_uuid)
             # The name rule alone is ambiguous (sanitizing is lossy), so pair it with real
             # containment under the project — the liveness equivalent of the scan's
             # sibling-project exclusion, which is what keeps a neighbouring project out.
             # A stray `claude` run elsewhere under the project fails the prefix test, so it
-            # is still not claimed. Resolved because is_relative_to is purely lexical:
-            # unresolved, `…/worktrees/../../etc` would match and a symlinked cwd would not.
-            if not sanitized.startswith(f"{worktree_prefix}-"):
-                return False
-            try:
-                return cwd.resolve().is_relative_to(project_root)
-            except OSError:  # pragma: no cover - unreadable/looping symlink
-                return False
-
-        return {s.local_uuid for s in self._sessions if _belongs(Path(s.cwd))}
+            # is still not claimed.
+            elif sanitized.startswith(f"{worktree_prefix}-"):
+                in_worktrees.append(s)
+        if not in_worktrees:
+            return live
+        # Resolved because is_relative_to is purely lexical: unresolved,
+        # `…/worktrees/../../etc` would match and a symlinked cwd would not. The routes call
+        # this on the event loop, so the resolve is bounded (TASK-602): a root or a cwd
+        # that does not answer claims nothing, and the session reads as not live.
+        try:
+            real = resolve_paths([project_root, *(Path(s.cwd) for s in in_worktrees)])
+        except OSError:  # pragma: no cover - unreadable/looping symlink
+            return live
+        root = real.get(project_root)
+        if root is None:
+            return live
+        for s in in_worktrees:
+            cwd = real.get(Path(s.cwd))
+            if cwd is not None and cwd.is_relative_to(root):
+                live.add(s.local_uuid)
+        return live
 
     # ----- persistence (state.json, D14) ----------------------------------
 
@@ -2580,10 +2602,15 @@ class SessionRunner:
                 await asyncio.to_thread(proc.wait)
             except (ProcessLookupError, OSError) as exc:
                 _log.debug("force-kill of poisoned bridge %s was a no-op: %s", proc.pid, exc)
+        # Bounded, on the event loop (TASK-602): a folder that does not answer is logged
+        # like the OSError below, and the pointer stays.
+        resolved = resolve_paths([project_path]).get(project_path)
         try:
+            if resolved is None:
+                raise TimeoutError(f"{project_path} did not answer (a hung mount?)")
             await asyncio.to_thread(
                 pointers.clear_pointer,
-                project_path.resolve(),
+                resolved,
                 claude_projects_dir=self._claude_projects_dir,
                 keep_mtime=False,
             )
@@ -2964,8 +2991,13 @@ class SessionRunner:
                 # pointer directory off the process's real (absolute) cwd, so a *relative*
                 # projects_root would otherwise sanitize to the wrong directory and silently
                 # miss the pointer (Greptile #868 P1).
-                project_path = (self._config.projects_root / project_name).resolve()
+                # Bounded, on the event loop (TASK-602): a folder that does not answer is
+                # a filesystem hiccup like the OSError below, so the pointer stays.
+                unresolved = self._config.projects_root / project_name
+                project_path = resolve_paths([unresolved]).get(unresolved)
                 try:
+                    if project_path is None:
+                        raise TimeoutError(f"{unresolved} did not answer (a hung mount?)")
                     await asyncio.to_thread(
                         pointers.clear_pointer,
                         project_path,
@@ -3228,7 +3260,12 @@ class SessionRunner:
             # foreign project's bridge must not be advertised as adoptable only for
             # every resulting Adopt click to 409.
             cwd = procutil.proc_cwd(ptr.pid)
-            if cwd is not None and cwd.resolve() == proj.path.resolve():
+            if cwd is None:
+                continue
+            # Bounded (TASK-602): this worker must not hold a default-executor thread on
+            # a hung folder. A side that does not answer is not adoptable (fail closed).
+            real = resolve_paths([cwd, proj.path])
+            if cwd in real and proj.path in real and real[cwd] == real[proj.path]:
                 adoptable.add(name)
         return adoptable
 

@@ -48,6 +48,7 @@ from .config import (
     ResumeMode,
     SpawnMode,
 )
+from .discovery import resolve_paths
 from .field_decode import (
     _pointer_start_ticks,
     _row_float,
@@ -1948,7 +1949,12 @@ class Rediscovery:
         # guess). Same fail-closed posture as the #948 fork gate for the same
         # collision (#949 review).
         cwd = await asyncio.to_thread(procutil.proc_cwd, ptr.pid)
-        if cwd is None or cwd.resolve() != proj.path.resolve():
+        if cwd is None:
+            return None
+        # On the event loop, so bounded (TASK-602). A side that does not answer is the
+        # unreadable-cwd case above: no take-over on a guess.
+        real = resolve_paths([cwd, proj.path])
+        if cwd not in real or proj.path not in real or real[cwd] != real[proj.path]:
             return None
         persisted_hit = self._persisted_for_project(proj.name)
         saved = persisted_hit[1] if persisted_hit is not None else {}
