@@ -124,8 +124,8 @@ auth:
 #   redact_session_url: false      # false = verbatim on disk, redacted over WS
 #   strip_ansi_in_stream: true
 #   # retention_max_age_days: 30   # drop a spawn's log set once its newest file is older (0 = forever)
-# A standard bridge's stdout/stderr (`<label>-<ts>-<seq>.stderr.log`) has a fixed 1 MiB cap
-# while it runs; no key sets it (docs/privacy.md).
+# A standard bridge's stdout/stderr file (`<label>-<ts>-<seq>.stderr.log`) has a fixed size
+# cap, and no key sets it (docs/privacy.md).
 
 # Project create/clone guards (clone URLs are user-supplied + hit the network). The scalars plus
 # `allowed_schemes` / `allowed_private_cidrs` are also editable from the **Advanced settings**

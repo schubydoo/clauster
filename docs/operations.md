@@ -423,11 +423,9 @@ over a WebSocket to the dashboard's live log view.
   bridge's stdout/stderr so the UI can show *why* instead of a bare "Failed to
   start". A standard bridge that dies while it starts up shows the same tail on
   its card, also when it ends Crashed or Stopped. That stdout/stderr goes to
-  `<label>-<timestamp>-<seq>.stderr.log`. When the file passes a fixed 1 MiB,
-  the next poll cuts it back: Clauster keeps the full lines of the first 64 KiB
-  and adds a note, and the bridge writes its newer output after the note. The
-  poll does not cut the file while this Clauster's spawn or startup watch still
-  owns the bridge.
+  `<label>-<timestamp>-<seq>.stderr.log`. Clauster holds this file under a
+  fixed size cap. [The privacy page](privacy.md#at-rest-inventory) lists the
+  cap and its limits.
   `clauster logs <instance>` reads a dead bridge's log too, so you do not
   have to find the file yourself — see [reading a stopped or crashed bridge's
   log](reference/cli.md#reading-a-stopped-or-crashed-bridges-log).

@@ -2,4 +2,4 @@
 default: patch
 ---
 
-A standard bridge's `.stderr.log` now stays under a fixed 1 MiB cap while it runs, and a bridge that dies during startup shows its stderr reason on the card also when it ends Crashed or Stopped.
+A standard bridge that this release starts has its `.stderr.log` cut back to its startup output once it passes 1 MiB, and a bridge that dies during startup shows its stderr reason on the card also when it ends Crashed or Stopped.

@@ -454,8 +454,9 @@ class PollLoop:
                     # observing, for the same reason as the flush. Skipped while the spawn or
                     # its startup watch owns the row: they read this file for the reason of a
                     # failed start, and a cut in that read would replace the reason. Once neither
-                    # owns it, nothing reads this file for this row again (a resume makes a new
-                    # row with a new log stem).
+                    # owns it, nothing in this process reads this file for this row again (a
+                    # resume makes a new row with a new log stem). A peer process's own startup
+                    # watch is not seen here; its file rarely passes the cap before registration.
                     if not self._startup_owned(instance):
                         await asyncio.to_thread(self._cap_stderr_log, instance)
 
