@@ -2195,11 +2195,13 @@ cases show in clear. Put a secret in <code>env</code>, which is always masked.</
 </ul>
 <p>A flag that is not a credential can also show a mask. For example, the value of
 <code>--max-tokens</code> shows as <code>********</code>.</p>
-<p>This masking applies to the editor views only. In tests with Claude Code
-2.1.330, the debug log did not hold the <code>args</code> of a server when the server
-connected, failed to start, exited, or sent invalid output. The log did hold
-what the server printed to stderr. If a server prints its own <code>args</code>, the value
-can show in the bridge log stream in the dashboard.</p>
+<p>This masking applies to the editor views. In tests with Claude Code 2.1.330,
+the debug log did not hold the <code>args</code> of a server when the server connected,
+failed to start, exited, or sent invalid output. The log did hold what the
+server printed to stderr. If a server prints its own <code>args</code>, the bridge log
+stream in the dashboard masks the value of a flag with one of the names above
+as <code>&lt;redacted&gt;</code>. That mask has other limits, for example a value on another line
+than its flag shows. See <a href="../../security/#log-redaction">Log redaction</a>.</p>
 <p>If you leave the mask in place, the save keeps the stored value. A <code>url</code> that
 holds a mask keeps the stored URL only when every visible character of it is
 unchanged. Clauster compares the text exactly. If you change any part of such a
@@ -3475,6 +3477,11 @@ space at the start or the end is part of the name.</p>
 <td>A marketplace Add or Update, or a plugin Install or Update, returns <code>400</code> with "could not fetch its git source"</td>
 <td>git reports that the repository does not exist, or that this host has no access to it. When git prints the URL, the message names it. A user name, a password, query values and the fragment show as <code>********</code>, and the host stays visible. It is not a missing plugin or marketplace, so it is not a <code>404</code></td>
 <td>Make sure that the URL is correct, and that the host can fetch it with the credentials that git on the host has</td>
+</tr>
+<tr>
+<td>A marketplace or plugin change returns <code>400</code> with another git message, such as <code>unable to access '&lt;url&gt;': The requested URL returned error: 403</code></td>
+<td>git could not fetch the source, for example because the server refused the credentials. Every URL that git names in the message shows as in the row above. A URL that holds a quote or a space is masked only up to that character. A <code>'</code> in the user name or the password, or in the "repository not found" message, is not such a stop</td>
+<td>Make sure that the host can fetch the URL with the credentials that git on the host has</td>
 </tr>
 <tr>
 <td>Removing a marketplace returns <code>404</code> with "is not declared at … scope"</td>
