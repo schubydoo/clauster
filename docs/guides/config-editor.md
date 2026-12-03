@@ -888,12 +888,16 @@ this editor.
 - `memory`, `color` and `experimental.cacheTtl` offer their listed values,
   written exactly as listed. Another text value saves with a warning.
 - `effort` accepts a level name in any case, the alias `med`, or an integer.
-  Another word saves with a warning. Clauster refuses an `effort` number that
+  It accepts these inside a one-item list too, such as `[high]`. Another word
+  saves with a warning. Clauster refuses an `effort` number that
   Claude Code cannot hold, such as `1e400`. `isolation` offers `worktree` and
   also `remote`, which Claude Code reads but does not document.
 - `model` must be text to YAML 1.2. An unquoted `1e3` or `0o17` is a number to
   Claude Code, which then ignores `model`, so Clauster refuses it. Quote the
   value, or write `!!str 1e3`.
+- `description` must be text to YAML 1.2 too. Claude Code skips a subagent
+  whose description is a number, such as an unquoted `1e3` or `0o17`, so
+  Clauster refuses it. Quote the value.
 - `maxTurns` and `autoCompactWindow` accept a number or a string that Claude
   Code reads as a whole number, for example `200000`, `"200,000"` or `2e5`.
   `autoCompactWindow` must be from `100000` to `1000000`. Do not write

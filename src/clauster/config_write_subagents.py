@@ -419,9 +419,11 @@ def _validate_disallowed_tools(value: Any, label: str) -> None:
 # `maxTurns` and `autoCompactWindow` go through one CLI helper (`bbr`): a number is used as
 # is, anything else is stringified, trimmed, and then read as exponent notation, as a
 # grouped integer (`200,000`, `200_000`), or with JavaScript's `parseInt`. `effort` uses a
-# second helper (`dq`) with its own rules. These mirror both, for the scalar YAML types only:
-# a list or mapping reaches those helpers solely through JavaScript's string coercion of an
-# object, which this surface does not treat as a value the CLI reads.
+# second helper (`dq`) with its own rules. These mirror the first for the scalar YAML types
+# only: a list or mapping reaches it solely through JavaScript's string coercion of an
+# object, which this surface does not treat as a value the CLI reads. `effort` is the
+# exception (TASK-574): :func:`_validate_effort` reads a list through the shared
+# :func:`~clauster.config_write.cli_effort`, which joins it as the CLI does.
 
 #: The CLI's exponent-notation and grouped-integer patterns (`R` and `E` in its source).
 #: JavaScript regular expressions and ``parseInt`` take ASCII digits only, where Python's
@@ -484,17 +486,16 @@ def _validate_positive_int(value: Any, label: str) -> None:
 
 
 def _validate_effort(value: Any, label: str) -> None:
-    """Reject ``value`` unless it is text or a number; warn when the CLI reads no level from it.
+    """Reject ``value`` unless the CLI reads an effort from it; warn about an unknown word.
 
     The levels are suggestions (TASK-524): a word the CLI reads no level from saves with a
-    warning, because Claude Code may add a level before this list does. A value that is not
-    a string or a number (a list, a mapping, a Boolean), and a string that starts with an
-    integer the CLI cannot hold, are refused.
-
-    The shared reader (:func:`~clauster.config_write.cli_effort`) also reads a list, as the
-    CLI does; this surface reads the scalar YAML types only, so a list is still refused.
+    warning, because Claude Code may add a level before this list does. A list saves when the
+    CLI reads a level or an integer from it: the 2.1.335 agent-file loader stringifies
+    anything that is not a number, so ``[high]`` is high and ``[3]`` is 3 (TASK-574), as
+    on the Skills tab. Any other list, a mapping, a Boolean, and a string that starts with
+    an integer the CLI cannot hold, are refused.
     """
-    if isinstance(value, (str, int, float)) and _cli_effort(value) is not None:
+    if _cli_effort(value) is not None:
         return
     # A string that starts with an integer is a number the CLI could not hold (Infinity).
     if not isinstance(value, str) or not value or _JS_PARSE_INT_RE.match(value.lower()):
@@ -771,9 +772,10 @@ def _validate_env(value: Any, label: str) -> None:
 #: here and a string there, ``010`` is 8 here and 10 there.
 #: :func:`_refuse_yaml11_only_spellings` refuses those for the boolean and number fields.
 #: Other differences are stricter here, for example a plain ``2024-01-01`` is a date to
-#: PyYAML, so it is refused as a ``maxTurns`` that the CLI would read as 2024. ``model`` and
-#: ``effort`` are also read from the YAML 1.2 view (:func:`_refuse_yaml12_only_numbers`), so
-#: a plain ``model: 1e3``, a number to the CLI, is refused; the string values of an inline
+#: PyYAML, so it is refused as a ``maxTurns`` that the CLI would read as 2024. ``model``,
+#: ``effort`` and the required ``description`` are also read from the YAML 1.2 view
+#: (:func:`_refuse_yaml12_only_numbers`), so a plain ``model: 1e3`` or ``description: 1e3``,
+#: a number to the CLI, is refused; the string values of an inline
 #: MCP definition are compared by the shared seam.
 _OPTIONAL_FRONTMATTER_RULES: tuple[tuple[str, _FrontmatterRule], ...] = (
     # Claude Code accepts either a comma-separated string or an array for these —
@@ -864,7 +866,12 @@ def validate_frontmatter(candidate: Any, *, expected_name: str | None = None) ->
     # Non-empty, not non-blank: the CLI skips a file whose description is missing, empty or
     # not a string, but it loads one whose description is only whitespace.
     if not isinstance(description, str) or not description:
-        raise cw.InvalidCandidateError("frontmatter 'description' must be a non-empty string")
+        # A plain scalar that YAML reads as another type (`10`, `yes`, `null`) needs quotes,
+        # so say so, as for `name` (TASK-579). An empty string or a container does not.
+        hint = "" if isinstance(description, (str, list, dict)) else f". {_DESCRIPTION_QUOTE_HINT}"
+        raise cw.InvalidCandidateError(
+            f"frontmatter 'description' must be a non-empty string{hint}"
+        )
 
     for key, check in _OPTIONAL_FRONTMATTER_RULES:
         if key in candidate:
@@ -894,18 +901,33 @@ def validate_agent_content(candidate: Any, *, expected_name: str | None = None) 
             _refuse_yaml12_only_numbers(cw.frontmatter_header(candidate, header), frontmatter)
 
 
+#: How to keep a ``description`` text, for the refusals that find it is not.
+_DESCRIPTION_QUOTE_HINT = (
+    "YAML reads some plain values, such as 10, 1e3, 0o17, yes and null, as other types: "
+    'quote it, as in description: "1e3"'
+)
+
+
 def _refuse_yaml12_only_numbers(header: str, frontmatter: dict[str, Any]) -> None:
-    """Refuse a ``model`` or ``effort`` that only the CLI's YAML 1.2 reads as a number.
+    """Refuse a field that only the CLI's YAML 1.2 reads as a number, where that matters.
 
     A plain ``1e3`` or ``0o17`` is text to PyYAML and a number to YAML 1.2 (TASK-485). The
-    2.1.330 agent-file loader reads ``model`` only when it is text, so ``model: 1e3`` would
-    leave the subagent on the session model; and ``effort: 1e400`` is ``Infinity`` there,
-    which it ignores. Each check reads the value from :func:`~clauster.config_write.
-    yaml12_view`, so ``!!str 1e3`` and a quoted ``'1e3'`` stay text and save.
+    2.1.335 agent-file loader skips a subagent whose ``description`` is not text
+    (TASK-579), and it reads ``model`` only when it is text, so ``model: 1e3`` would leave
+    the subagent on the session model; and ``effort: 1e400`` is ``Infinity`` there, which
+    it ignores. Each check reads the value from :func:`~clauster.config_write.yaml12_view`,
+    so ``!!str 1e3`` and a quoted ``'1e3'`` stay text and save.
     """
     view = cw.yaml12_view(header, what="frontmatter")
     if not isinstance(view, dict):  # pragma: no cover - the header loaded as a mapping
         return
+    if not isinstance(view.get("description"), str):
+        # validate_frontmatter already required PyYAML's value to be text.
+        raise cw.InvalidCandidateError(
+            "frontmatter 'description' is a number to the YAML 1.2 that Claude Code reads, "
+            "and Claude Code skips a subagent whose description is not text. "
+            f"{_DESCRIPTION_QUOTE_HINT}"
+        )
     if isinstance(frontmatter.get("model"), str) and not isinstance(view.get("model"), str):
         raise cw.InvalidCandidateError(
             "frontmatter 'model' is a number to the YAML 1.2 that Claude Code reads, and "
