@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
+import time
 
+import pytest
+
+import clauster.discovery as disc
 from clauster.discovery import (
     _DiscoveryCache,
     discover_projects,
@@ -260,3 +266,190 @@ def test_load_trusted_paths_skips_non_dict_and_untrusted_entries(tmp_path):
         )
     )
     assert _load_trusted_paths(claude_json) == {Path("/p/trusted")}
+
+
+# ----- TASK-586: a hung mount under projects_root must not freeze the server ----------
+#
+# These tests hold a real stat: they patch a pathlib method so that one path blocks on
+# an Event, the way a FUSE or network mount that never answers blocks the syscall. The
+# patch goes on the concrete class of the path (PosixPath or WindowsPath), so it works on
+# every OS and Python version, and every other path still runs the real method.
+
+_HOLD_TIMEOUT = 0.2  # the probe bound for these tests; production uses 1.0 s
+_PROBE_THREAD = "clauster-discovery-probe"
+
+
+def _hold(monkeypatch, path_cls, method: str, held):
+    """Make ``path_cls.<method>`` block on an Event for ``held`` paths; count the calls."""
+    release = threading.Event()
+    calls = {"n": 0}
+    real = getattr(path_cls, method)
+
+    def _held(self, *args, **kwargs):
+        if self in held:
+            calls["n"] += 1
+            release.wait(timeout=60)  # a test that forgets to release cannot hang CI
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(path_cls, method, _held)
+    return release, calls
+
+
+def _fresh_prober(monkeypatch):
+    """Give the test its own prober, so no stuck record leaks between tests."""
+    prober = disc._BoundedProber(_HOLD_TIMEOUT)
+    monkeypatch.setattr(disc, "_PROBER", prober)
+    return prober
+
+
+def _alive_probe_threads(expected: int) -> int:
+    """Return the live probe-lane count once it settles at ``expected`` (or the deadline)."""
+    deadline = time.monotonic() + 5
+    while True:
+        alive = sum(1 for t in threading.enumerate() if t.name == _PROBE_THREAD)
+        if alive <= expected or time.monotonic() > deadline:
+            return alive
+        time.sleep(0.01)
+
+
+def test_hung_entry_is_skipped_bounded_and_holds_one_thread(projects_root, tmp_path, monkeypatch):
+    prober = _fresh_prober(monkeypatch)
+    hung = projects_root / "hung"
+    hung.mkdir()
+    baseline = _alive_probe_threads(0)
+    release, calls = _hold(monkeypatch, type(hung), "is_dir", {hung})
+    try:
+        started = time.monotonic()
+        projects = discover_projects(projects_root, claude_json=tmp_path / "nope.json")
+        # The held stat would never return: the scan comes back after about one bound,
+        # with the other projects and without the hung entry.
+        assert time.monotonic() - started < 5
+        assert [p.name for p in projects] == ["alpha", "beta", "gamma"]
+        assert calls["n"] == 1
+
+        # Every later scan skips the hung entry at once and starts no thread on it: many
+        # polls still leave exactly one thread held, never one per poll.
+        for _ in range(20):
+            started = time.monotonic()
+            again = discover_projects(projects_root, claude_json=tmp_path / "nope.json")
+            assert time.monotonic() - started < _HOLD_TIMEOUT
+            assert [p.name for p in again] == ["alpha", "beta", "gamma"]
+        assert calls["n"] == 1
+        assert _alive_probe_threads(baseline + 1) == baseline + 1
+    finally:
+        release.set()
+
+    # Once the stat answers, the held lane exits and the next scan finds the entry again.
+    prober._stuck[hung].join(timeout=5)
+    recovered = discover_projects(projects_root, claude_json=tmp_path / "nope.json")
+    assert [p.name for p in recovered] == ["alpha", "beta", "gamma", "hung"]
+    assert _alive_probe_threads(baseline) == baseline
+
+
+def test_hung_trusted_path_reads_untrusted_not_blocked(projects_root, tmp_path, monkeypatch):
+    # A trusted path in ~/.claude.json that sits on a hung mount is resolved through the
+    # prober too. It drops out of the trusted set, so trust degrades in the deny
+    # direction (fail closed) instead of blocking the scan.
+    _fresh_prober(monkeypatch)
+    # An ancestor grant: gamma is not a git repo, so it inherits trust while it resolves.
+    ancestor = projects_root.parent
+    claude_json = tmp_path / "trust.json"
+    claude_json.write_text(
+        json.dumps({"projects": {str(ancestor): {"hasTrustDialogAccepted": True}}})
+    )
+    before = {p.name: p.trust_state for p in discover_projects(projects_root, claude_json)}
+    assert before["gamma"] is TrustState.TRUSTED
+
+    release, calls = _hold(monkeypatch, type(ancestor), "resolve", {ancestor})
+    try:
+        started = time.monotonic()
+        projects = discover_projects(projects_root, claude_json)
+        assert time.monotonic() - started < 5
+        assert calls["n"] == 1
+        assert {p.name: p.trust_state for p in projects}["gamma"] is TrustState.UNTRUSTED
+        # trust_state_for (the spawn-time trust check) takes the same bounded path.
+        started = time.monotonic()
+        assert trust_state_for(projects_root / "gamma", {ancestor}) is TrustState.UNTRUSTED
+        assert time.monotonic() - started < _HOLD_TIMEOUT
+        assert calls["n"] == 1
+    finally:
+        release.set()
+
+
+def test_hung_projects_root_raises_timeout_once_then_at_once(projects_root, tmp_path, monkeypatch):
+    # projects_root itself on a hung mount: the cache's mtime stat and the scan's listing
+    # share one stuck record, so the scan raises TimeoutError (an OSError, like a missing
+    # root) after one bound, without a second wait and without a second held thread.
+    _fresh_prober(monkeypatch)
+    cache = _DiscoveryCache()
+    path_cls = type(projects_root)
+    release, stat_calls = _hold(monkeypatch, path_cls, "stat", {projects_root})
+    _, list_calls = _hold(monkeypatch, path_cls, "iterdir", {projects_root})
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="did not answer"):
+            cache.get(projects_root, tmp_path / "nope.json")
+        assert time.monotonic() - started < 5
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            cache.get(projects_root, tmp_path / "nope.json")
+        assert time.monotonic() - started < _HOLD_TIMEOUT
+        assert stat_calls["n"] == 1
+        assert list_calls["n"] == 0
+    finally:
+        release.set()
+
+
+def test_probe_error_still_propagates(projects_root, tmp_path, monkeypatch):
+    # A probe that raises (not a hang) surfaces to the caller, as the inline stat did.
+    _fresh_prober(monkeypatch)
+    real = type(projects_root).is_dir
+
+    def _eio(self):
+        if self.name == "beta":
+            raise OSError(5, "Input/output error")
+        return real(self)
+
+    monkeypatch.setattr(type(projects_root), "is_dir", _eio)
+    with pytest.raises(OSError, match="Input/output error"):
+        discover_projects(projects_root, claude_json=tmp_path / "nope.json")
+
+
+def test_hung_entry_blocks_the_event_loop_at_most_once(projects_root, tmp_path, monkeypatch):
+    # The runner's _discovered() calls discovery from the event loop (the poll loop, the
+    # spawn and trust paths). With a held stat, a heartbeat task on the loop (what keeps
+    # /healthz answering) misses at most one bound on the first poll, and nothing after.
+    _fresh_prober(monkeypatch)
+    hung = projects_root / "hung"
+    hung.mkdir()
+    release, _ = _hold(monkeypatch, type(hung), "is_dir", {hung})
+    cache = _DiscoveryCache(ttl_seconds=0.0)  # every poll rescans, as after the TTL
+
+    async def _run() -> list[float]:
+        gaps: list[float] = []
+        beat = time.monotonic()
+
+        async def _heartbeat() -> None:
+            nonlocal beat
+            while True:
+                await asyncio.sleep(0.01)
+                now = time.monotonic()
+                gaps.append(now - beat)
+                beat = now
+
+        task = asyncio.create_task(_heartbeat())
+        for _ in range(5):  # five poll ticks, each a synchronous scan on the loop
+            await asyncio.sleep(0.05)
+            names = [p.name for p in cache.get(projects_root, tmp_path / "nope.json")]
+            assert names == ["alpha", "beta", "gamma"]
+        await asyncio.sleep(0.05)
+        task.cancel()
+        return gaps
+
+    try:
+        gaps = asyncio.run(_run())
+    finally:
+        release.set()
+    long_gaps = [g for g in gaps if g > _HOLD_TIMEOUT / 2]
+    assert len(long_gaps) == 1  # the first tick only
+    assert long_gaps[0] < 5

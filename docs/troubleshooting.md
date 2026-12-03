@@ -462,6 +462,35 @@ writes.
 2. Repair or remount that folder.
 3. Click **Resume** again.
 
+### A project is missing from the dashboard, and the log says it "did not answer"
+
+**What you see:** a folder in `projects_root` does not show as a project. The
+Clauster log has a warning like this:
+
+```text
+discovery: /path/to/projects/<name> did not answer within 1.0s (a hung mount?);
+skipping it until it answers
+```
+
+**Cause:** Clauster checks each folder in `projects_root` when it lists the
+projects. The check of this folder took more than 1 second, so Clauster left the
+folder out. Usually the folder is a network or FUSE mount (NFS, SMB, sshfs) that
+hangs. The other projects and the dashboard keep working. Clauster does not check
+the folder again until the first check returns, so one hung mount holds one
+background thread, not one for each poll. When the check returns, the project shows
+again within a few seconds. A path in `~/.claude.json` that gives trust and does not
+answer is skipped the same way. The projects under it then show as not trusted until
+it answers.
+
+If `projects_root` itself does not answer, the project list fails, the same as for a
+missing `projects_root`. The error in the log says `projects_root ... did not answer`.
+
+**Fix:**
+
+1. On the Clauster host, run `ls` on the folder as the user that runs Clauster. A
+   command that does not return confirms the hung mount.
+2. Repair or remount that folder. You do not have to restart Clauster.
+
 ### A fork from the Claude desktop app shows as a background agent, and it stops after an idle hour
 
 **What you see:** you fork an Interactive Session (pty) in the Claude desktop app.
