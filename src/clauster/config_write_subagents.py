@@ -118,7 +118,14 @@ from .config_write_mcp import (
 )
 from .config_write_permissions import RECOGNIZED_MODES, is_bypass_mode
 from .config_write_settings import _orphan_sentinel_path
-from .config_write_skills import _mask_header_values, _merge_line_views
+from .config_write_skills import (
+    _BINARY_TAG,
+    MAX_FILE_BYTES,
+    _mask_header_values,
+    _masked_whole,
+    _merge_line_views,
+    _yaml12_may_refuse,
+)
 
 #: The directory name holding subagent files under ``.claude/`` at either scope.
 AGENTS_DIRNAME = "agents"
@@ -1097,7 +1104,12 @@ def _list_agents(root: Path, source: str) -> list[dict[str, Any]]:
     (best-effort) to surface its ``description`` for a summary view; a file that
     fails to decode as UTF-8 or parse as frontmatter still appears (its ``content``
     is only unavailable/rejected from the single-agent read, not from this listing),
-    with ``description: None``. A filename that doesn't parse as a valid agent name
+    with ``description: None``. A header that only
+    :class:`~clauster.config_write.FrontmatterLoader` reads (a tab in an unquoted value or
+    after a ``|``) still shows its description, with the line masks of
+    :func:`~clauster.config_write.redact_secret_lines` added (TASK-584), unless the header
+    holds an alias (:func:`_header_has_alias`); its GET ``frontmatter`` stays empty
+    (:func:`_parse_shown_frontmatter`). A filename that doesn't parse as a valid agent name
     is skipped outright — it was never written by this surface and can't be resolved
     by name through :func:`_resolve` either, so it is neither editable nor listable
     as a named resource.
@@ -1139,7 +1151,8 @@ def _list_agents(root: Path, source: str) -> list[dict[str, Any]]:
         read_only = _is_read_only_file(entry, raw)
         description: str | None = None
         try:
-            frontmatter = _parse_shown_frontmatter(raw.decode("utf-8"))
+            text = raw.decode("utf-8")
+            frontmatter, loads_as_before = _parse_frontmatter_for_view(text)
             value = frontmatter.get("description")
             if isinstance(value, str):
                 # Masked as the editor masks it (a `${VAR}` or a credential URL in it,
@@ -1147,6 +1160,15 @@ def _list_agents(root: Path, source: str) -> list[dict[str, Any]]:
                 description = _mask_url_cred_values(cw.redact_secrets(value, "description"), {})
         except (UnicodeDecodeError, cw.InvalidCandidateError):
             description = None
+        else:
+            if description is not None and not loads_as_before:
+                # A header only FrontmatterLoader reads (TASK-584): its editor view masks it
+                # line by line, so the description gets the line masks too, on top of the
+                # masks above (for example a credential URL in the middle of it). One with
+                # an alias lists none: the description can be a value masked by its key.
+                description = (
+                    None if _header_has_alias(text) else cw.redact_secret_lines(description)
+                )
         out.append(
             {
                 "name": name,
@@ -1158,6 +1180,29 @@ def _list_agents(root: Path, source: str) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def _header_has_alias(text: str) -> bool:
+    """Whether the frontmatter Claude Code reads from ``text`` holds an alias (``*name``).
+
+    An alias can make the ``description`` the same value as one that the editor masks by
+    its key (``env: {TOKEN: &t x}`` and ``description: *t``), and the list masks the
+    description by its own shape only. So the list shows no description for a header that
+    only :class:`~clauster.config_write.FrontmatterLoader` reads and holds an alias, which is
+    what it showed before (TASK-584). A scan that cannot finish counts as an alias (fail
+    closed).
+    """
+    match = _FRONTMATTER_RE.match(text)
+    if match is None:
+        return False
+    try:
+        source = cw.cli_frontmatter_text(cw.frontmatter_header(text, match))
+        return any(
+            isinstance(token, yaml.AliasToken)
+            for token in yaml.scan(source, Loader=cw.FrontmatterLoader)
+        )
+    except (yaml.YAMLError, RecursionError):
+        return True
 
 
 def list_user_agents(claude_json: Path) -> list[dict[str, Any]]:
@@ -1878,6 +1923,70 @@ def _rewrite_values(text: str, target: dict[str, Any], *, stored: str | None) ->
     return None
 
 
+#: Text that a key decoding to ``env`` needs in its source: the word itself (in any case,
+#: so ``environment`` matches too), or a backslash, which can escape any of its letters in a
+#: double-quoted key. Folding a key over lines adds a space or a line break, never joins two
+#: words. ``binary`` and a ``%`` escape in a tag (:func:`_may_hold_env`) are here for a
+#: ``!!binary`` key, whose text is base64. Fixed words only, so a search costs one pass.
+_ENV_SPELLING_RE = re.compile(r"env|binary|\\", re.IGNORECASE)
+
+
+def _may_hold_env(header: str) -> bool:
+    """Whether a frontmatter ``header`` that the shared seam refuses may hold an ``env`` field.
+
+    :func:`frontmatter_view` masks every ``env`` value by its key, which the Skills header
+    view does not know. A header whose text cannot spell the key (:data:`_ENV_SPELLING_RE`,
+    or a tag with a ``%`` escape) holds no such field. Otherwise the key is looked for in
+    the composed YAML, where escapes, aliases and block keys are already decoded: a key of
+    the top-level mapping, or of a mapping that a top-level merge key brings in, whose
+    text is ``env`` in any case, or that is tagged ``binary``. The composed keys are trusted
+    only where PyYAML reads the structure Claude Code reads, under the checks
+    :func:`~clauster.config_write_skills._mask_header_values` applies. A header that fails
+    one of them, or does not compose, counts as holding the field (fail closed). So does a
+    header over :data:`~clauster.config_write_skills.MAX_FILE_BYTES`, without being parsed:
+    the Skills view masks it whole too.
+    """
+    if len(header.encode("utf-8")) > MAX_FILE_BYTES:
+        return True
+    if _ENV_SPELLING_RE.search(header) is None and not any(
+        "%" in word[word.index("!") :] for word in header.split() if "!" in word
+    ):
+        return False
+    try:
+        source = cw.cli_frontmatter_text(header)
+        root = yaml.compose(source, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, RecursionError):
+        return True
+    if (
+        "---" in header
+        or any(char in header for char in "\x85\u2028\u2029")
+        or source != header
+        or cw._version_split(source) is not None
+        or _yaml12_may_refuse(source, root)
+    ):
+        return True
+    seen: set[int] = set()
+    stack: list[yaml.Node] = [] if root is None else [root]
+    while stack:  # the top-level mapping, and every mapping a top-level merge key brings
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            stack += node.value  # a merge key's list of mappings
+            continue
+        if not isinstance(node, yaml.MappingNode):
+            continue
+        for key, value in node.value:
+            if key.tag == _MERGE_TAG:
+                stack.append(value)
+            elif not isinstance(key, yaml.ScalarNode):
+                return True
+            elif key.value.casefold() == "env" or key.tag == _BINARY_TAG:
+                return True
+    return False
+
+
 def _unloaded_header_view(header: str) -> str:
     """Return the view of a frontmatter ``header`` that the shared seam refuses.
 
@@ -1892,8 +2001,18 @@ def _unloaded_header_view(header: str) -> str:
     :func:`~clauster.config_write_skills._no_less_masked`: the result never shows text that
     the old view (the line masks alone) hid. A save cannot keep a mask in such a header
     (:func:`_keep_masked_values`).
+
+    A header that may hold an ``env`` field (:func:`_may_hold_env`) has every non-blank line
+    masked whole first: :func:`frontmatter_view` masks every ``env`` value by its key, which
+    the Skills view and the line masks do not know. Without this, a header that loaded
+    before and is refused now (an anchor split, TASK-573) showed its ``env`` values that the
+    loaded view masked.
     """
-    shown = cw.redact_secret_lines(_mask_header_values(header, readable=True))
+    if _may_hold_env(header):
+        header_view = "".join(_masked_whole(line) for line in header.splitlines(keepends=True))
+    else:
+        header_view = _mask_header_values(header, readable=True)
+    shown = cw.redact_secret_lines(header_view)
     return _merge_line_views(header, cw.redact_secret_lines(header), shown)
 
 
@@ -1924,20 +2043,34 @@ def _mask_agent_text(text: str) -> str | None:
 
 
 def _parse_shown_frontmatter(text: str) -> dict[str, Any]:
-    """Parse ``text``'s frontmatter for a VIEW (content, display field, list), or raise.
+    """Parse ``text``'s frontmatter for a VIEW (content, display field), or raise.
 
     A header that only :class:`~clauster.config_write.FrontmatterLoader` reads (a tab in an
-    unquoted value, TASK-485) raises :class:`~clauster.config_write.InvalidCandidateError`
-    here, as it did before that loader: every view then takes the line-by-line masking of a
-    header that does not load. The structural masks (:func:`frontmatter_view`) are not
-    the whole of that masking, for example a credential URL in the middle of a value, so a
-    view must never show less than it did. Saves still read such a header.
+    unquoted value, TASK-485, or after a ``|``, TASK-573) raises
+    :class:`~clauster.config_write.InvalidCandidateError` here, as it did before that
+    loader: every view then takes the line-by-line masking of a header that does not load.
+    The structural masks (:func:`frontmatter_view`) are not the whole of that masking, for
+    example a credential URL in the middle of a value, so a view must never show less than
+    it did. Saves still read such a header, and so does the list's description, with the
+    line masks added (:func:`_list_agents`, TASK-584).
+    """
+    frontmatter, loads_as_before = _parse_frontmatter_for_view(text)
+    if not loads_as_before:
+        raise cw.InvalidCandidateError("frontmatter is shown as a header that does not load")
+    return frontmatter
+
+
+def _parse_frontmatter_for_view(text: str) -> tuple[dict[str, Any], bool]:
+    """Parse ``text``'s frontmatter, and say whether plain ``SafeLoader`` reads it too.
+
+    The second value is False for a header that only
+    :class:`~clauster.config_write.FrontmatterLoader` reads (:func:`_safe_loader_composes`).
+    Raises :class:`~clauster.config_write.InvalidCandidateError` as :func:`parse_frontmatter`
+    does.
     """
     frontmatter, _body = parse_frontmatter(text)
     match = _FRONTMATTER_RE.match(text)
-    if match is not None and not _safe_loader_composes(cw.frontmatter_header(text, match)):
-        raise cw.InvalidCandidateError("frontmatter is shown as a header that does not load")
-    return frontmatter
+    return frontmatter, match is None or _safe_loader_composes(cw.frontmatter_header(text, match))
 
 
 def _safe_loader_composes(header: str) -> bool:

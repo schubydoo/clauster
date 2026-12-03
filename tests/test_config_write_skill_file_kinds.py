@@ -7,11 +7,14 @@ FIFO. TASK-531: reading a member that is a directory, a FIFO, a device or unread
 named 422, never a 500 and never a blocked thread. TASK-530: a ``?`` inside a flow
 collection, which YAML 1.1 and the YAML 1.2 that Claude Code reads split, is refused with
 its own message, and a resent wholly masked header is refused with that real cause.
+TASK-573: an anchor or alias name that the two versions end in different places is refused
+the same way.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import stat
 import threading
 from pathlib import Path
@@ -629,3 +632,93 @@ def test_the_stored_cause_is_redacted_like_the_skill_list(tmp_path: Path, monkey
     assert "the stored file itself does not pass the checks" in str(caught.value)
     assert listed in str(caught.value)
     assert "qv-leak-value" not in str(caught.value)
+
+
+# --- TASK-573: an anchor or alias name that YAML 1.1 and YAML 1.2 end in different places ---
+
+
+@pytest.mark.parametrize(
+    ("header", "char"),
+    [
+        # Each checked against eemeli/yaml: YAML 1.2 keeps the character in the name, so the
+        # first reads `hello` there and `://x/a hello` in PyYAML.
+        ("argument-hint: &https://x/a hello", ":"),
+        ("argument-hint: &a:b hello", ":"),
+        ("argument-hint: &a?b hello", "?"),
+        # PyYAML refuses these, and YAML 1.2 reads them as written, so no retry text either.
+        ("argument-hint: &a%b hello", "%"),
+        ("argument-hint: &a@b hello", "@"),
+        ("argument-hint: &a`b hello", "`"),
+        # An alias: `{*x: 2}` has the key 1 to PyYAML and the unknown alias `x:` to YAML 1.2.
+        ("x: &x 1\ny: {*x: 2}", ":"),
+        ("x: &x 1\ny: [*x:z]", ":"),
+        ("x: &x 1\n*x: 2", ":"),
+    ],
+)
+def test_an_anchor_name_the_two_yaml_versions_split_is_refused(header: str, char: str) -> None:
+    with pytest.raises(cw.InvalidCandidateError) as caught:
+        sk.validate_skill_md_content(f"---\ndescription: d\n{header}\n---\nBody.\n")
+    message = str(caught.value)
+    assert f"anchor ('&name') or an alias ('*name') whose name is followed by '{char}'" in message
+    assert "Put a space after the name" in message
+
+
+def test_the_anchor_refusal_names_the_line_and_column_in_the_file() -> None:
+    with pytest.raises(cw.InvalidCandidateError, match="followed by ':' at line 3, column 20"):
+        cw.load_frontmatter_yaml(
+            "name: a\ndescription: &https://x/a hello", what="frontmatter", line_offset=1
+        )
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "x: &a hello\ny: *a",
+        "x: &a-b_1 [1]\ny: [*a-b_1, *a-b_1]\nz: {k: *a-b_1}",
+        "x: &a {k: 1}\ny:\n  <<: *a",
+        "x: &a 1\ny: {*a : 2}",  # a space before the `:` of an alias key
+        "x: 'a&b:c'",  # not an anchor: quoted text
+        "x: a&b:c",  # not an anchor: inside a plain value
+    ],
+)
+def test_an_anchor_name_both_versions_end_alike_is_accepted(header: str) -> None:
+    sk.validate_skill_md_content(f"---\ndescription: d\n{header}\n---\nBody.\n")
+
+
+def test_the_anchor_check_ends_at_an_earlier_scanner_error() -> None:
+    # The parse reports that error itself, as for the flow `?` check.
+    assert cw._version_split("x: 'open\ny: &a:b c\n") is None
+    assert cw._version_split("y: &a:b c\n") == (True, 0, 5, ":")
+
+
+@pytest.mark.parametrize(
+    ("header", "found"),
+    [
+        # An earlier error sends the header to the CLI's re-quoting retry, which quotes only
+        # top-level values: the nested split reaches YAML 1.2 in the retry text (eemeli/yaml
+        # reads `c` for the first one), so the retry text is checked too.
+        ("hint: run: now\nm:\n  k: &a:b c", "followed by ':' at line 5, column 8"),
+        ("hint: run: now\nm:\n  k: &x 1\n  j: {*x: 2}", "followed by ':' at line 6, column 9"),
+        ("hint: run: now\nm:\n  k: [a, ?b]", "has a '?' at line 5, column 10"),
+    ],
+)
+def test_a_split_in_the_retry_text_is_refused(header: str, found: str) -> None:
+    with pytest.raises(cw.InvalidCandidateError, match=re.escape(found)):
+        sk.validate_skill_md_content(f"---\ndescription: d\n{header}\n---\nBody.\n")
+
+
+def test_a_split_anchor_header_is_masked_whole(tmp_path: Path) -> None:
+    # PyYAML reads the url as `://u:...` and the CLI as the text after the anchor, so the
+    # node positions cannot place the url mask: every line is masked, as for a flow `?`.
+    stored = (
+        "---\ndescription: d\nmcpServers:\n  srv:\n    type: http\n"
+        "    url: &https://u:qv-anchor@h.example/x?t=qv-q-two hello\n---\nRun it.\n"
+    )
+    path = tmp_path / "skills" / "s" / sk.SKILL_FILENAME
+    path.parent.mkdir(parents=True)
+    path.write_bytes(stored.encode())
+    content, _hash, _exists = sk.read_skill_file(tmp_path, "s")
+    assert content == "---\n" + f"{MASK}\n" * 5 + "---\nRun it.\n"
+    listed = sk.list_skills(tmp_path)[0]["frontmatter_error"]
+    assert "followed by ':' at line 6, column 16" in listed
+    assert "qv-anchor" not in listed

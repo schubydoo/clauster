@@ -61,7 +61,7 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import yaml
 from fastapi import HTTPException
@@ -1823,17 +1823,24 @@ _YAML_LINE_BREAKS = "\r\n\x85\u2028\u2029"
 
 
 class FrontmatterLoader(yaml.SafeLoader):
-    r"""``SafeLoader`` that reads two things in a frontmatter header as YAML 1.2 does (TASK-485).
+    r"""``SafeLoader`` that reads three things in a frontmatter header as YAML 1.2 does.
 
-    Claude Code's YAML 1.2 loader (checked against eemeli/yaml) reads both; PyYAML does not:
+    Claude Code's YAML 1.2 loader (checked against eemeli/yaml) reads all three; PyYAML does
+    not:
 
-    * **A tab inside a plain value.** YAML 1.2 reads a tab between the words of a plain
-      scalar as white space (``description: a<TAB>b`` is ``"a\tb"``), and a tab before a
-      ``#`` as the space that starts a comment. PyYAML refuses every such tab ("found
-      character '\t' that cannot start any token"). Here a run of spaces and tabs inside
-      the line of a plain scalar is read as YAML 1.2 reads it. A run with no tab, and every
-      other place a tab can stand (indentation, after a ``:`` or ``-`` indicator, after a
-      quoted value or a ``]``), is scanned by PyYAML's own code, so it is refused as before.
+    * **A tab inside a plain value** (TASK-485). YAML 1.2 reads a tab between the words of
+      a plain scalar as white space (``description: a<TAB>b`` is ``"a\tb"``), and a tab
+      before a ``#`` as the space that starts a comment. PyYAML refuses every such tab
+      ("found character '\t' that cannot start any token"). Here a run of spaces and tabs
+      inside the line of a plain scalar is read as YAML 1.2 reads it. A run with no tab, and
+      every other place a tab can stand (indentation, after a ``:`` or ``-`` indicator,
+      after a quoted value or a ``]``), is scanned by PyYAML's own code, so it is refused as
+      before, except the next case.
+    * **A tab after a block scalar's indicators** (TASK-573). YAML 1.2 reads the spaces and
+      tabs after ``|``, ``>`` and their indicators (``|-``, ``>2``) as white space before
+      the line break or a ``#`` comment, so ``name: |<TAB>`` starts a literal value. PyYAML
+      accepts only spaces there. Any other text after the white space is refused, as in
+      both versions.
     * **An explicit ``!!str``.** ``!!str 1e3`` is the string ``1e3`` to both, but PyYAML's
       composed node does not say that the tag was written, and ``1e3`` resolves to a string
       in YAML 1.1 anyway. This records the tag a scalar was written with, so
@@ -1844,7 +1851,9 @@ class FrontmatterLoader(yaml.SafeLoader):
     Every frontmatter check composes with this loader, so they all read one document. The
     editor's masking (``_mask_header_values``) and its masked-value restore still compose
     with plain ``SafeLoader``: a header only this loader reads has every line masked whole
-    there, which is never less masking than before. Never evaluates anything.
+    there, which is never less masking than before. The subagent list reads the
+    ``description`` of such a header with this loader, with the line masks added
+    (``config_write_subagents._list_agents``, TASK-584). Never evaluates anything.
     """
 
     def scan_plain_spaces(self, indent: int, start_mark: yaml.Mark) -> list[str] | None:
@@ -1862,6 +1871,31 @@ class FrontmatterLoader(yaml.SafeLoader):
         # In-line white space: kept when more of the value follows, and a `#` after it
         # starts a comment (scan_plain checks for one).
         return [whitespaces]
+
+    def scan_block_scalar_indicators(
+        self, start_mark: yaml.Mark
+    ) -> tuple[bool | None, int | None]:
+        """Read a block scalar's indicators as PyYAML does, and accept a tab after them."""
+        begin = self.pointer
+        try:
+            return super().scan_block_scalar_indicators(start_mark)
+        except ScannerError:
+            if self.peek() != "\t":
+                raise
+        # PyYAML read valid indicators and stopped at the tab, which YAML 1.2 reads as white
+        # space. The indicators are the (at most two) characters it moved past. Every input
+        # of this loader is a `str`, which the Reader holds whole in `buffer`, so the slice
+        # never spans a refill.
+        indicators = self.buffer[begin : self.pointer]
+        chomping = True if "+" in indicators else False if "-" in indicators else None
+        digits = [char for char in indicators if char.isdigit()]
+        return chomping, int(digits[0]) if digits else None
+
+    def scan_block_scalar_ignored_line(self, start_mark: yaml.Mark) -> None:
+        """Skip spaces and tabs after a block scalar's indicators, then read as PyYAML does."""
+        while self.peek() in " \t":
+            self.forward()
+        super().scan_block_scalar_ignored_line(start_mark)
 
     def compose_scalar_node(self, anchor: Any) -> yaml.ScalarNode:
         """Compose a scalar as PyYAML does, and record the tag it was written with, if any."""
@@ -2432,14 +2466,17 @@ def _is_yaml11_only_syntax_error(exc: yaml.YAMLError) -> bool:
     after a quoted value or a ``:`` (``"Bash"\t# note``: PyYAML cannot start a token there,
     YAML 1.2 reads the tab as white space and the ``#`` as a comment). A tab after an
     unquoted value loads (:class:`FrontmatterLoader`). A tab used as indentation is refused
-    by both, and that one does take the retry (which turns it into spaces).
+    by both, and that one does take the retry (which turns it into spaces). A tab after a
+    block scalar's indicators (``name: |<TAB>``) loads too (:class:`FrontmatterLoader`); it
+    counts here for the plain ``SafeLoader`` reads of the editor views
+    (:func:`_is_tab_in_block_header`).
     """
     if isinstance(exc, ComposerError):
         return exc.problem == "second occurrence"
     if isinstance(exc, ScannerError):
         if exc.context in ("while scanning an anchor", "while scanning an alias"):
             return True
-        return _is_tab_after_content(exc)
+        return _is_tab_after_content(exc) or _is_tab_in_block_header(exc)
     if isinstance(exc, ParserError):
         return (
             exc.context == "while parsing a flow node"
@@ -2457,6 +2494,25 @@ def _is_tab_after_content(exc: ScannerError) -> bool:
         return False
     line_start = mark.buffer.rfind("\n", 0, mark.pointer) + 1
     return mark.buffer[line_start : mark.pointer].strip(" \t") != ""
+
+
+#: The rest of a block scalar's header line that YAML 1.2 accepts after a tab: more spaces
+#: and tabs, an optional comment, then the line break (PyYAML's buffer ends in ``\0``).
+_BLOCK_HEADER_TAB_TAIL_RE = re.compile(
+    f"\t[ \t]*(?:#[^\0{_YAML_LINE_BREAKS}]*)?[\0{_YAML_LINE_BREAKS}]"
+)
+
+
+def _is_tab_in_block_header(exc: ScannerError) -> bool:
+    """Whether PyYAML stopped at a tab after a block scalar's indicators that YAML 1.2 reads.
+
+    Only white space and a comment may follow on that line; any other text is refused by
+    both versions (TASK-573).
+    """
+    mark = exc.problem_mark
+    if exc.context != "while scanning a block scalar" or mark is None or mark.buffer is None:
+        return False
+    return _BLOCK_HEADER_TAB_TAIL_RE.match(mark.buffer, mark.pointer) is not None
 
 
 def _is_yaml_list(text: str, *, loader: type[yaml.SafeLoader]) -> bool:
@@ -2633,23 +2689,75 @@ _FLOW_ENTRY_STARTS = (yaml.FlowMappingStartToken, yaml.FlowSequenceStartToken, y
 _FLOW_KEY_FOLLOWERS = frozenset(" \t\r\n,[]{}")
 
 
-def _flow_question_mark(text: str) -> tuple[int, int] | None:
-    """Return the (line, column) of a ``?`` in a flow collection that YAML 1.1 and 1.2 split.
+#: Characters that end an anchor or alias name to YAML 1.1 (PyYAML) but not to YAML 1.2.
+#: YAML 1.2 ends a name only at white space, a line break or one of ``,[]{}`` (checked
+#: against eemeli/yaml), so ``&https://x/a hello`` is the anchor ``https://x/a`` on
+#: ``hello`` to the CLI and the anchor ``https`` on ``://x/a hello`` to PyYAML (TASK-573).
+_YAML11_ONLY_ANCHOR_ENDS = "?:%@`"
 
-    PyYAML (YAML 1.1) reads every ``?`` inside ``{...}`` or ``[...]`` as the marker of an
-    explicit key, so an unquoted value ends there. YAML 1.2 reads it as a key marker only
-    where it starts an entry and a space, a line break or a flow indicator follows it.
-    Anywhere else the ``?`` is text. So ``{url: https://h/p?k=v}`` is one url to YAML 1.2
-    and not valid YAML to PyYAML, and ``[a, ?b]`` is ``['a', '?b']`` to YAML 1.2 and
-    ``['a', {'b': None}]`` to PyYAML (both checked against eemeli/yaml). Either way the CLI
-    and this tier would read different documents. Scans tokens only, never composes. A
-    scanner error before such a ``?`` ends the scan with None, and the parse reports that
-    error itself.
+
+class _AnchorNameEndError(yaml.YAMLError):
+    """An anchor or alias name that PyYAML ends at a :data:`_YAML11_ONLY_ANCHOR_ENDS` character."""
+
+    def __init__(self, mark: yaml.Mark, char: str) -> None:
+        """Record where the character is and which one it is (one of five fixed ones)."""
+        super().__init__(f"anchor or alias name ends at {char!r}")
+        self.mark = mark
+        self.char = char
+
+
+class _AnchorNameLoader(FrontmatterLoader):
+    """:class:`FrontmatterLoader` that stops at an anchor or alias name the two versions split."""
+
+    def scan_anchor(self, TokenClass: type[yaml.Token]) -> yaml.Token:  # noqa: N803
+        """Scan the name as PyYAML does, then stop when YAML 1.2 reads a longer name."""
+        token = super().scan_anchor(TokenClass)
+        if self.peek() in _YAML11_ONLY_ANCHOR_ENDS:
+            raise _AnchorNameEndError(self.get_mark(), self.peek())
+        return token
+
+
+class _VersionSplit(NamedTuple):
+    """Where YAML 1.1 and 1.2 read a header's tokens differently (:func:`_version_split`)."""
+
+    #: True for an anchor or alias name, False for a ``?`` in a flow collection.
+    anchor: bool
+    line: int
+    column: int
+    #: The character that ends the anchor name for PyYAML only, or ``?``. One of five fixed
+    #: punctuation marks, so a message may name it (invariant 4).
+    char: str
+
+
+def _version_split(text: str) -> _VersionSplit | None:
+    """Return the first token that YAML 1.1 and the CLI's YAML 1.2 split, or None.
+
+    One scan of the tokens finds two kinds, and the first one the scan reaches is returned:
+
+    * **A ``?`` in a flow collection** (TASK-530). PyYAML (YAML 1.1) reads every ``?``
+      inside ``{...}`` or ``[...]`` as the marker of an explicit key, so an unquoted value
+      ends there. YAML 1.2 reads it as a key marker only where it starts an entry and a
+      space, a line break or a flow indicator follows it. Anywhere else the ``?`` is text.
+      So ``{url: https://h/p?k=v}`` is one url to YAML 1.2 and not valid YAML to PyYAML,
+      and ``[a, ?b]`` is ``['a', '?b']`` to YAML 1.2 and ``['a', {'b': None}]`` to PyYAML.
+      The position is the ``?``.
+    * **An anchor or alias name that PyYAML ends early** (TASK-573): one followed by a
+      character in :data:`_YAML11_ONLY_ANCHOR_ENDS`. After a ``:`` or a ``?`` PyYAML reads
+      the rest as another value: ``description: &https://x/a hello`` is ``://x/a hello``
+      to PyYAML and ``hello`` to the CLI. After ``%``, ``@`` or a backquote PyYAML fails,
+      and the CLI reads the header as written, so a retry text would be wrong as well. An
+      alias is the same: ``{*a: 1}`` has the key ``1`` to PyYAML and an unknown alias
+      ``a:`` to YAML 1.2. The position is that character.
+
+    Each reading was checked against eemeli/yaml. Either way the CLI and this tier would
+    read different documents. Scans tokens only, never composes, and one pass serves both
+    checks, so a save scans no more than before TASK-573. A scanner error before such a
+    token ends the scan with None, and the parse reports that error itself.
     """
     depth = 0
     previous: yaml.Token | None = None
     try:
-        for token in yaml.scan(text, Loader=FrontmatterLoader):
+        for token in yaml.scan(text, Loader=_AnchorNameLoader):
             if isinstance(token, (yaml.FlowMappingStartToken, yaml.FlowSequenceStartToken)):
                 depth += 1
             elif isinstance(token, (yaml.FlowMappingEndToken, yaml.FlowSequenceEndToken)):
@@ -2663,8 +2771,12 @@ def _flow_question_mark(text: str) -> tuple[int, int] | None:
                 if not isinstance(previous, _FLOW_ENTRY_STARTS) or (
                     after and after not in _FLOW_KEY_FOLLOWERS
                 ):
-                    return token.start_mark.line, token.start_mark.column
+                    return _VersionSplit(
+                        False, token.start_mark.line, token.start_mark.column, "?"
+                    )
             previous = token
+    except _AnchorNameEndError as exc:
+        return _VersionSplit(True, exc.mark.line, exc.mark.column, exc.char)
     except yaml.YAMLError:
         return None
     return None
@@ -3012,6 +3124,29 @@ def _refuse_after_load(
             )
 
 
+def _refuse_version_split(text: str, *, what: str, line_offset: int) -> None:
+    """Refuse (422) ``text`` when :func:`_version_split` finds a token the two versions split.
+
+    Positions, and for an anchor one of five fixed punctuation marks, only (invariant 4).
+    """
+    split = _version_split(text)
+    if split is None:
+        return
+    where = f"line {split.line + 1 + line_offset}, column {split.column + 1}"
+    if split.anchor:
+        raise InvalidCandidateError(
+            f"{what} has an anchor ('&name') or an alias ('*name') whose name is followed "
+            f"by '{split.char}' at {where}. YAML 1.1 ends the name there and the YAML 1.2 "
+            "that Claude Code reads keeps the character in the name, so the two read "
+            "different values. Put a space after the name, or quote the value"
+        )
+    raise InvalidCandidateError(
+        f"{what} has a '?' at {where} inside a '{{...}}' or '[...]' value. YAML 1.1 reads "
+        "it as the start of a key and the YAML 1.2 that Claude Code reads as text, for "
+        "example in a url with a query such as '?k=v'. Put the value in quotes"
+    )
+
+
 def load_frontmatter_yaml(header: str, *, what: str, line_offset: int = 0) -> Any:
     """``safe_load`` a frontmatter ``header``, mapping every failure to a rejection.
 
@@ -3059,18 +3194,20 @@ def load_frontmatter_yaml(header: str, *, what: str, line_offset: int = 0) -> An
     the JSON response path cannot represent (:func:`_first_json_unsafe`), because that
     scalar would 500 the route where this tier's contract is 422 (#1415).
 
-    Five more rejections come from the CLI, not from PyYAML (TASK-449.6). PyYAML reads YAML
+    Six more rejections come from the CLI, not from PyYAML (TASK-449.6). PyYAML reads YAML
     1.1 and the CLI's loader (2.1.318) reads YAML 1.2, behind its own fence regex. A header
     the two would read differently is refused, because this tier would then check one
-    document while Claude Code runs another. The fifth is a nested boolean or number with a
-    YAML 1.1-only spelling (:func:`_first_nested_yaml11_number`); the other four are:
+    document while Claude Code runs another. The sixth is a nested boolean or number with a
+    YAML 1.1-only spelling (:func:`_first_nested_yaml11_number`); the other five are:
 
     * a NEL, LINE SEPARATOR or PARAGRAPH SEPARATOR (:data:`_YAML11_ONLY_LINE_BREAKS`), a line
       break to YAML 1.1 only;
     * the text ``---`` anywhere in the header: the CLI ends the frontmatter at the first
       ``---`` it finds, even mid-line, where :data:`FRONTMATTER_RE` needs a fence line;
     * a ``?`` inside a flow collection that YAML 1.2 reads as text and PyYAML as a key
-      marker (:func:`_flow_question_mark`), such as an unquoted url with a query string;
+      marker (:func:`_version_split`), such as an unquoted url with a query string;
+    * an anchor or alias name followed by a character that ends it for PyYAML only
+      (:func:`_version_split` too), such as ``&https://x/a hello`` (TASK-573);
     * an alias to a node that encloses it, through a merge key (``a: &a {<<: *a}``). PyYAML
       drops that merge without a word; the CLI's loader refuses the whole header and then
       reads every field from a re-quoted copy.
@@ -3094,16 +3231,10 @@ def load_frontmatter_yaml(header: str, *, what: str, line_offset: int = 0) -> An
             "frontmatter at the first '---', even in the middle of a line or in quotes. "
             "Reword it"
         )
-    if (where := _flow_question_mark(header)) is not None:
-        # Before the retry text: the CLI reads such a header as written when YAML 1.2 can,
-        # and only YAML 1.2 can tell. So refuse it, even where the CLI would take the retry
-        # and read it alike (TASK-530). Positions only — invariant 4.
-        raise InvalidCandidateError(
-            f"{what} has a '?' at line {where[0] + 1 + line_offset}, column {where[1] + 1} "
-            "inside a '{...}' or '[...]' value. YAML 1.1 reads it as the start of a key and "
-            "the YAML 1.2 that Claude Code reads as text, for example in a url with a query "
-            "such as '?k=v'. Put the value in quotes"
-        )
+    # Before the retry text: the CLI reads such a header as written when YAML 1.2 can, and
+    # only YAML 1.2 can tell. So refuse it, even where the CLI would take the retry and read
+    # it alike (TASK-530, TASK-573).
+    _refuse_version_split(header, what=what, line_offset=line_offset)
     # The text the CLI parses: the header itself, or its re-quoted, tab-fixed retry when the
     # header is not valid YAML (TASK-449.6). Every check below reads that same text. Line
     # numbers do not move, so a mark still names the line in the file; a column after a
@@ -3111,7 +3242,12 @@ def load_frontmatter_yaml(header: str, *, what: str, line_offset: int = 0) -> An
     try:
         # In the try: a header nested past the cap raises a YAMLError here. The scan at the
         # top refuses it first, and this keeps it a 422 if that order ever changes.
-        header = cli_frontmatter_text(header)
+        written, header = header, cli_frontmatter_text(header)
+        if header != written:
+            # The scan of the written header stops at its first scanner error, and the retry
+            # quotes only top-level values: a split nested below that error reaches the CLI's
+            # YAML 1.2 in the retry text, so that text is checked too (TASK-573).
+            _refuse_version_split(header, what=what, line_offset=line_offset)
         # A merge key flattens at *construction* time, so — unlike the alias pyramid #1393
         # whose blow-up is post-parse — a merge-key pyramid detonates inside ``safe_load``
         # itself, before any post-parse guard can run (#1417). Compose the node graph first

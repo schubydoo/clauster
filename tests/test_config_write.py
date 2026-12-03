@@ -2266,6 +2266,72 @@ def test_a_tab_inside_a_plain_value_loads_as_yaml_1_2_reads_it(
     assert cw.yaml12_view(f"{lines}\n", what="frontmatter") == {key: expected}
 
 
+@pytest.mark.parametrize("parse", _both_parsers())
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        # TASK-573. Each expected value is what eemeli/yaml (YAML 1.2) reads; PyYAML's own
+        # SafeLoader refuses every one of these headers.
+        ("when: |\t\n  hello", "hello\n"),
+        ("when: |\t# a note\n  hello", "hello\n"),
+        ("when: >-\t\n  a\n  b", "a b"),
+        ("when: |2\t\n   x", " x\n"),
+        ("when: |+ \t\n  x", "x\n"),
+        # The indicators right before the tab, read by the fallback, not by PyYAML's code.
+        ("when: |+\t\n  x\n", "x\n\n"),
+        ("when: |2-\t\n   x", " x"),
+        ("when: |-2\t\n   x", " x"),
+        ("when: | \t\n  x", "x\n"),
+    ],
+)
+def test_a_tab_after_a_block_scalar_indicator_loads_as_yaml_1_2_reads_it(
+    parse, lines: str, expected: str
+) -> None:
+    # A key after the block value, so its final line break is not the header's last one.
+    frontmatter, body = parse(f"---\nname: a\ndescription: d\n{lines}\nnext: n\n---\nbody\n")
+    assert (frontmatter["when"], body) == (expected, "body\n")
+    with pytest.raises(yaml.YAMLError):
+        yaml.safe_load(f"{lines}\nnext: n\n")
+    view = cw.yaml12_view(f"{lines}\nnext: n\n", what="frontmatter")
+    assert view == {"when": expected, "next": "n"}
+
+
+@pytest.mark.parametrize("parse", _both_parsers())
+@pytest.mark.parametrize(
+    "lines",
+    [
+        pytest.param("when: |\tx\n  y", id="text-after-the-tab"),  # YAML 1.2 refuses it too
+        pytest.param("when: |0\t\n  y", id="indent-indicator-zero"),
+        pytest.param("when: |\n\ty", id="tab-as-indentation"),
+    ],
+)
+def test_a_block_scalar_both_versions_refuse_stays_refused(parse, lines: str) -> None:
+    with pytest.raises(cw.InvalidCandidateError, match="not valid YAML"):
+        parse(f"---\nname: a\ndescription: d\n{lines}\n---\nbody\n")
+
+
+@pytest.mark.parametrize(
+    ("header", "only_yaml_1_2"),
+    [
+        ("when: |\t\n  x\n", True),
+        ("when: | \t# c\n  x\n", True),
+        ("when: |\t \n  x\n", True),
+        ("a: b\n\t\nc: d\n", False),  # a tab PyYAML refuses outside a block header
+        ("when: |\tx\n  y\n", False),  # text after the tab: YAML 1.2 refuses it too
+        ("when: |0\n  y\n", False),
+        ("when: |\n\ty\n", False),
+    ],
+)
+def test_a_safe_loader_tab_in_a_block_header_counts_as_yaml_1_1_only(
+    header: str, only_yaml_1_2: bool
+) -> None:
+    # The editor views read with plain SafeLoader and must see such a header as one that
+    # does not load, as for a tab inside a plain value (TASK-573).
+    with pytest.raises(yaml.YAMLError) as caught:
+        yaml.safe_load(header)
+    assert cw._is_yaml11_only_syntax_error(caught.value) is only_yaml_1_2
+
+
 def test_the_depth_check_reads_past_a_tab_in_a_value() -> None:
     # The depth scan uses the same tab reading as the parse, so a deep flow collection
     # after a tab in a value is refused before it is parsed (TASK-502, TASK-485).
