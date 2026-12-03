@@ -250,6 +250,9 @@ Two trust actions, both setting the flag for the project's own key:
 
 - **Trust & start** — launching a session in an untrusted directory shows a
   confirm dialog (with a safety checkbox) that trusts the directory, then spawns.
+  If you cancel while the trust request runs (Cancel, Escape, or a click outside
+  the popover), no session starts. The request already went out, so the directory
+  can still end up trusted.
 - **Trust all** — a dashboard banner, shown while any discovered project is
   untrusted, grants every discovered project its own key at once. It exists to
   reconcile an install after the 2.1.232 change, where repos trusted only via a

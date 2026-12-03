@@ -31,6 +31,8 @@ from _helpers import (
     RESUME_BUTTON,
     STATUS_TIMEOUT,
     STOP_BUTTON,
+    click_run,
+    launch_argv_files,
     open_desktop_launch,
     read_launch_argv,
     trust_and_start,
@@ -87,6 +89,114 @@ def test_trust_on_start_starts_then_stops_bridge(
     browser.expect_text("section.zone-active", "Stopped", timeout_ms=STATUS_TIMEOUT)
     browser.expect_visible(RESUME_BUTTON)
     browser.expect_role_visible("button", "Resume")
+
+
+# TASK-580: hold the response of gamma's trust POST in the page until `__releaseTrust()`
+# runs, and count every spawn POST. The request itself goes out at once, so the server
+# trusts the directory while the page still waits: the window in which an operator can
+# cancel a Trust & start that is already running.
+_HOLD_TRUST_POST = """(() => {
+  window.__spawnPosts = 0;
+  window.__trustHold = new Promise(r => { window.__releaseTrust = r; });
+  const real = window.fetch;
+  window.fetch = function (url, opts) {
+    const post = !!opts && opts.method === "POST";
+    if (post && String(url).endsWith("/api/instances")) window.__spawnPosts += 1;
+    const p = real.apply(this, arguments);
+    const isTrust = post && String(url).endsWith("/api/projects/gamma/trust");
+    return isTrust ? window.__trustHold.then(() => p) : p;
+  };
+  return true;
+})()"""
+
+_GAMMA_TRUST = '[data-project="gamma"] [data-test="trust-confirm"]'
+_GAMMA_TRUST_START = f"{_GAMMA_TRUST} button.btn-warning"
+_GAMMA_POP = '[data-project="gamma"] .launch-pop'
+_GAMMA_SHIELD = '[data-project="gamma"] svg[aria-label="Directory trusted"]'
+
+
+def _start_held_trust(browser: AgentBrowser, server: Server) -> None:
+    """Open gamma's trust gate and click Trust & start with the trust response held."""
+    browser.goto(server.url)
+    browser.expect_visible('[data-project="gamma"]')
+    open_desktop_launch(browser, "gamma")
+    click_run(browser, "gamma", expect_close=False)  # untrusted: the gate opens
+    browser.expect_visible(_GAMMA_TRUST_START)
+    assert browser.eval_json(_HOLD_TRUST_POST) is True
+    browser.check(f'{_GAMMA_TRUST} input[type="checkbox"]')
+    browser.click(_GAMMA_TRUST_START)
+    # The trust request is in flight: the button shows its spinner and stays disabled.
+    browser.expect_visible(f"{_GAMMA_TRUST_START} .spinner-border")
+    browser.expect_disabled(_GAMMA_TRUST_START)
+
+
+def _release_trust_and_assert_no_spawn(browser: AgentBrowser, server: Server) -> None:
+    """Let the held trust response through, then show that no bridge starts."""
+    browser.eval_json("(() => { window.__releaseTrust(); return true; })()")
+    # The trust itself went through (the POST was already sent), so the shield shows.
+    # trust() sets it before the caller resumes, so from here a start would already
+    # have sent its spawn POST. Watch a little longer anyway, then read the disk too.
+    browser.expect_visible(_GAMMA_SHIELD, timeout_ms=STATUS_TIMEOUT)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        assert browser.eval_json("window.__spawnPosts") == 0, "a cancelled launch spawned"
+        time.sleep(0.2)
+    assert launch_argv_files(server.state_dir, "gamma") == []
+    browser.expect_hidden(STOP_BUTTON)
+
+
+@pytest.mark.parametrize("how", ["cancel-button", "escape"])
+def test_cancel_during_trust_and_start_never_spawns(
+    browser: AgentBrowser, bridge_server: Server, how: str
+) -> None:
+    """A cancel while Trust & start runs stops the launch: no bridge ever starts.
+
+    TASK-580: Cancel (and Escape, which dismisses the popover) stays enabled while the
+    trust POST is in flight. The old code started the bridge once that POST returned, so
+    a cancelled launch still spawned. A later, deliberate Run still launches.
+    """
+    _start_held_trust(browser, bridge_server)
+    if how == "cancel-button":
+        browser.click(f"{_GAMMA_TRUST} button.btn-ghost-secondary")
+    else:
+        browser.eval_json(
+            "(() => { window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));"
+            " return true; })()"
+        )
+    browser.expect_hidden(_GAMMA_POP)
+    _release_trust_and_assert_no_spawn(browser, bridge_server)
+
+    # The cancel did not break the next launch: the directory is trusted now, so Run
+    # starts the bridge with no gate.
+    open_desktop_launch(browser, "gamma")
+    click_run(browser, "gamma")
+    browser.expect_visible(STOP_BUTTON, timeout_ms=STATUS_TIMEOUT)
+    assert browser.eval_json("window.__spawnPosts") == 1
+
+
+def test_cancel_then_reopen_during_trust_keeps_the_new_gate(
+    browser: AgentBrowser, bridge_server: Server
+) -> None:
+    """A cancelled Trust & start that returns late neither spawns nor closes a new gate.
+
+    The operator cancels, then clicks Run again while the first trust POST still runs,
+    so a second gate opens. The first flow must not start a bridge or close that gate.
+    """
+    _start_held_trust(browser, bridge_server)
+    browser.click(f"{_GAMMA_TRUST} button.btn-ghost-secondary")
+    browser.expect_hidden(_GAMMA_POP)
+    open_desktop_launch(browser, "gamma")
+    click_run(browser, "gamma", expect_close=False)
+    browser.expect_visible(_GAMMA_TRUST)
+
+    _release_trust_and_assert_no_spawn(browser, bridge_server)
+    browser.expect_visible(_GAMMA_TRUST)  # the new gate is still open
+
+    # The new gate still works: tick, Trust & start, and the bridge starts.
+    browser.check(f'{_GAMMA_TRUST} input[type="checkbox"]')
+    browser.click(_GAMMA_TRUST_START)
+    browser.expect_visible(STOP_BUTTON, timeout_ms=STATUS_TIMEOUT)
+    assert browser.eval_json("window.__spawnPosts") == 1
 
 
 # Reads the running row's metrics chip, the description the row points at, and every
