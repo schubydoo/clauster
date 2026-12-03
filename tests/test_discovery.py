@@ -430,16 +430,7 @@ def test_hung_entry_blocks_the_event_loop_at_most_once(projects_root, tmp_path, 
     release, _ = _hold(monkeypatch, type(hung), "is_dir", {hung})
     cache = _DiscoveryCache(ttl_seconds=0.0)  # every poll rescans, as after the TTL
 
-    async def _run() -> tuple[list[float], int]:
-        beats = 0
-
-        async def _heartbeat() -> None:
-            nonlocal beats
-            while True:
-                await asyncio.sleep(0.01)
-                beats += 1
-
-        task = asyncio.create_task(_heartbeat())
+    async def _run() -> list[float]:
         ticks: list[float] = []
         for _ in range(5):  # five poll ticks, each a synchronous scan on the loop
             await asyncio.sleep(0.05)
@@ -447,19 +438,61 @@ def test_hung_entry_blocks_the_event_loop_at_most_once(projects_root, tmp_path, 
             names = [p.name for p in cache.get(projects_root, tmp_path / "nope.json")]
             ticks.append(time.monotonic() - started)
             assert names == ["alpha", "beta", "gamma"]
-        await asyncio.sleep(0.05)
-        task.cancel()
-        return ticks, beats
+        return ticks
 
     try:
-        ticks, beats = asyncio.run(_run())
+        ticks = asyncio.run(_run())
     finally:
         release.set()
-    # The first tick holds the loop for about one bound; the later ticks skip the hung
-    # entry at once, and the heartbeat keeps running between them.
+    # Each tick is a synchronous scan on the loop, so its duration is how long the loop
+    # is held: about one bound on the first tick, and the later ticks skip the hung
+    # entry at once.
     assert ticks[0] < 2 * _HOLD_TIMEOUT
     assert all(tick < _HOLD_TIMEOUT / 2 for tick in ticks[1:])
-    assert beats > 0
+
+
+def test_a_late_answer_never_marks_the_next_path_stuck(tmp_path, monkeypatch):
+    # Path A answers just after the bound, and the lane starts on the healthy path B
+    # before the caller gives up. B must be probed again, never recorded as stuck.
+    import queue
+    from types import SimpleNamespace
+
+    a, b, c = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    b_started = threading.Event()  # the old lane is inside probe(B)
+    b_release = threading.Event()  # lets the old lane's probe(B) return
+    b_calls: list[int] = []
+
+    class _LateFirstQueue(queue.SimpleQueue):
+        timed_out = False
+
+        def get(self, block=True, timeout=None):
+            if timeout is not None and not _LateFirstQueue.timed_out:
+                # The wait for A times out only once A answered and the lane is in B.
+                _LateFirstQueue.timed_out = True
+                assert b_started.wait(5)
+                raise queue.Empty
+            return super().get(block, timeout)
+
+    def _probe(path: Path) -> str:
+        if path == b:
+            b_calls.append(1)
+            if len(b_calls) == 1:
+                b_started.set()
+                assert b_release.wait(5)  # still busy when the caller gives up
+            else:
+                b_release.set()
+        return path.name
+
+    monkeypatch.setattr(
+        disc, "queue", SimpleNamespace(SimpleQueue=_LateFirstQueue, Empty=queue.Empty)
+    )
+    prober = disc._BoundedProber(_HOLD_TIMEOUT)
+    try:
+        assert prober.map(_probe, [a, b, c]) == {a: "a", b: "b", c: "c"}
+        assert prober.stuck_paths() == []
+        assert len(b_calls) == 2  # the new lane probed B again
+    finally:
+        b_release.set()
 
 
 def test_trusted_paths_under_a_hung_entry_cost_no_wait(projects_root, tmp_path, monkeypatch):

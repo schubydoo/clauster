@@ -63,7 +63,9 @@ class _BoundedProber:
     :meth:`map` probes its paths in order on one *lane* thread and waits at most the
     timeout for each answer. When an answer does not come in time, the path the lane is
     blocked on is left out of the result and recorded as stuck, together with that lane;
-    the caller moves on with a new lane for the remaining paths. While a stuck path's
+    the caller moves on with a new lane for the remaining paths. If the awaited path
+    answered just late and the lane already moved on, the path it moved on to had no full
+    wait yet, so the new lane probes it again instead. While a stuck path's
     lane is still blocked, every later :meth:`map` skips that path, and every path under
     it, without starting a thread. So a stat that never returns holds one thread, never
     one per poll, and the paths below a hung mount point cost no wait at all. Once the
@@ -72,7 +74,9 @@ class _BoundedProber:
 
     A probe that raises ends its lane and re-raises in the caller, as the inline stat
     did before. Two callers that hit a newly hung path at the same moment can each leave
-    one thread on it. The record keeps both and expires only when both are gone.
+    one thread on it. The record keeps both and expires only when both are gone. A path
+    probed again after a late answer can also hold the old lane's thread, which is not
+    recorded; it still costs one thread per hang, never one per poll.
     """
 
     def __init__(self, timeout_seconds: float) -> None:
@@ -143,6 +147,8 @@ class _BoundedProber:
                 break
         else:
             return []
+        # The path whose answer the caller waited for when the bound ran out.
+        waited = next(p for p in todo if p not in results)
         abandoned.set()
         blocked = current[0]
         # Answers the lane posted between the timeout and `abandoned` still count.
@@ -154,8 +160,10 @@ class _BoundedProber:
         rest = [p for p in todo[todo.index(blocked) + 1 :] if p not in results]
         if blocked in results:  # it answered late: nothing is stuck
             return rest
-        if stopped[0]:
-            # The lane saw `abandoned` before it probed `blocked` and exited: probe it again.
+        if stopped[0] or blocked != waited:
+            # Either the lane saw `abandoned` before it probed `blocked` and exited, or
+            # the waited-for path answered just late and the lane moved on to `blocked`,
+            # which had no full bound yet. Probe it again on a new lane.
             return [blocked, *rest]
         with self._lock:
             self._stuck.setdefault(blocked, []).append(thread)
