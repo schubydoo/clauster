@@ -299,7 +299,13 @@ async def ws_bridge_log(
         carry = ""
         local_offset = offset
         while True:
-            local_offset, text = await asyncio.to_thread(logstream.read_new, path, local_offset)
+            new_offset, text = await asyncio.to_thread(logstream.read_new, path, local_offset)
+            if new_offset < local_offset:
+                # The log was cut (a rotation, TASK-599) and is read again from its start. The
+                # held fragment does not continue there, and joined to the first line it would
+                # hide that line's ids from the masks.
+                carry = ""
+            local_offset = new_offset
             if text:
                 # Buffer whole lines so redaction never misses an id split
                 # across two reads.

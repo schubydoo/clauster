@@ -834,7 +834,7 @@ class LogsConfig(BaseModel):
         default=5,
         ge=0,
         description="Number of rotated copies of a bridge debug log to keep (≥0). Copy "
-        "`.1.log` is the newest; a rotation deletes copies above this number. `0` keeps "
+        "`.1.log` is the newest. A rotation deletes copies above this number. `0` keeps "
         "no copies: a rotation only cuts the live log.",
     )
     stderr_log_max_size_mb: int = Field(

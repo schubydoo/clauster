@@ -343,6 +343,7 @@ class PollLoop:
         # because nothing else on the poll path writes and a restart would otherwise
         # re-open the same lottery.
         stamped = False
+        to_rotate: list[RemoteControlInstance] = []
         for gone in self._task_counts.keys() - self._registry._instances.keys():
             del self._task_counts[gone]
         for instance in list(self._registry._instances.values()):
@@ -464,9 +465,8 @@ class PollLoop:
                         await asyncio.to_thread(self._cap_stderr_log, instance)
                         # The debug log grows for as long as the bridge runs (TASK-599). Not
                         # while startup owns the row: its readiness read parses the whole log.
-                        # After the flush above, so the mirror never lags a cut raw log by
-                        # more than a tick.
-                        await asyncio.to_thread(self._rotate_debug_log, instance)
+                        # Rotated below, after this tick's session-end scan has read it.
+                        to_rotate.append(instance)
 
         if stamped and side_effects:
             # At most once per tick-less row, ever: after this the row carries ticks and the
@@ -480,6 +480,11 @@ class PollLoop:
         # Also above the cross-check, for the same reason: a degraded `agents --json` must not
         # leave a card linking a session that ended (TASK-557).
         await self._retire_ended_starters()
+        # After that scan, so a line the bridge logged before this tick reaches it through the
+        # live log, and after the mirror flush, so the mirror lags a cut raw log by a tick at
+        # most. A line logged since is read from the rotated copy (`SessionEndTracker`).
+        for instance in to_rotate:
+            await asyncio.to_thread(self._rotate_debug_log, instance)
 
         try:
             sessions = await asyncio.to_thread(inspector.list_working_sessions, self._binary)

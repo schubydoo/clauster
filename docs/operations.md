@@ -466,15 +466,16 @@ logs folder: `bridge-transcript-cse_<id>.jsonl`, and compressed copies with
 the `.jsonl.gz` extension. A transcript holds the conversation content. Clauster
 does not own these files, so it does not cut or rotate them, and
 `logs.bridge_log_max_size_mb` does not apply to them. A transcript grows for as
-long as its session runs. One measured file was 304 MB.
+long as its session runs.
 
 The `logs.retention_*` prune, which runs on each spawn, is the only Clauster
 function that deletes them. It counts each transcript as a log set of its own:
 
 - `logs.retention_max_age_days` (default 30) deletes a transcript that nobody
   wrote to for that many days.
-- `logs.retention_max_total_mb` (default `0`, off) deletes the oldest sets,
-  transcripts included, until the logs folder is under that size.
+- `logs.retention_max_total_mb` (default `0`, off) deletes the oldest sets that
+  no live bridge uses, transcripts included, until the logs folder is under that
+  size or only the sets of live bridges are left.
 - `logs.retention_max_files` (default `0`, off) keeps that many of the newest
   sets. Each transcript counts as one set, so a low value also deletes bridge
   log sets.
@@ -482,11 +483,11 @@ function that deletes them. It counts each transcript as a log set of its own:
 To use less disk, lower `logs.retention_max_age_days` or set
 `logs.retention_max_total_mb`. These limits do not protect the transcript of a
 running session. To delete transcripts by hand, delete only files that no
-running session writes, for example the `.jsonl.gz` copies or files older than
-a week:
+running session writes. The compressed `.jsonl.gz` copies are one example. This
+command deletes the copies that nobody changed for a week:
 
 ```sh
-find ~/.clauster/logs -name 'bridge-transcript-cse_*' -mtime +7 -delete
+find ~/.clauster/logs -name 'bridge-transcript-cse_*.jsonl.gz' -mtime +7 -delete
 ```
 
 ## The `KillMode` / `systemctl restart` caveat { #restart }

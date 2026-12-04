@@ -17,8 +17,9 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
+from typing import BinaryIO
 
-from . import bridge_log
+from . import bridge_launch, bridge_log
 
 _log = logging.getLogger("clauster.session_ends")
 
@@ -94,28 +95,46 @@ class SessionEndTracker:
                 del self._logs[path]
 
     def _read_new_lines(self, log_path: Path, state: _LogState) -> None:
-        """Fold the complete lines after ``state.offset`` into ``state`` and the proofs."""
+        """Fold the complete lines after ``state.offset`` into ``state`` and the proofs.
+
+        A log that shrank was rotated (TASK-599) or replaced. A rotation copies the whole log
+        to ``<stem>.1.log`` before the cut, so the lines between the old offset and the cut
+        are read from that copy first: an archive request logged just before a rotation is
+        not lost. A copy that is not this rotation's only adds proofs, which hold whichever
+        log held them.
+        """
         with log_path.open("rb") as fh:
             if os.fstat(fh.fileno()).st_size < state.offset:
+                try:
+                    with bridge_launch.rotated_log_path(log_path, 1).open("rb") as copy:
+                        if os.fstat(copy.fileno()).st_size >= state.offset:
+                            copy.seek(state.offset)
+                            self._fold(copy, state)
+                except FileNotFoundError:
+                    pass
                 state.offset = 0  # truncated or replaced: what it already said stays true
             fh.seek(state.offset)
-            # Pieces of the line in progress. A list, and a search of only the new chunk, keep
-            # one very long line linear. A tail with no newline is read again next pass.
-            partial: list[bytes] = []
-            while chunk := fh.read(_READ_SIZE):
-                end = chunk.rfind(b"\n") + 1
-                if not end:
-                    partial.append(chunk)
-                    continue
-                complete = b"".join([*partial, chunk[:end]])
-                partial = [chunk[end:]]
-                state.offset += len(complete)
-                for line in _lines_naming(complete, b"/archive"):
-                    key = bridge_log.archived_session_key(line)
-                    if key is not None:
-                        self._archived.add(key)
-                for line in _lines_naming(complete, b"nvironment"):
-                    state.environments |= bridge_log.environment_ids_in(line)
+            self._fold(fh, state)
+
+    def _fold(self, fh: BinaryIO, state: _LogState) -> None:
+        """Fold the complete lines from the position of ``fh`` on, advancing ``state.offset``."""
+        # Pieces of the line in progress. A list, and a search of only the new chunk, keep
+        # one very long line linear. A tail with no newline is read again next pass.
+        partial: list[bytes] = []
+        while chunk := fh.read(_READ_SIZE):
+            end = chunk.rfind(b"\n") + 1
+            if not end:
+                partial.append(chunk)
+                continue
+            complete = b"".join([*partial, chunk[:end]])
+            partial = [chunk[end:]]
+            state.offset += len(complete)
+            for line in _lines_naming(complete, b"/archive"):
+                key = bridge_log.archived_session_key(line)
+                if key is not None:
+                    self._archived.add(key)
+            for line in _lines_naming(complete, b"nvironment"):
+                state.environments |= bridge_log.environment_ids_in(line)
 
 
 def _lines_naming(data: bytes, needle: bytes) -> Iterator[str]:

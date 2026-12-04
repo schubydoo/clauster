@@ -333,3 +333,187 @@ async def test_poll_loop_leaves_the_debug_log_alone_while_startup_owns_it(
         assert not _copy(log, 1).exists()
     finally:
         await runner.stop(inst.instance_id)
+
+
+# ----- review follow-ups -----------------------------------------------------
+
+
+def test_a_failed_cut_costs_no_older_copy(tmp_path, small_head, monkeypatch):
+    # A cut refused on every poll must not shift the good copies out one by one.
+    path = tmp_path / "a-1-1.log"
+    path.write_bytes(_START)
+    for n in (1, 2):
+        _copy(path, n).write_bytes(b"good %d\n" % n)
+    _fill(path, b"x")
+    before = path.read_bytes()
+
+    def refused(_path, _length):
+        raise PermissionError("the file is in use")
+
+    monkeypatch.setattr(bridge_launch.os, "truncate", refused)
+    for _ in range(3):
+        with pytest.raises(PermissionError):
+            _rotate(path, keep=2)
+    assert _copy(path, 1).read_bytes() == b"good 1\n"
+    assert _copy(path, 2).read_bytes() == b"good 2\n"
+    assert not _copy(path, 0).exists()
+    assert path.read_bytes() == before
+
+
+def test_a_writer_that_does_not_append_stops_the_rotation(tmp_path, small_head):
+    # A writer without append writes at its old offset after a cut, behind a run of zeros.
+    # The next rotation sees the zeros after its own note and refuses to cut again.
+    path = tmp_path / "a-1-1.log"
+    path.write_bytes(_START)
+    _fill(path, b"x")
+    old_size = path.stat().st_size
+    assert _rotate(path) is True
+    with path.open("r+b") as fh:  # the old offset, as a plain descriptor would write
+        fh.seek(old_size)
+        fh.write(b"y\n" * 10)
+    assert b"\x00" in path.read_bytes()
+    with pytest.raises(bridge_launch.DebugLogNotAppended):
+        _rotate(path)
+    assert not _copy(path, 2).exists()
+
+
+def test_the_note_prefix_inside_a_bridge_line_does_not_move_the_cut(tmp_path, small_head):
+    # Only a note at the start of a line is an earlier rotation's note.
+    path = tmp_path / "a-1-1.log"
+    echoed = b"[DEBUG] tool output: " + _NOTE + b" 1 KiB rotation size.\n"
+    path.write_bytes(_START + echoed)
+    _fill(path, b"x")
+    assert _rotate(path) is True
+    assert path.read_bytes().startswith(_START + echoed)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need a privilege on Windows")
+def test_the_copy_refuses_a_symlink_planted_after_the_unlink(tmp_path, small_head, monkeypatch):
+    path = tmp_path / "a-1-1.log"
+    _fill(path, b"x")
+    target = tmp_path / "elsewhere.txt"
+    target.write_bytes(b"not a log\n")
+    real_unlink = Path.unlink
+
+    def unlink_then_plant(self, missing_ok=False):
+        real_unlink(self, missing_ok=missing_ok)
+        if self.name == "a-1-1.0.log" and not self.is_symlink():
+            self.symlink_to(target)
+
+    monkeypatch.setattr(Path, "unlink", unlink_then_plant)
+    with pytest.raises(FileExistsError):
+        _rotate(path)
+    assert target.read_bytes() == b"not a log\n"
+
+
+def test_a_name_without_the_spawn_stem_keeps_its_own_set():
+    assert SessionRunner._log_set_key("foo.1.log") == "foo.1"
+    assert SessionRunner._log_set_key("app-1700.1.log") == "app-1700.1"
+
+
+@pytest.mark.parametrize("redact_now", [True, False])
+def test_rotate_debug_log_picks_the_file_from_disk(runner_config, tmp_path, redact_now):
+    # `logs.redact_session_url` changed while the bridge outlived a restart: the row's raw
+    # path follows the new setting, but the bridge still writes the file it started with.
+    config, claude_json = runner_config
+    config.logs.redact_session_url = redact_now
+    config.logs.keep_rotated = 1
+    runner = SessionRunner(config, claude_json=claude_json)
+    public = tmp_path / "a-1-1.log"
+    raw = tmp_path / "a-1-1.raw.log"
+    big = _START + (b"r" * 99 + b"\n") * (11 * _MB // 100)
+    if redact_now:  # started without redaction: only the public log exists
+        public.write_bytes(big)
+        runner._rotate_debug_log(_instance(public, raw))
+        assert public.stat().st_size < 300 * 1024
+        assert _copy(public, 1).exists()
+    else:  # started with redaction: the bridge writes the raw log
+        public.write_bytes(b"stale mirror\n")
+        raw.write_bytes(big)
+        runner._rotate_debug_log(_instance(public, public))
+        assert raw.stat().st_size < 300 * 1024
+        assert _copy(raw, 1).exists()
+        assert public.read_bytes() == b"stale mirror\n"
+
+
+def test_a_writer_that_does_not_append_is_warned_about_once(runner_config, tmp_path, caplog):
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    log = tmp_path / "a-1-1.log"
+    note = _NOTE + b" 10240 KiB rotation size. Output was removed.\n"
+    log.write_bytes(_START + note + b"\x00" * (11 * _MB) + b"late\n")
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        for _ in range(3):
+            runner._rotate_debug_log(_instance(log))
+    warnings = [r for r in caplog.records if "does not append" in r.message]
+    assert len(warnings) == 1
+    assert log.stat().st_size > 11 * _MB
+
+
+def test_the_session_end_scan_reads_a_line_cut_by_a_rotation(tmp_path):
+    # An archive request logged after one scan and before a rotation is in the copy only.
+    from clauster.session_ends import LinkEvidence, SessionEndTracker
+
+    sid, env = "session_01XYZXYZXYZ", "env_01ABCDEFGHJK"
+    path = tmp_path / "a-1-1.log"
+    path.write_bytes(
+        b"[bridge:api] POST /v1/environments/bridge -> 200 environment_id=" + env.encode() + b"\n"
+        b"[bridge:init] Created initial session " + sid.encode() + b"\n"
+    )
+    with path.open("ab") as fh:
+        fh.write((b"y" * 127 + b"\n") * (2 * _MB // 128))
+    tracker = SessionEndTracker()
+    assert tracker.evidence(path, sid, env) is LinkEvidence.LIVE
+    with path.open("ab") as fh:
+        fh.write(
+            b"2026-11-17T02:24:01.000Z [DEBUG] [bridge:api] POST /v1/sessions/"
+            + sid.encode()
+            + b"/archive\n"
+        )
+    assert bridge_launch.rotate_debug_log(path, max_bytes=_MB, keep_rotated=1) is True
+    assert tracker.evidence(path, sid, env) is LinkEvidence.ARCHIVED
+
+
+def test_a_note_right_at_the_end_of_the_kept_head_is_still_found(tmp_path, small_head):
+    # The kept head is cut at its last full line, so the note can start just before the
+    # read limit and end past it. The zero check must still see the byte after it.
+    path = tmp_path / "a-1-1.log"
+    line = b"h" * 99 + b"\n"
+    path.write_bytes(line * (_HEAD // len(line)) + b"g" * (_HEAD % len(line) - 5) + b"\n")
+    _fill(path, b"x")
+    old_size = path.stat().st_size
+    assert _rotate(path) is True
+    with path.open("r+b") as fh:
+        fh.seek(old_size)
+        fh.write(b"y\n" * 10)
+    with pytest.raises(bridge_launch.DebugLogNotAppended):
+        _rotate(path)
+
+
+def test_a_log_that_starts_with_a_note_is_cut_at_that_note(tmp_path, small_head):
+    # A first rotation of a log with no full line in its head kept nothing before its note.
+    path = tmp_path / "a-1-1.log"
+    path.write_bytes(_NOTE + b" 64 KiB rotation size. Output was removed.\n")
+    _fill(path, b"x")
+    assert _rotate(path) is True
+    live = path.read_bytes()
+    assert live.startswith(_NOTE) and live.count(_NOTE) == 1
+
+
+def test_the_session_end_scan_skips_a_copy_shorter_than_its_offset(tmp_path):
+    # A copy shorter than what the scan already read is not this log's rotation: start over.
+    from clauster.session_ends import LinkEvidence, SessionEndTracker
+
+    sid, env = "session_01XYZXYZXYZ", "env_01ABCDEFGHJK"
+    path = tmp_path / "a-1-1.log"
+    start = b"[bridge:api] POST /v1/environments/bridge -> 200 environment_id=" + env.encode()
+    path.write_bytes(start + b"\n" + b"y\n" * 1000)
+    tracker = SessionEndTracker()
+    assert tracker.evidence(path, sid, env) is LinkEvidence.LIVE
+    _copy(path, 1).write_bytes(
+        b"2026-11-17T02:24:01.000Z [DEBUG] [bridge:api] POST /v1/sessions/"
+        + sid.encode()
+        + b"/archive\n"
+    )
+    path.write_bytes(start + b"\n")
+    assert tracker.evidence(path, sid, env) is LinkEvidence.LIVE

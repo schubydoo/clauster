@@ -68,6 +68,8 @@ _TRIM_NOTE_PREFIX = b"[clauster] This log reached its"
 #: same ids as one opened before it.
 DEBUG_LOG_KEEP_HEAD_BYTES = 256 * 1024
 _ROTATE_NOTE_PREFIX = b"[clauster] This debug log reached its"
+#: Bytes read past the kept head, enough for a whole rotation note and the byte after it.
+_NOTE_SLACK = 1024
 
 # Win32 access and creation constants for `_append_fd`. `_winapi` exports only some.
 _FILE_APPEND_DATA = 0x0004
@@ -188,30 +190,59 @@ def _drop_rotated_above(path: Path, keep: int) -> None:
             p.unlink(missing_ok=True)
 
 
+class DebugLogNotAppended(OSError):
+    """The bridge writes its debug log without append: a cut in place would leave zeros."""
+
+
+def _rotation_cut(head: bytes) -> int:
+    """Return where a rotation cuts the live log, given its first bytes ``head``.
+
+    ``head`` holds :data:`DEBUG_LOG_KEEP_HEAD_BYTES` plus :data:`_NOTE_SLACK`, so an earlier
+    note that starts inside the kept head is seen whole, with the byte after it. The cut is at
+    the start of that note, so notes do not stack, or else after the last full line of the
+    kept head. Raises :class:`DebugLogNotAppended` when zeros follow that earlier note: the
+    writer kept its old offset after the last cut (a ``claude`` that does not append), and a
+    further cut would only repeat that.
+    """
+    if head.startswith(_ROTATE_NOTE_PREFIX):
+        at = 0
+    else:
+        # A note that starts inside the kept head may end past it.
+        limit = DEBUG_LOG_KEEP_HEAD_BYTES + len(_ROTATE_NOTE_PREFIX) + 1
+        at = head.find(b"\n" + _ROTATE_NOTE_PREFIX, 0, limit) + 1
+        if not at:
+            return head.rfind(b"\n", 0, DEBUG_LOG_KEEP_HEAD_BYTES) + 1
+    note_end = head.find(b"\n", at)
+    if note_end != -1 and head[note_end + 1 : note_end + 2] == b"\x00":
+        raise DebugLogNotAppended("the bridge does not append to its debug log")
+    return at
+
+
 def rotate_debug_log(path: Path, *, max_bytes: int, keep_rotated: int) -> bool:
     """Rotate a bridge debug log over ``max_bytes``, and return whether it did (TASK-599).
 
-    Copies the whole file to a new ``0600`` file (it is the verbatim log), then moves each
-    older copy ``n`` to ``n + 1``, deletes the copies that would pass ``keep_rotated``, and
-    renames the new copy to ``<stem>.1.log``. Then cuts the live file back to its first full
-    lines up to :data:`DEBUG_LOG_KEEP_HEAD_BYTES`, or the lines before an earlier note, and
-    adds a note. ``keep_rotated`` of ``0`` keeps no copy and only cuts. The copy is complete
-    before any older copy moves, so a copy that fails (a full disk) costs no older copy.
+    Copies the whole file to a new ``0600`` copy (it is the verbatim log) and cuts the live
+    file back to its first full lines up to :data:`DEBUG_LOG_KEEP_HEAD_BYTES`, or the lines
+    before an earlier note, then moves each older copy ``n`` to ``n + 1``, deletes the copies
+    that would pass ``keep_rotated``, names the new copy ``<stem>.1.log``, and adds a note.
+    ``keep_rotated`` of ``0`` keeps no copy and only cuts. Older copies move only after the
+    copy and the cut both worked, so a failure (a full disk, a refused cut) costs none of them.
 
     The live file keeps its inode, so it stays ``0600``. A cut in place works because the
     ``claude`` CLI opens its ``--debug-file`` with ``O_APPEND`` for each write (claude 2.1.336,
     measured with strace), so the bridge writes after the note. A line it writes between the
-    end of the copy and the cut is lost. Raises ``OSError`` when a file cannot be read, copied
-    or cut; a missing log raises ``FileNotFoundError``.
+    end of the copy and the cut is lost. Raises :class:`DebugLogNotAppended` when the log
+    shows that its writer does not append, ``OSError`` when a file cannot be read, copied or
+    cut, and ``FileNotFoundError`` for a missing log.
     """
     if path.stat().st_size <= max_bytes:
         return False
+    new = rotated_log_path(path, 0)  # the copy in progress: in the spawn set
     with path.open("rb") as src:
-        head = src.read(DEBUG_LOG_KEEP_HEAD_BYTES)
+        head = src.read(DEBUG_LOG_KEEP_HEAD_BYTES + _NOTE_SLACK)
+        keep = _rotation_cut(head)
         if keep_rotated:
-            # Copy 0 is the copy in progress: in the spawn set, and never kept past a failure.
             # O_EXCL after the unlink refuses a file or symlink that appears in between.
-            new = rotated_log_path(path, 0)
             new.unlink(missing_ok=True)
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
             try:
@@ -221,20 +252,20 @@ def rotate_debug_log(path: Path, *, max_bytes: int, keep_rotated: int) -> bool:
             except BaseException:
                 new.unlink(missing_ok=True)
                 raise
-        # Copy n moves to n + 1, so a copy at `keep_rotated` or above would pass the limit.
-        _drop_rotated_above(path, keep_rotated - 1)
-        for n in range(keep_rotated - 1, 0, -1):
-            try:
-                os.replace(rotated_log_path(path, n), rotated_log_path(path, n + 1))
-            except FileNotFoundError:
-                continue
-        if keep_rotated:
-            os.replace(rotated_log_path(path, 0), rotated_log_path(path, 1))
-    # Cut where an earlier rotation's note starts, so notes do not stack, or else at a line end.
-    keep = head.find(_ROTATE_NOTE_PREFIX)
-    if keep == -1:
-        keep = head.rfind(b"\n") + 1
-    os.truncate(path, keep)
+    try:
+        os.truncate(path, keep)
+    except BaseException:
+        new.unlink(missing_ok=True)
+        raise
+    # Copy n moves to n + 1, so a copy at `keep_rotated` or above would pass the limit.
+    _drop_rotated_above(path, keep_rotated - 1)
+    for n in range(keep_rotated - 1, 0, -1):
+        try:
+            os.replace(rotated_log_path(path, n), rotated_log_path(path, n + 1))
+        except FileNotFoundError:
+            continue
+    if keep_rotated:
+        os.replace(new, rotated_log_path(path, 1))
     where = (
         f"was moved to {rotated_log_path(path, 1).name}, which a later rotation renumbers"
         if keep_rotated

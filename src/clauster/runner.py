@@ -554,6 +554,8 @@ class SessionRunner:
         # runner keeps thin delegators (below) for the moved methods — see :class:`PollLoop`.
         # Which sessions each standard bridge's log says ended (TASK-557).
         self._session_ends = session_ends.SessionEndTracker()
+        # Debug logs whose writer does not append, already warned about (TASK-599).
+        self._unrotatable_logs: set[Path] = set()
         self._poll_loop = poll_loop.PollLoop(
             config=config,
             binary=self._binary,
@@ -2110,14 +2112,19 @@ class SessionRunner:
     def _rotate_debug_log(self, instance: RemoteControlInstance) -> None:
         """Rotate a live bridge's debug log at ``logs.bridge_log_max_size_mb`` (TASK-599).
 
-        Rotates the file the bridge writes: the private ``.raw.log`` when
-        ``logs.redact_session_url`` split the paths, else the one verbatim log. The redacted
-        mirror then follows the cut raw log on its next flush. Both bridge modes. Best-effort
-        like :meth:`_cap_stderr_log`: an FS error is logged and never breaks the poll loop.
+        Rotates the file the bridge writes: the private ``.raw.log`` when it exists, else the
+        one verbatim log. Chosen from disk, not from ``logs.redact_session_url``: a bridge that
+        outlived a restart after that key changed still writes the file it started with, and
+        a raw sibling exists only when the bridge writes it (stems are unique per spawn). The
+        redacted mirror then follows the cut raw log on its next flush. Both bridge modes.
+        Best-effort like :meth:`_cap_stderr_log`: an FS error is logged and never breaks the
+        poll loop. A log whose writer does not append is left alone, with one warning.
         """
-        log_path = instance.bridge_raw_log_path or instance.bridge_debug_log_path
-        if log_path is None:
+        public = instance.bridge_debug_log_path
+        if public is None:
             return
+        raw = public.with_name(public.stem + ".raw.log")  # `_raw_log_path_for` when on
+        log_path = raw if raw.exists() else public
         logs = self._config.logs
         try:
             bridge_launch.rotate_debug_log(
@@ -2127,6 +2134,14 @@ class SessionRunner:
             )
         except FileNotFoundError:
             return
+        except bridge_launch.DebugLogNotAppended:
+            if log_path not in self._unrotatable_logs:
+                self._unrotatable_logs.add(log_path)
+                _log.warning(
+                    "not rotating the debug log of %s: the bridge does not append to it, so "
+                    "the log grows until the bridge stops",
+                    instance.project,
+                )
         except OSError as exc:
             _log.warning("could not rotate the debug log of %s: %s", instance.project, exc)
 
