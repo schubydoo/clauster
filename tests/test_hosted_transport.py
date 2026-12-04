@@ -299,7 +299,10 @@ async def test_transport_failure_mid_pump_fails_closed():
     )
     await _until(view, "control_request")
 
-    async def _broken(_process_id: str, _data: bytes) -> dict[str, Any]:
+    attempted: list[bytes] = []
+
+    async def _broken(_process_id: str, data: bytes) -> dict[str, Any]:
+        attempted.append(data)
         raise TransportUnreachable("keeper gone")
 
     transport.stdin = _broken  # type: ignore[method-assign]
@@ -313,7 +316,10 @@ async def test_transport_failure_mid_pump_fails_closed():
     assert "keeper gone" in lost["reason"]
     assert session.status == InstanceStatus.ERROR
     assert session.pending_requests == []  # resolved as interrupted, never allowed
-    assert transport.frames() == []  # no control_response reached the agent
+    assert transport.frames() == []  # nothing reached the agent before the swap
+    # The swap made the handshake ack fail; the parked perm-2 was never answered (no allow).
+    assert attempted, "the auto-acked handshake must have tried to write"
+    assert not any(b"perm-2" in data for data in attempted)
     assert (_PID, "KILL") in transport.signals
     await session.stop()
 
