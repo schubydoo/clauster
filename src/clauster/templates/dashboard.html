@@ -1242,10 +1242,12 @@
                   {{ desktop_row_head("Stopped") }}
                   <span class="text-secondary small ms-1" x-show="statusNote(i.rk)" x-cloak x-text="statusNote(i.rk)"></span>
                   {# #1149: keep a failed bridge's cause on screen — an ERROR row would
-                     otherwise render nowhere. error_detail is backend-redacted (runner). #}
+                     otherwise render nowhere. error_detail is backend-redacted (runner).
+                     A startup death that ended crashed or interrupted shows its stderr
+                     reason here too (TASK-608). #}
                   <span class="text-danger small ms-1" data-test="bridge-error-detail"
-                        x-show="displayStatus(i.rk) === 'error' && detailOf(i.rk)" x-cloak
-                        x-text="detailOf(i.rk)"></span>
+                        x-show="endReasonOf(i.rk)" x-cloak
+                        x-text="endReasonOf(i.rk)"></span>
                   {# The likely reason for a crash: a task limit refused forks just before it. #}
                   <span class="text-danger small ms-1" data-test="bridge-task-limit-note"
                         x-show="displayStatus(i.rk) === 'crashed' && taskLimitNoteOf(i.rk)" x-cloak
@@ -1258,10 +1260,10 @@
                         x-text="survivorNoteOf(i.rk)"></span>
                   {# A restart that stopped this row and could not start it again (TASK-459):
                      its error follows the row from Active into Recent. #}
-                  {# Hidden only while bridge-error-detail above shows the same cause; an
-                     ERROR row with no error_detail keeps this as its only reason. #}
+                  {# Hidden only while bridge-error-detail above shows the same cause; a
+                     row with no shown reason keeps this as its only reason. #}
                   <span class="text-danger small ms-1" role="alert" data-test="restart-error-recent"
-                        x-show="!!restartError[i.rk] && !(displayStatus(i.rk) === 'error' && detailOf(i.rk))" x-cloak
+                        x-show="!!restartError[i.rk] && !endReasonOf(i.rk)" x-cloak
                         x-text="restartError[i.rk]"></span>
                   {# Why Resume can't run, as VISIBLE text: a disabled control's tooltip
                      never fires on touch, and this is a phone-first product. Carries an id

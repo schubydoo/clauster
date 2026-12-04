@@ -104,3 +104,30 @@ def test_crashed_row_shows_the_surviving_session_and_what_resume_does(
     finally:
         survivor.kill()
         survivor.wait(timeout=5)
+
+
+def test_crashed_startup_death_shows_its_stderr_reason_on_the_card(
+    browser: AgentBrowser, startup_death_server: Server
+) -> None:
+    """A bridge that dies after the readiness wait shows its stderr reason (TASK-608)."""
+    server = startup_death_server
+    browser.goto(server.url)
+    browser.expect_visible('[data-project="gamma"]')
+    open_desktop_launch(browser, "gamma")
+    trust_and_start(browser, "gamma")
+    # The fake dies 17 s after launch: past the 15 s readiness wait, so the startup
+    # watch, not the spawn, ends the row.
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        with urllib.request.urlopen(server.url + "/api/instances", timeout=10) as res:  # noqa: S310
+            rows = [r for r in json.load(res) if r["project"] == "gamma"]
+        if rows and rows[0]["status"] != "starting":
+            break
+        time.sleep(0.5)
+    assert [r["status"] for r in rows] == ["crashed"], rows
+    assert "e2e608" in (rows[0]["error_detail"] or "")
+
+    browser.click('[data-test="recent-toggle"]')
+    detail = '[data-test="bridge-error-detail"]'
+    browser.expect_text(detail, "e2e608 Remote Control is disabled", timeout_ms=STATUS_TIMEOUT)
+    browser.expect_text("section.zone-active", "exited unexpectedly — Resume to continue")

@@ -761,6 +761,29 @@ def log_extra_bridge_server(
 
 
 @pytest.fixture
+def startup_death_server(
+    tmp_path_factory: pytest.TempPathFactory, mutable_projects_tree: Path
+) -> Iterator[Server]:
+    """A bridge_server whose fake ``claude`` dies with a stderr reason after the readiness wait.
+
+    ``FAKE_CLAUDE_MODE=stderr_error`` with ``FAKE_CLAUDE_SLOW`` past the fixed 15 s
+    readiness wait: the spawn returns STARTING, then the startup watch sees the death,
+    reads the stderr tail into ``error_detail`` (TASK-578), and the row ends CRASHED.
+    """
+    tmp = tmp_path_factory.mktemp("e2e-startup-death")
+    yield from _start_reaped_server(
+        tmp,
+        mutable_projects_tree,
+        extra_env={
+            "FAKE_CLAUDE_MODE": "stderr_error",
+            "FAKE_CLAUDE_SLOW": "17",
+            "FAKE_CLAUDE_STDERR": "Error: e2e608 Remote Control is disabled for this account",
+        },
+        child_pid_file=None,
+    )
+
+
+@pytest.fixture
 def multi_session_server(
     tmp_path_factory: pytest.TempPathFactory, mutable_projects_tree: Path
 ) -> Iterator[Server]:

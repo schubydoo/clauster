@@ -116,7 +116,9 @@ def test_dashboard_error_bridge_stays_visible_with_detail(write_config):
     html = _client(write_config).get("/").text
     assert 'i.status === "error"' in html  # endedBridges() includes error rows
     assert 'data-test="bridge-error-detail"' in html
-    assert "displayStatus(i.rk) === 'error' && detailOf(i.rk)" in html
+    assert 'x-show="endReasonOf(i.rk)"' in html
+    # TASK-608: a startup death that ended crashed or interrupted shows its reason too.
+    assert '["error", "crashed", "interrupted"].includes(this.displayStatus(key))' in html
 
 
 def test_dashboard_non_credential_inputs_opt_out_of_autofill(write_config):
