@@ -36,6 +36,15 @@ pytestmark = [
 _CONTINUE = '[data-test="continue-interactive"]'
 _ENDED = f'[data-test="bg-row"][data-job="{BG_ENDED_JOB}"]'
 _LIVE = f'[data-test="bg-row"][data-job="{BG_LIVE_JOB}"]'
+# [page scrollWidth, page clientWidth, right edge of the ended row's rightmost button]
+_ROW_FIT = (
+    "(() => { const d = document.documentElement;"
+    f" const row = document.querySelector('{_ENDED}');"
+    " const shown = [...row.querySelectorAll('button')]"
+    ".filter((e) => e.getClientRects().length > 0);"
+    " return [d.scrollWidth, d.clientWidth,"
+    " Math.max(...shown.map((e) => e.getBoundingClientRect().right))]; })()"
+)
 
 
 def test_continue_an_ended_background_agent_as_an_interactive_session(
@@ -67,3 +76,16 @@ def test_continue_an_ended_background_agent_as_an_interactive_session(
         'section.zone-active [data-test="interactive-chip"]', timeout_ms=STATUS_TIMEOUT
     )
     browser.expect_enabled(f"{_ENDED} {_CONTINUE}", timeout_ms=STATUS_TIMEOUT)
+
+
+def test_the_background_row_wraps_on_a_phone(
+    browser: AgentBrowser, bg_agents_server: Server
+) -> None:
+    # The long Continue label must wrap the row's buttons, not scroll the page sideways.
+    browser.goto(bg_agents_server.url)
+    browser.set_viewport(360, 800)  # after goto: a navigation keeps the size it is set to
+    browser.click(RECENT_TOGGLE)
+    browser.expect_visible(f"{_ENDED} {_CONTINUE}")
+    scroll, client, right = browser.eval_json(_ROW_FIT)
+    assert scroll <= client, (scroll, client, right)
+    assert right <= client, (scroll, client, right)

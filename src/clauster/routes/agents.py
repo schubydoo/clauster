@@ -21,6 +21,7 @@ import stat
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException
 
@@ -31,6 +32,9 @@ from ..discovery import is_valid_project_name
 from ..models import BackgroundJob
 from ..redact import redact_for_disk
 from ._common import enforce_bypass_ceiling
+
+if TYPE_CHECKING:
+    from ..runner import SessionRunner
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +64,23 @@ async def api_agents(runner: RunnerDep) -> list[BackgroundJob]:
     continue an ended job as an Interactive Session there (TASK-590). The spawn still
     proves on its own that the conversation belongs to that project.
     """
-    jobs = await asyncio.to_thread(supervisor.list_background_jobs)
-    # On the event loop, like external_sessions_by_project: the resolves are bounded.
-    owners = runner.projects_for_cwds(job.cwd for job in jobs if job.cwd is not None)
+    return await asyncio.to_thread(_jobs_with_projects, runner)
+
+
+def _jobs_with_projects(runner: SessionRunner) -> list[BackgroundJob]:
+    """List the background jobs and set each one's ``project`` (on a worker thread).
+
+    The list must not fail because of the mapping (invariant 1: Stop of a live job is on
+    it). When discovery or a resolve raises (a missing ``projects_root``, a symlink loop),
+    every ``project`` stays None and a warning names only the exception type: the message
+    can hold a path.
+    """
+    jobs = supervisor.list_background_jobs()
+    try:
+        owners = runner.projects_for_cwds(job.cwd for job in jobs if job.cwd is not None)
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("background jobs listed without projects: %s", type(exc).__name__)
+        return jobs
     return [
         job.model_copy(update={"project": owners[job.cwd]})
         if job.cwd is not None and job.cwd in owners

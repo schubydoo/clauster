@@ -574,7 +574,11 @@ To keep the conversation in a session that does not stop when it is idle, click
 a new Interactive Session in the project that holds the agent's directory, with
 `--resume <session id> --fork-session`. The fork gets a new session id, so the
 agent's own conversation does not change, and its row stays ended. The desktop
-app shows the whole conversation in the new session.
+app shows the whole conversation in the new session. The session starts in
+`instance_defaults.permission_mode`. If that mode is `bypassPermissions` or
+`inherit`, the session starts in `default` instead, because this button does not
+ask you to confirm a bypass mode. To use a bypass mode, start the session from the
+project's launch popover.
 
 The row shows this button only when all of these are true:
 

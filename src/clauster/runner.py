@@ -1328,9 +1328,11 @@ class SessionRunner:
         prove the conversation is the project's. Both sides are resolved through the
         bounded prober (TASK-602), so a path that does not answer matches nothing. A
         directory that two project names hold (one folder under two names) maps to
-        neither: the fork gate refuses that collision anyway (fail closed).
+        neither: the fork gate refuses that collision anyway (fail closed). A path with a NUL
+        byte is never a real directory, so it is dropped before any resolve (POSIX raises on
+        it, Windows' non-strict resolve returns it unchanged).
         """
-        wanted = list(dict.fromkeys(cwds))
+        wanted = [cwd for cwd in dict.fromkeys(cwds) if "\x00" not in str(cwd)]
         if not wanted:
             return {}
         project_paths = {name: p.path for name, p in self._discovered().items()}

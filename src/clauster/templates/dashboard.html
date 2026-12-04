@@ -127,7 +127,9 @@
        / Stop) must WRAP on a narrow viewport instead of forcing the whole page to scroll
        sideways (the row is ~462px, clipping Stop off a phone). min-width:0 lets the flex item
        shrink below its content so flex-wrap engages; a no-op on desktop where they fit one line. */
-    .sess-row .ms-auto.d-flex.gap-1 { flex-wrap: wrap; min-width: 0; }
+    /* TASK-590: the background row's cluster (gap-2) wraps too: Continue as Interactive
+       Session made it ~424px wide. */
+    .sess-row .ms-auto.d-flex.gap-1, .sess-row .ms-auto.d-flex.bg-actions { flex-wrap: wrap; min-width: 0; }
     /* #1114: the launch popover's two free-text fields are <textarea> so a password
        manager never scans them as login inputs. They must still LOOK and behave like the
        single-line inputs they replaced: no drag-resize, no vertical scrollbar, and
@@ -648,7 +650,9 @@
                       :title="j.worker_alive ? 'Worker process is live' : 'No live worker process (state kept on disk)'"
                       aria-hidden="true"></span>
                 <span class="text-secondary small" x-text="j.worker_alive ? ('pid ' + j.worker_pid) : 'no process'"></span>
-                <span class="ms-auto d-flex align-items-center gap-2">
+                {# bg-actions: the #1159 wrap rule (TASK-590): with Continue as Interactive Session
+                   the cluster is wider than a phone. #}
+                <span class="ms-auto d-flex align-items-center gap-2 bg-actions">
                   <span class="text-secondary small" x-text="agentWhen(j)"></span>
                   {# Liveness-aware action. A live worker is "Stop" (destructive red): the DELETE
                      double-SIGINTs it for an orderly cloud-deregistering shutdown. An ENDED
@@ -672,12 +676,14 @@
                      project its directory runs in (TASK-590, issue 1958): the same start as the
                      launch popover's Conversation pick (`--resume <uuid> --fork-session`), and
                      an Interactive Session does not stop after an idle hour. `j.project` is set
-                     by GET /api/agents; without it there is no project to start in. #}
+                     by GET /api/agents; without it there is no project to start in. Disabled
+                     during a background Resume's hold, so it cannot fork a conversation that the
+                     resumed worker continues at the same time. #}
                   {% if pty_supported %}
                   <button type="button" class="btn btn-sm btn-outline-primary me-1"
                           data-test="continue-interactive"
                           x-show="!agentLive(j) && j.session_id && j.project" x-cloak
-                          :disabled="!!agentContinuing[j.id]" @click="continueAgentInteractive(j)"
+                          :disabled="!!agentContinuing[j.id] || !!agentResuming[j.id]" @click="continueAgentInteractive(j)"
                           title="Start a new Interactive Session from this conversation">
                     <span x-text="agentContinuing[j.id] ? 'Starting…' : 'Continue as Interactive Session'">Continue as Interactive Session</span>
                   </button>
