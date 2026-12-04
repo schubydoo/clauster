@@ -178,10 +178,16 @@ def test_recursion_error_names_the_nesting(tmp_path: Path, monkeypatch) -> None:
     assert f.read_bytes() == b"{}"
 
 
-@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+@pytest.mark.parametrize(
+    "value",
+    # An int past the double range renders as JSON, but the reader and the CLI then refuse the
+    # file, so every later write would fail (TASK-583).
+    [float("inf"), float("-inf"), float("nan"), 10**400, -(10**400)],
+    ids=["inf", "minus-inf", "nan", "int-past-double-range", "negative-int-past-double-range"],
+)
 @pytest.mark.parametrize("existing", [True, False], ids=["existing-file", "new-file"])
 def test_update_claude_json_refuses_to_write_a_non_finite_number(
-    tmp_path: Path, value: float, existing: bool
+    tmp_path: Path, value: float | int, existing: bool
 ) -> None:
     # TASK-484: json.dumps wrote the bare word Infinity, which is not JSON, so the next read
     # by Clauster or by Claude Code would refuse the whole file. Now nothing is written.
@@ -201,9 +207,17 @@ def test_update_claude_json_refuses_to_write_a_non_finite_number(
     assert list(tmp_path.glob("claude.json.*.tmp")) == []
     assert str(info.value) == (
         f"Clauster did not change {f}: the update holds a number that JSON cannot store "
-        "(Infinity or NaN)."
+        "(Infinity, NaN or a number past the double-precision range)."
     )
     assert isinstance(info.value, ValueError)
+
+
+def test_update_claude_json_writes_a_large_int_inside_the_double_range(tmp_path: Path) -> None:
+    # The new guard refuses only ints float() cannot hold; a big but finite one still writes.
+    f = tmp_path / "claude.json"
+    big = 10**300
+    assert cj.update_claude_json(f, lambda data: data.__setitem__("n", [True, big]))
+    assert json.loads(f.read_text(encoding="utf-8")) == {"n": [True, big]}
 
 
 def test_update_claude_json_circular_reference_is_not_called_non_finite(tmp_path: Path) -> None:

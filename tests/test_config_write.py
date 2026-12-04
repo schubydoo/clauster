@@ -1213,13 +1213,17 @@ def test_write_subtree_creates_missing_file(tmp_path: Path) -> None:
     assert out == {"mcpServers": {"srv": {"command": "/bin/x"}}}
 
 
-def test_write_subtree_non_finite_number_is_a_422_and_writes_nothing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("value", [math.inf, 10**400], ids=["inf", "int-past-double-range"])
+def test_write_subtree_non_finite_number_is_a_422_and_writes_nothing(
+    tmp_path: Path, value: float | int
+) -> None:
     # TASK-484: the ~/.claude.json writer refuses Infinity/NaN like render_json does for the
     # other config files: a 422 (InvalidCandidateError), never a 500, and the file unchanged.
+    # TASK-583: an int past the double range too, or the reader refuses every later write.
     f = tmp_path / "claude.json"
     f.write_bytes(b'{"misc": 1}')
-    with pytest.raises(cw.InvalidCandidateError, match=r"Infinity or NaN"):
-        cw.write_subtree(f, "mcpServers", lambda current: {"srv": {"timeout": math.inf}})
+    with pytest.raises(cw.InvalidCandidateError, match=r"Infinity, NaN or a number past"):
+        cw.write_subtree(f, "mcpServers", lambda current: {"srv": {"timeout": value}})
     assert f.read_bytes() == b'{"misc": 1}'
 
 

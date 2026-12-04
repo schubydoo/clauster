@@ -1322,7 +1322,8 @@ def update_claude_json_or_invalid(claude_json: Path, apply: Callable[[dict], obj
     exists but is not a JSON object is left unchanged and surfaces as
     :class:`InvalidCandidateError` (→ 422), the same error :func:`read_nested_subtree`
     raises for it, instead of escaping the routes' ``ConfigWriteError`` guard as a 500. An
-    update that would write ``Infinity`` or ``NaN`` (:class:`ClaudeJsonNotFinite`) is the
+    update that would write ``Infinity``, ``NaN`` or an int past the double range
+    (:class:`ClaudeJsonNotFinite`) is the
     same 422, with the file unchanged, as :func:`render_json` gives the other config files.
     """
     try:
