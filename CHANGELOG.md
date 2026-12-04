@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.6.1 (2026-12-04)
+
+[Compare with 1.6.0](https://github.com/schubydoo/clauster/compare/v1.6.0...v1.6.1)
+
+### Fixes
+
+- A standard bridge that this release starts has its `.stderr.log` cut back to its startup output once it passes 1 MiB, and a bridge that dies during startup shows its stderr reason on the card also when it ends Crashed or Interrupted. ([#2005](https://github.com/schubydoo/clauster/pull/2005))
+- The config editor masks more secret shapes in MCP `args` and a credential URL inside a subagent frontmatter value, and no longer masks the value of `--max-tokens`. ([#2008](https://github.com/schubydoo/clauster/pull/2008))
+- The Settings tab refuses a save that keeps a masked value while a `url` beside it changes, and MCP saves that run `claude mcp` refuse a `~/.claude.json` holding `1e400`, `Infinity`, `NaN` or an integer past the double range instead of letting the CLI rewrite it as `null`. ([#2018](https://github.com/schubydoo/clauster/pull/2018))
+- The container image installs busybox, busybox-binsh and ssl_client at 1.37.0-r32 or later, which fixes CVE-2026-140044. ([#2015](https://github.com/schubydoo/clauster/pull/2015))
+- The doctor checks `service tasks` and `bridge task limit` warn only about task-limit refusals after the count that Clauster stores at a clean stop, and still show the total. ([#2011](https://github.com/schubydoo/clauster/pull/2011))
+- Skill and subagent frontmatter refuses an anchor name that YAML 1.1 and Claude Code end in different places (`&https://x/a hello`), saves a tab after `|` or `>`, and the Subagents list shows the description of a file with such a tab. ([#2014](https://github.com/schubydoo/clauster/pull/2014))
+- Project discovery no longer waits on a `projects_root` folder that does not answer: Clauster skips the folder after 1 second, logs a warning, and checks it again when it answers. ([#2006](https://github.com/schubydoo/clauster/pull/2006))
+- A session or bridge in a folder that does not answer no longer freezes the dashboard, and a `projects_root` that does not answer within 1 second now fails the config load instead of waiting on it. ([#2016](https://github.com/schubydoo/clauster/pull/2016))
+- A launch cancelled while Trust & start runs (Cancel, Escape, Run Claude here, or a click outside the popover) no longer starts a bridge. ([#2004](https://github.com/schubydoo/clauster/pull/2004))
+- The bridge log stream masks the value of a secret-named flag such as `--token` as a best effort, and a Plugins tab git error masks the URLs that git names. ([#2007](https://github.com/schubydoo/clauster/pull/2007))
+- The container image builds again and ships OpenSSL 3.5.10, because Alpine 3.24 no longer lists the pinned 3.5.9-r2. ([#1990](https://github.com/schubydoo/clauster/pull/1990))
+- An Interactive Session whose claude shows "Not logged in · run /login" now shows Failed to start with a reason that says claude is not logged in, instead of Running with no link. ([#2009](https://github.com/schubydoo/clauster/pull/2009))
+- A Server Mode Restart or Resume now checks your session list through the Anthropic API, and starts one new session when the last one was archived or deleted and no other session in its environment is open. ([#2019](https://github.com/schubydoo/clauster/pull/2019))
+- A Settings tab save now warns about a value that Claude Code ignores in project or local settings (a `mask` credential entry, a spinner tip that is not text, `forceLoginMethod: "gateway"`, a `ccpool_` environment ID) and about an MCP approval list that is not a list of names. ([#2013](https://github.com/schubydoo/clauster/pull/2013))
+- The docs for `claude.startup_grace_seconds` now say that it starts after the 15-second readiness wait, so a bridge that never registers shows Failed to start about 15 seconds plus that value after the spawn. ([#2009](https://github.com/schubydoo/clauster/pull/2009))
+- The Subagents editor saves `effort: [high]`, which Claude Code reads as `high`, and refuses a `description` that Claude Code reads as a number, such as `1e3`, with a hint to quote it. ([#2010](https://github.com/schubydoo/clauster/pull/2010))
+
 ## 1.6.0 (2026-11-25)
 
 [Compare with 1.5.0](https://github.com/schubydoo/clauster/compare/v1.5.0...v1.6.0)
