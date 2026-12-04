@@ -2056,7 +2056,7 @@ on; the User scope additionally requires <code>config_write.allow_user_scope</co
   mask secret-shaped values on read. The MCP surface also masks every <code>env</code>
   and <code>headers</code> value, the <code>headersHelper</code> command, and the strings in
   <code>oauth</code>, whatever their key names. It also masks the query values, the fragment and the token-like path
-  segments of a server <code>url</code>, and the value of a secret-named flag in <code>args</code>
+  segments of a server <code>url</code>, and secret-shaped values in <code>args</code>
   (best effort, see <a href="#mcp-server-definitions">MCP server definitions</a>). A masked value left untouched keeps the stored
   secret on write. If
   Clauster cannot match a mask to its stored value, it refuses the save and
@@ -2179,27 +2179,51 @@ keys stay visible, for example <code>https://mcp.example.com/v1?key=********</co
 or a <code>${...}</code> reference, shows as one <code>********</code>. A URL path segment or query
 key shorter than 20 characters is not masked if it has fewer than 8 letters and
 digits, or only letters, or only digits. Do not put a secret there.</p>
-<p>The value of a secret-named flag in <code>args</code> shows as <code>********</code>. A flag is
-secret-named when its name holds <code>token</code>, <code>secret</code>, <code>password</code>, <code>passwd</code>,
+<p>The value of a secret-named flag or key in <code>args</code> shows as <code>********</code>. A name is
+secret-named when it holds <code>token</code>, <code>secret</code>, <code>password</code>, <code>passwd</code>,
 <code>api-key</code>, <code>api_key</code>, <code>apikey</code>, <code>auth</code> (but not <code>author</code> or <code>authors</code>),
-<code>credential</code> or <code>bearer</code>, in any letter case. For example, <code>--api-key=abc</code> shows
-as <code>--api-key=********</code>. If the flag and its value are two items (<code>--token</code>,
-<code>abc</code>), the second item shows as <code>********</code>.</p>
-<p>This masking is best effort, because Clauster reads only the flag name. These
-cases show in clear. Put a secret in <code>env</code>, which is always masked.</p>
+<code>credential</code> or <code>bearer</code>, in any letter case. A token count is not
+secret-named, and its value shows in clear. A token count is <code>max</code>, <code>min</code> or
+<code>num</code>, then optionally one of <code>output</code>, <code>input</code>, <code>new</code>, <code>completion</code>,
+<code>thinking</code>, <code>context</code>, <code>prompt</code>, <code>response</code> or <code>total</code>, then <code>token</code> or
+<code>tokens</code>. The parts can be joined by <code>-</code>, <code>_</code>, <code>.</code> or nothing, for example
+<code>--max-tokens</code>, <code>--max_output_tokens</code> or <code>--num-token</code>. The name <code>--tokenizer</code>
+is not secret-named either. These <code>args</code> forms are masked:</p>
 <ul>
-<li>A secret after a flag with another name, or in an item with no flag.</li>
-<li>A separate value that starts with <code>-</code>, because it reads as the next flag.</li>
-<li>The item after a <code>--no-...</code> flag, because such a flag takes no value.</li>
-<li>A flag and its value in one item, separated by a space, such as <code>--token abc</code>.</li>
+<li>A flag and its value in one item: <code>--api-key=abc</code> shows as
+  <code>--api-key=********</code>, and <code>--token abc</code> shows as <code>--token ********</code>.</li>
+<li>A flag and its value in two items: in <code>--token</code>, <code>abc</code>, the second item shows
+  as <code>********</code>. This also applies after a <code>--no-...</code> flag, and to a value that
+  starts with <code>-</code>. An item that reads as the next flag, such as <code>--verbose</code> or
+  <code>-v</code>, is not read as the value.</li>
+<li>A key at the start of an item, also after a flag with another name:
+  <code>API_KEY=abc</code> shows as <code>API_KEY=********</code>, <code>--env=GH_TOKEN=abc</code> shows as
+  <code>--env=GH_TOKEN=********</code>, and <code>Authorization: Bearer abc</code> shows as
+  <code>Authorization: ********</code>.</li>
+<li>A URL with a user name or password anywhere in an item: its
+  <code>scheme://user:password</code> part shows as <code>********</code>, and the <code>@</code> and the host
+  stay visible. On the MCP tab, an item that starts with such a URL shows as
+  one <code>********</code>.</li>
+<li>An item that holds a known token shape, such as a GitHub token (<code>ghp_...</code>) or
+  an <code>sk-...</code> key, also with no flag: the whole item shows as <code>********</code>.</li>
 </ul>
-<p>A flag that is not a credential can also show a mask. For example, the value of
-<code>--max-tokens</code> shows as <code>********</code>.</p>
-<p>This masking applies to the editor views only. In tests with Claude Code
-2.1.330, the debug log did not hold the <code>args</code> of a server when the server
-connected, failed to start, exited, or sent invalid output. The log did hold
-what the server printed to stderr. If a server prints its own <code>args</code>, the value
-can show in the bridge log stream in the dashboard.</p>
+<p>This masking is best effort, because Clauster reads only names and known token
+shapes. These cases show in clear. Put a secret in <code>env</code>, which is always
+masked.</p>
+<ul>
+<li>A secret with no secret-named flag or key before it, and with no known token
+  shape.</li>
+<li>A key that is not at the start of its item, for example after a space, as in
+  <code>see API_KEY=abc</code> or <code>--foo=bar API_KEY=abc</code>.</li>
+<li>A separate value that reads as a flag, such as <code>--abc</code>.</li>
+</ul>
+<p>This masking applies to the editor views. In tests with Claude Code 2.1.330,
+the debug log did not hold the <code>args</code> of a server when the server connected,
+failed to start, exited, or sent invalid output. The log did hold what the
+server printed to stderr. If a server prints its own <code>args</code>, the bridge log
+stream in the dashboard masks the value of a flag with one of the names above
+as <code>&lt;redacted&gt;</code>. That mask has other limits, for example a value on another line
+than its flag shows. See <a href="../../security/#log-redaction">Log redaction</a>.</p>
 <p>If you leave the mask in place, the save keeps the stored value. A <code>url</code> that
 holds a mask keeps the stored URL only when every visible character of it is
 unchanged. Clauster compares the text exactly. If you change any part of such a
@@ -2339,9 +2363,10 @@ except the keys that another tab writes. These are <code>permissions</code> and 
 (the Permissions tab), <code>hooks</code> (the Hooks tab), <code>enabledPlugins</code> (the Plugins
 tab) and <code>skillOverrides</code> (the Skills tab). A save that names one of them is
 refused (<code>422</code>), and the error names the tab to use. The Settings tab does not
-show these keys, and a Settings save keeps their stored values. Clauster checks
-the shape of <code>env</code> only. It does not run or interpret any other value. Claude
-Code reads the values when a session starts. A save whose objects and lists nest
+show these keys, and a Settings save keeps their stored values. Of the value
+shapes, Clauster refuses only a wrong shape of <code>env</code>. Some other values save with
+a warning (see below). Clauster does not run or interpret any value. Claude Code
+reads the values when a session starts. A save whose objects and lists nest
 more than 64 levels deep is refused (<code>422</code>, "settings is nested too deeply"). The
 settings object itself is level 1.</p>
 <p>The tab has two modes, Rows and Raw JSON. In Rows mode, each top-level key of the
@@ -2408,6 +2433,31 @@ delete and reorder entries, the masked ones included, and add new ones. A masked
 as another one cannot be matched. Then the list must keep its length, and each
 mask must stay in its place. All masks look the same, so to change one masked
 entry of such a list, type the real value of every masked entry in that list.</p>
+<p>A masked value stays bound to the <code>url</code> beside it. Clauster binds each mask to
+the nearest object or list above it that has a <code>url</code> key in it or below it. For
+example, in <code>{"a": {"url": "...", "apiKey": "********"}}</code> the mask of <code>apiKey</code> is
+bound to <code>a</code>. If you change, add or remove a <code>url</code> in that object or list while
+it still holds a mask, the save is refused (<code>422</code>, "a url changed") and the
+file is not changed. Any change to the text counts. This stops the stored value
+from going to a new host. Type each masked value again, then save. The top level
+of the file is not such an object, so an <code>env</code> mask is not bound to a <code>url</code> in
+another key. The marketplace keys keep their own rule, described in
+<a href="#plugins-and-marketplaces">Plugins and marketplaces</a>.</p>
+<p>The rule has these limits:</p>
+<ul>
+<li>Only a key named exactly <code>url</code> counts. A mask is not bound to <code>baseUrl</code>,
+  <code>endpoint</code> or a URL in a list of strings. In <code>env</code>, a mask is not bound to a
+  variable such as <code>ANTHROPIC_BASE_URL</code>, so if you change that variable, the
+  masked <code>ANTHROPIC_AUTH_TOKEN</code> keeps its stored value. Type the token again when
+  you change the URL it is sent to.</li>
+<li>A mask with no <code>url</code> on its own path binds to the nearest object or list above
+  it that holds one. For example, in <code>{"p1": {"apiKey": "********"}, "p2": {"url": "..."}}</code>
+  the mask is bound to the whole object, so a change to the <code>url</code> of <code>p2</code> refuses
+  the save until you type the value of <code>p1</code> again.</li>
+<li>In a list that holds a mask, you can edit or delete an element that has no
+  mask. An edited element counts as a changed <code>url</code> only when its <code>url</code> text is
+  not in the stored list.</li>
+</ul>
 <p>The <a href="https://code.claude.com/docs/en/settings-reference">settings reference</a>
 gives each key a scope. Claude Code reads some keys only from user settings,
 only from user and local settings, only from managed settings, or only from
@@ -2435,9 +2485,28 @@ so the tab accepts them at every scope.</p>
 every scope. Of the three files, Claude Code reads <code>true</code> for them only from
 user settings, so the tab refuses <code>true</code> at Project and Local scope. If a project or local file
 already holds <code>true</code> for one of them, change it to <code>false</code> or remove it before
-you save. Clauster checks no other values, so it does not refuse a <code>mask</code> entry
-of <code>sandbox.credentials.envVars</code> in a project file, although Claude Code drops
-that entry.</p>
+you save.</p>
+<p>Claude Code reads some other values only from user or managed settings and
+ignores them in a project or local file, although it reads their keys at every
+scope. The tab saves these values at Project and Local scope, and a warning
+under the <strong>Saved</strong> message names them. For a list, the warning names up to five
+entries and counts the others:</p>
+<ul>
+<li>A <code>mask</code> entry of <code>sandbox.credentials.envVars</code> or
+  <code>sandbox.credentials.files</code>. Claude Code drops the entry.</li>
+<li>A tip in <code>spinnerTipsOverride.tips</code> that is not text (a tip object), and the
+  <code>tipsFile</code>, <code>label</code> and <code>excludeDefault</code> fields of <code>spinnerTipsOverride</code>.
+  Claude Code reads only plain text tips there.</li>
+<li><code>forceLoginMethod: "gateway"</code>. Claude Code treats it as unset there.</li>
+<li>A self-hosted environment ID (one that starts with <code>ccpool_</code>) in
+  <code>remote.defaultEnvironmentId</code>.</li>
+</ul>
+<p>To make one of these values take effect, move it to User scope. The warning
+shows only when you save the file, and each save of a file that still holds the
+value shows it again. The merged view still shows these values.</p>
+<p>At every scope, the save also warns when <code>enabledMcpjsonServers</code> or
+<code>disabledMcpjsonServers</code> is not a list of server names, each one non-empty text.
+The save is not refused. The MCP tab reads only the text entries of such a list.</p>
 <p>Some keys are Desktop-only: only Claude Desktop reads them, and the Claude Code
 CLI ignores them. The tab keeps the scope that the settings reference gives
 each one. <code>sshConfigs</code> works at User scope only. <code>sshHostAllowlist</code>,
@@ -2452,8 +2521,9 @@ Claude Code applies from the three files. Local settings override project
 settings, and project settings override user settings. Claude Code merges an
 object such as <code>env</code> key by key and combines the lists from each file. A plain
 value from a higher scope replaces the lower one, and <code>fallbackModel</code> comes
-whole from one file. A key or value that a file is not allowed to set is left
-out. When more than one file makes up a value, the <strong>From</strong> column names each file.
+whole from one file. A key or value that the tab refuses at a scope is left
+out of that file's part. A value that only warns, such as a <code>mask</code> entry, is not
+left out. When more than one file makes up a value, the <strong>From</strong> column names each file.
 Managed settings and the <code>--settings</code> flag are not part of the view. The keys
 that another tab writes, such as <code>skillOverrides</code>, are not part of it either.</p>
 <p>If a scope fails to load, the tab clears its rows. A save therefore cannot write
@@ -2530,15 +2600,22 @@ Each field is masked as the tab that owns its shape masks it:</p>
 <li>In an inline <code>mcpServers</code> definition, every <code>env</code> and <code>headers</code> value, a
   <code>headersHelper</code> command, a URL with a user name or password, and the query
   values and token-like path segments of a <code>url</code> are masked, as on the MCP
-  tab. The value of a
-  <a href="#mcp-server-definitions">secret-named flag in <code>args</code></a> is masked too, with
+  tab. Each <code>args</code> form that
+  <a href="#mcp-server-definitions">the MCP tab masks</a> is masked too, with
   the same limits. A server name is not a secret, so a server called <code>oauth-gw</code>
   keeps its <code>type</code> and the plain parts of its <code>url</code> visible.</li>
 <li>In <code>hooks</code>, the parts of a hook URL and the <code>headers</code> values that the
   <a href="#the-hooks-tab">Hooks tab</a> masks are masked.</li>
 <li>Every non-empty <code>env</code> value is masked.</li>
 <li>In every field, a value with a secret-shaped key, a <code>${...}</code> reference, or a
-  URL with a user name or password is masked.</li>
+  URL with a user name or password is masked. Outside an <code>mcpServers</code> mapping
+  or list and a <code>hooks</code> mapping, a value that holds such a URL anywhere, such as
+  <code>model: see https://user:pw@host/x</code>, shows as one <code>********</code>. This includes a
+  value written as <code>!!binary</code>. The <code>description</code> in the list of subagents is
+  masked in the same way. Inside an <code>mcpServers</code> mapping or list and a <code>hooks</code>
+  mapping, only the rules of their own tabs apply. So a <code>command</code> with such a
+  URL after other text, such as <code>curl https://user:pw@host/x</code>, shows in clear.
+  Do not put a secret there.</li>
 </ul>
 <p>The Markdown body after the frontmatter is never masked or changed. Comments in
 the frontmatter are not masked either. Do not put a secret in the body or in a
@@ -2574,7 +2651,7 @@ refused, and nothing is written, in these cases:</p>
 YAML anchor, an alias, or a merge key, or inside an ordered map or a set, the
 editor cannot mask it in place. It then shows a note and not the file. Edit
 that file on the host. This also applies to a value that is masked only because
-of its flag name, such as the value of <code>--max-tokens</code> in a shared <code>args</code> list.</p>
+of its flag name, such as the value after <code>--token</code> in a shared <code>args</code> list.</p>
 <p>The Skills editor masks each file line by line: a <code>key: value</code> line with a
 secret-shaped key, also as a list item (<code>- token: ...</code>), a <code>${...}</code> reference,
 or a URL with a user name or password. In a flow mapping or list, such as
@@ -2621,8 +2698,8 @@ detected and shows in clear.</p>
 the MCP and Hooks tabs mask, whatever its key name. In <code>mcpServers</code>, every
 <code>headers</code> and <code>env</code> value and a <code>headersHelper</code> command show as <code>********</code>. For
 example, <code>headers: {X-Custom: abc}</code> shows as <code>headers: {X-Custom: ********}</code>.
-In <code>mcpServers</code>, the value of a
-<a href="#mcp-server-definitions">secret-named flag in <code>args</code></a> is masked as on the
+In <code>mcpServers</code>, each <code>args</code> form that
+<a href="#mcp-server-definitions">the MCP tab masks</a> is masked as on the
 MCP tab, with the same limits, in a block list, a flow list and a quoted item.
 For example, <code>args: ["--token=abc"]</code> shows as <code>args: ["--token=********"]</code>. Any
 other <code>args</code> item shows in clear unless the line masking above masks it, for
@@ -2742,12 +2819,17 @@ this editor.</p>
 <li><code>memory</code>, <code>color</code> and <code>experimental.cacheTtl</code> offer their listed values,
   written exactly as listed. Another text value saves with a warning.</li>
 <li><code>effort</code> accepts a level name in any case, the alias <code>med</code>, or an integer.
-  Another word saves with a warning. Clauster refuses an <code>effort</code> number that
+  It accepts these inside a one-item list too, such as <code>[high]</code>. Another word
+  saves with a warning. Inside a list, Clauster refuses a word that is not a
+  level. Clauster refuses an <code>effort</code> number that
   Claude Code cannot hold, such as <code>1e400</code>. <code>isolation</code> offers <code>worktree</code> and
   also <code>remote</code>, which Claude Code reads but does not document.</li>
 <li><code>model</code> must be text to YAML 1.2. An unquoted <code>1e3</code> or <code>0o17</code> is a number to
   Claude Code, which then ignores <code>model</code>, so Clauster refuses it. Quote the
   value, or write <code>!!str 1e3</code>.</li>
+<li><code>description</code> must be text to YAML 1.2 too. Claude Code skips a subagent
+  whose description is a number, such as an unquoted <code>1e3</code> or <code>0o17</code>, so
+  Clauster refuses it. Quote the value.</li>
 <li><code>maxTurns</code> and <code>autoCompactWindow</code> accept a number or a string that Claude
   Code reads as a whole number, for example <code>200000</code>, <code>"200,000"</code> or <code>2e5</code>.
   <code>autoCompactWindow</code> must be from <code>100000</code> to <code>1000000</code>. Do not write
@@ -3162,14 +3244,29 @@ whole save:</p>
   such as <code>mcpServers: {srv: {url: https://example.com/p?k=v}}</code>. Another
   example is <code>[a, ?b]</code>. Put the value in quotes. A <code>?</code> followed by a space at
   the start of an entry, such as <code>[? a]</code>, is a key to both and is accepted.</li>
+<li>An anchor (<code>&amp;name</code>) or an alias (<code>*name</code>) whose name is followed by <code>:</code>,
+  <code>?</code>, <code>%</code>, <code>@</code> or a backquote, such as <code>description: &amp;https://x/a hello</code>.
+  YAML 1.1 ends the name at that character, and YAML 1.2 keeps the character
+  in the name. So YAML 1.1 reads <code>://x/a hello</code> and Claude Code reads <code>hello</code>.
+  Put a space after the name, or quote the value.</li>
 </ul>
 <p>A tab between the words of an unquoted value, or between an unquoted value and
-its <code>#</code> comment, saves. Clauster reads it as YAML 1.2 does. The editor views
-still show such a frontmatter as one that does not load. If it can hold a URL,
-a server or a hook, every line of it shows as <code>********</code>. A Skills save of that
-view keeps the stored lines. A Subagents save of that view is refused, so type
-the real values. For a subagent file with such a tab, the parsed frontmatter
-and the list description stay empty.</p>
+its <code>#</code> comment, saves. A tab after the <code>|</code> or <code>&gt;</code> of a block value, such as
+<code>name: |</code>, a tab, then the value on the next lines, saves too. Clauster reads
+both as YAML 1.2 does. The editor views still show such a frontmatter as one
+that does not load. If it can hold a URL, a server or a hook, every line of it
+shows as <code>********</code>. The Subagents view does the same if the frontmatter can
+have an <code>env</code> field, because an <code>env</code> value is always masked. It also does this
+if Clauster cannot tell, for example a key written with an escape. A frontmatter
+with such a tab is a case it cannot tell: if any text in it contains <code>env</code>, such
+as the word "environment", every line shows as <code>********</code>. A Skills save
+of that view keeps the stored lines. A
+Subagents save of that view is refused, so type the real values. For a subagent
+file with such a tab, the parsed frontmatter stays empty. The Subagents list
+shows its description. The list masks that description as it masks any other
+description. It also masks secret shapes inside the text, for example the
+password in a URL. It does not mask the whole line as the editor view can. If
+such a file uses an alias (<code>*name</code>), its list description stays empty.</p>
 <p>Some frontmatter is not valid YAML, but Claude Code still reads it, and so does
 Clauster. When the first parse fails, Claude Code parses a changed copy of the
 frontmatter. In that copy, a top-level <code>key: value</code> line gets its value in
@@ -3475,6 +3572,11 @@ space at the start or the end is part of the name.</p>
 <td>A marketplace Add or Update, or a plugin Install or Update, returns <code>400</code> with "could not fetch its git source"</td>
 <td>git reports that the repository does not exist, or that this host has no access to it. When git prints the URL, the message names it. A user name, a password, query values and the fragment show as <code>********</code>, and the host stays visible. It is not a missing plugin or marketplace, so it is not a <code>404</code></td>
 <td>Make sure that the URL is correct, and that the host can fetch it with the credentials that git on the host has</td>
+</tr>
+<tr>
+<td>A marketplace or plugin change returns <code>400</code> with another git message, such as <code>unable to access '&lt;url&gt;': The requested URL returned error: 403</code></td>
+<td>git could not fetch the source, for example because the server refused the credentials. Every URL that git names in the message shows as in the row above. A URL that holds a quote or a space is masked only up to that character. A <code>'</code> in the user name or the password, or in the "repository not found" message, is not such a stop</td>
+<td>Make sure that the host can fetch the URL with the credentials that git on the host has</td>
 </tr>
 <tr>
 <td>Removing a marketplace returns <code>404</code> with "is not declared at … scope"</td>

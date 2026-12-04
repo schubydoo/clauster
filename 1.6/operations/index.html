@@ -1978,7 +1978,7 @@ again.</p>
 <tr>
 <td><code>config</code></td>
 <td><code>clauster.yml</code> loads and passes the fail-closed validators.</td>
-<td><strong>FAIL</strong> if missing/invalid.</td>
+<td><strong>FAIL</strong> if missing/invalid. <strong>FAIL</strong> <code>projects_root did not answer within 1.0s (a hung mount?)</code> if the <code>projects_root</code> check takes more than 1 second.</td>
 </tr>
 <tr>
 <td><code>claude</code></td>
@@ -1993,7 +1993,7 @@ again.</p>
 <tr>
 <td><code>projects_root</code></td>
 <td><code>projects_root</code> exists and is a directory.</td>
-<td><strong>FAIL</strong> if not.</td>
+<td><strong>FAIL</strong> if not, or if the check takes more than 1 second (a hung mount).</td>
 </tr>
 <tr>
 <td><code>state_dir</code></td>
@@ -2013,12 +2013,12 @@ again.</p>
 <tr>
 <td><code>workspace-trust</code></td>
 <td>How many discovered projects are trusted (reports <code>N/M discovered projects trusted</code>). Per-repo since Claude Code 2.1.232 — a git repo needs its own grant, so a <code>projects_root</code> grant no longer covers nested repos.</td>
-<td><strong>WARN</strong> if any discovered project is untrusted — advisory, recoverable from the UI (Trust &amp; start, or Trust all).</td>
+<td><strong>WARN</strong> if any discovered project is untrusted — advisory, recoverable from the UI (Trust &amp; start, or Trust all). <strong>WARN</strong> <code>projects not scanned: …</code> if <code>projects_root</code> cannot be listed.</td>
 </tr>
 <tr>
 <td><code>bundle-env</code></td>
 <td>(Linux) whether a running bridge, background agent or the claustrum daemon still has an older standalone binary's runtime environment (<code>_PYI_*</code> variables, or a <code>_MEI…</code> directory in <code>LD_LIBRARY_PATH</code>). It reads <code>/proc</code> for processes of the same user only, and it names only the process and its pid, never a value.</td>
-<td><strong>WARN</strong> naming each such process: restart it (see <a href="../troubleshooting/#in-a-session-node-fails-with-glibc_238-not-found-or-clauster-cannot-load-libpython">troubleshooting</a>). <strong>WARN</strong> naming each process whose environment could not be read (another user's process, a read error, or an empty environment), because an unread process is not a clean one: <code>N clean, M could not be read: …</code>, or <code>check not completed: …</code> when none could be read. A process that exited during the check is left out. <strong>WARN</strong> <code>could not check: &lt;error type&gt;</code> if the probe itself failed. Never FAIL. On macOS and Windows the row says that it was not checked.</td>
+<td><strong>WARN</strong> naming each such process: restart it (see <a href="../troubleshooting/#in-a-session-node-fails-with-glibc_238-not-found-or-clauster-cannot-load-libpython">troubleshooting</a>). <strong>WARN</strong> naming each process whose environment could not be read (another user's process, a read error, or an empty environment), because an unread process is not a clean one: <code>N clean, M could not be read: …</code>, or <code>check not completed: …</code> when none could be read. A process that exited during the check is left out. <strong>WARN</strong> <code>could not check: &lt;error type&gt;</code> if the probe itself failed. Never FAIL. On macOS and Windows the row says that it was not checked. <strong>WARN</strong> <code>not checked: the projects were not scanned</code> when the <code>workspace-trust</code> scan failed.</td>
 </tr>
 <tr>
 <td><code>version</code></td>
@@ -2314,7 +2314,12 @@ over a WebSocket to the dashboard's live log view.</p>
   before exiting, so a <code>crashed</code> card's log tail (or the on-disk file) usually
   shows the cause. A spawn that fails outright also captures a tail of the
   bridge's stdout/stderr so the UI can show <em>why</em> instead of a bare "Failed to
-  start". <code>clauster logs &lt;instance&gt;</code> reads a dead bridge's log too, so you do not
+  start". A standard bridge that dies while it starts up shows the same tail on
+  its card, also when it ends Crashed or Stopped. That stdout/stderr goes to
+  <code>&lt;label&gt;-&lt;timestamp&gt;-&lt;seq&gt;.stderr.log</code>. Clauster holds this file under a
+  fixed size cap. <a href="../privacy/#at-rest-inventory">The privacy page</a> lists the
+  cap and its limits.
+  <code>clauster logs &lt;instance&gt;</code> reads a dead bridge's log too, so you do not
   have to find the file yourself — see <a href="../reference/cli/#reading-a-stopped-or-crashed-bridges-log">reading a stopped or crashed bridge's
   log</a>.</li>
 <li><strong>For a Crashed bridge whose session is still running</strong> — a session child can
@@ -2338,7 +2343,7 @@ over a WebSocket to the dashboard's live log view.</p>
 <tbody>
 <tr>
 <td><code>starting</code></td>
-<td>Spawned; waiting to register an environment within <code>startup_grace_seconds</code>.</td>
+<td>Spawned; waiting to register an environment within the 15-second readiness wait plus <code>startup_grace_seconds</code>.</td>
 </tr>
 <tr>
 <td><code>running</code></td>
@@ -2359,8 +2364,9 @@ over a WebSocket to the dashboard's live log view.</p>
 </tbody>
 </table>
 <p>A bridge stuck in <code>starting</code> → <code>error</code> most often means a <code>claude-login</code> problem
-(see <code>clauster doctor</code> above) or that the bridge couldn't register within
-<code>startup_grace_seconds</code>.</p>
+(see <code>clauster doctor</code> above) or that the bridge couldn't register within the
+15-second readiness wait plus <code>startup_grace_seconds</code> (about 75 seconds at the
+default).</p>
 <p>A bridge <strong>adopted from another Clauster process</strong> (one started by <code>clauster start</code> or
 <code>clauster mcp</code>, or one that outlived a restart) has no <code>startup_grace_seconds</code> deadline of
 its own, so it never flips to <code>error</code>: it shows <code>starting</code> until it is observed ready,
@@ -2431,9 +2437,45 @@ next start.</p>
 </ul>
 <p>To see task use, run <code>clauster doctor</code>. The <code>service tasks</code> check shows the
 current count, the limit, and how many process or thread starts the limit
-refused. The kernel keeps that count until the cgroup is recreated, usually at a
-reboot, so a warning can describe an old event. With <code>bridge_task_limit</code> set, the
-<code>bridge task limit</code> check also shows the refusals in <code>clauster_bridges.slice</code>.</p>
+refused. With <code>bridge_task_limit</code> set, the <code>bridge task limit</code> check also shows
+the refusals in <code>clauster_bridges.slice</code>.</p>
+<p>The kernel keeps a refusal count until the cgroup is recreated, usually at a
+reboot. So when Clauster stops cleanly, it stores two counts in
+<code>task-limit-baseline.json</code> in the <code>state_dir</code>: the count of the cgroup of the
+Clauster process, and the count of <code>clauster_bridges.slice</code>. The first is the
+<code>clauster.service</code> cgroup when systemd runs Clauster. These stored counts are
+the baseline. A check warns only when its count rose after the baseline. The
+text gives the new refusals, the time of the baseline in UTC, and the total.</p>
+<p>A clean stop or restart of Clauster clears the warning. This includes a restart
+from the dashboard. To find the cause of a warning, run <code>clauster doctor</code> before
+you restart. The total stays in the text after the restart. The restart that
+installs this version does not clear the warning, because the older version
+stores no baseline. The next clean stop clears it.</p>
+<p>A start never changes the baseline. Other events do not change it either, so
+the warning stays until the next clean stop:</p>
+<ul>
+<li><strong>Clauster crashes.</strong> systemd restarts it, and the refusals before the crash
+  still warn. Refusals while Clauster is stopped also warn.</li>
+<li><strong>Clauster stops before it opens its port</strong>, for example because the port is
+  in use.</li>
+<li><strong>A second <code>clauster run</code> uses the same <code>state_dir</code></strong> while the service runs.
+  Only one process at a time can write the baseline. The running process holds
+  a lock on <code>task-limit-baseline.lock</code> in the <code>state_dir</code>.</li>
+<li><strong>The file cannot be written.</strong> The older baseline stays, and the time in the
+  text is its time. If there is no older baseline, the check warns about the
+  full count.</li>
+</ul>
+<p>If a check has no usable baseline, it warns about the full count that the kernel
+keeps. A baseline is not usable in these cases:</p>
+<ul>
+<li>The file is missing or unreadable. A new installation, and an upgrade from a
+  version without the baseline, have no file until their first clean stop.</li>
+<li>The file has no entry for the cgroup. For example, <code>clauster_bridges.slice</code>
+  has no entry when it did not exist at the last clean stop.</li>
+<li>The cgroup was recreated after the baseline.</li>
+<li>The count is lower than the baseline.</li>
+<li><code>clauster doctor</code> reads a different <code>state_dir</code> from the service.</li>
+</ul>
 <p>If a limit refuses starts shortly before a bridge exits, the crashed row and the
 crash notification say so. The text says "likely" because the timing does not
 prove the cause. If the scope of the bridge is already gone, the text says

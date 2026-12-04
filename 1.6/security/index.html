@@ -2118,7 +2118,10 @@ as trusted that the CLI would reject at spawn — it fails <strong>closed</stron
 <p>Two trust actions, both setting the flag for the project's own key:</p>
 <ul>
 <li><strong>Trust &amp; start</strong> — launching a session in an untrusted directory shows a
-  confirm dialog (with a safety checkbox) that trusts the directory, then spawns.</li>
+  confirm dialog (with a safety checkbox) that trusts the directory, then spawns.
+  If you cancel while the trust request runs (<strong>Cancel</strong>, Escape, <strong>Run Claude here</strong>,
+  or a click outside the popover), no session starts. The request already went
+  out, so the directory is still trusted if the request succeeds.</li>
 <li><strong>Trust all</strong> — a dashboard banner, shown while any discovered project is
   untrusted, grants every discovered project its own key at once. It exists to
   reconcile an install after the 2.1.232 change, where repos trusted only via a
@@ -2145,9 +2148,14 @@ as trusted that the CLI would reject at spawn — it fails <strong>closed</stron
 <p>A one-time <code>.bak</code> is taken before the first modification.</p>
 <p>The writer changes <code>~/.claude.json</code> only when the file is missing or parses as a JSON
 object that holds no <code>Infinity</code>, <code>NaN</code> or number too large for a double-precision
-float (such as <code>1e400</code>). If the file exists but does not parse, or holds such a number,
-every write stops with an error and the file stays byte-identical. A write that would
-add such a number stops the same way, so Clauster never writes one.
+float (such as <code>1e400</code>, or an integer with 400 digits). If the file exists but does not
+parse, or holds such a number, every write stops with an error and the file stays
+byte-identical. A write that would add such a number stops the same way, so Clauster
+never writes one. The <code>claude mcp</code> CLI saves the whole file again and writes such a
+number as <code>null</code>. So before a config-write runs that CLI, Clauster reads the file the
+same way and stops with the same refusal. This check and the CLI run are two steps, and
+the CLI takes no lock. A change that another program makes to the file between them is
+not seen.
 Clauster does not replace a file that it cannot read with only the keys it sets. See <a href="../troubleshooting/#claudejson-exists-but-is-not-a-valid-json-object">Troubleshooting</a>
 for the repair.</p>
 <blockquote>
@@ -2297,8 +2305,8 @@ identifier into fragments too short for the word-boundary-anchored regexes. A
 side effect is that these characters are deleted from every redacted view this
 code produces, not only the streamed log. <code>sanitize_line</code> also redacts each
 transcript turn (the usage view) and the streamed hosted-agent assistant text,
-and <code>redact_for_disk</code> redacts <code>instance.error_detail</code>, clone-job errors and agent
-result text. Some of those surfaces are conversational prose, so the effect is
+and <code>redact_for_disk</code> redacts <code>instance.error_detail</code> (with <code>redact_log_for_disk</code>
+for a bridge stderr tail), clone-job errors and agent result text. Some of those surfaces are conversational prose, so the effect is
 visible there: a joiner inside an emoji sequence (a family emoji) renders as its
 separate glyphs, and a bidirectional mark in an Arabic or Hebrew turn is dropped.
 Each is a redacted view, not the verbatim on-disk log, so this is accepted:
@@ -2309,7 +2317,7 @@ as <code>userenv_production</code>. Clauster therefore records where each remova
 and re-tries the same masks anchored at those positions. Tab, carriage return and
 newline are never removed. They are visible separators, and the line structure
 depends on them.</p>
-<p>Three shape layers, on top of the exact values in
+<p>Four shape layers, on top of the exact values in
 <a href="#redaction-guarantee">Redaction guarantee</a>:</p>
 <ol>
 <li><strong>ID redaction (best effort).</strong> Masks <code>env_</code> / <code>session_</code> / <code>cse_</code>
@@ -2324,8 +2332,48 @@ depends on them.</p>
    Clauster API tokens (<code>clauster_pat_…</code>), GitLab PATs (<code>glpat-</code>), AWS access-key
    IDs (<code>AKIA…</code>), OpenAI/Anthropic-style
    <code>sk-…</code>, Slack <code>xox[baprs]-…</code>, and <code>Authorization: Bearer …</code> headers.</li>
+<li><strong>Secret-flag redaction (best effort, bridge log only).</strong> In the bridge log,
+   the value of a secret-named command-line flag shows as <code>&lt;redacted&gt;</code>. Claude
+   Code copies what an MCP server prints to stderr into the debug log, and a
+   server can print its own <code>args</code>. A flag is secret-named by the same names as
+   in the <a href="../guides/config-editor/">config editor</a>: its name holds <code>token</code>,
+   <code>secret</code>, <code>password</code>, <code>api-key</code> or a similar word. The forms are
+   <code>--token=abc</code>, <code>--token abc</code>, <code>[--token abc]</code> and the list form
+   <code>"--token", "abc"</code>, also with one dash. A quoted value is masked to the next
+   quote of its kind, or to the end of the line. An unquoted value is masked to
+   the next space, quote or line end, brackets and parentheses included. This
+   mask runs after the other masks and only masks more. It runs on the bridge
+   log stream, on <code>clauster logs</code>, on the on-disk copy that
+   <code>logs.redact_session_url</code> writes, and on the stderr tail in the error
+   detail of a standard bridge that failed to start. It does not run on the
+   reason that a failed pty keeper gives. See the warning below for what it
+   does not cover.</li>
 <li>The bridge's own <code>[REDACTED]</code> output for most secrets — never relied on alone.</li>
 </ol>
+<div class="admonition warning">
+<p class="admonition-title">Limits of secret-flag redaction: these values show in clear</p>
+<ul>
+<li>A value after a flag with another name. The mask reads only the flag name.</li>
+<li>A value on another line than its flag. The mask reads one line at a time,
+  and Node prints a long <code>process.argv</code> array with one item on each line, so
+  <code>console.error(process.argv)</code> shows the value.</li>
+<li>A flag written directly after a word (<code>x--token abc</code>), or after a
+  character other than a space, a tab, a quote, <code>[</code> or <code>(</code>.</li>
+<li>A value after a separator other than <code>=</code>, a run of spaces or tabs, or a
+  quoted comma (<code>{"--token": "abc"}</code>, <code>--token: abc</code>).</li>
+<li>The rest of an unquoted value from a quote in it on
+  (<code>--password=ab"cd</code> shows <code>"cd</code>).</li>
+<li>An unquoted value that starts with <code>-</code>, and the value of a <code>--no-...</code>
+  flag, unless the value follows <code>=</code>.</li>
+<li>The rest of a quoted value after an escaped quote (<code>"ab\"cd"</code> shows <code>cd"</code>).</li>
+<li>The last <code>]</code> or <code>)</code> of an unquoted value, when the flag comes after <code>[</code> or
+  <code>(</code> (<code>[--token ab]]</code> shows one <code>]</code>).</li>
+</ul>
+</div>
+<p>A flag that is not a credential can show a mask too, for example the value of
+<code>--max-tokens</code>. Secret-flag redaction does not run on the live pty-screen view,
+on hosted sessions, or on transcripts. There a permission request shows the
+command that Allow runs, and a mask could hide part of that command.</p>
 <div class="admonition warning">
 <p class="admonition-title">Known limitation (by design)</p>
 <p>The secret-shape layer is a <strong>shape allow-list</strong> anchored on word

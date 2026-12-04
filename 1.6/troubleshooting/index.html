@@ -1397,6 +1397,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-project-is-missing-from-the-dashboard-and-the-log-says-it-did-not-answer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A project is missing from the dashboard, and the log says it "did not answer"
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-fork-from-the-claude-desktop-app-shows-as-a-background-agent-and-it-stops-after-an-idle-hour" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2264,6 +2275,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-project-is-missing-from-the-dashboard-and-the-log-says-it-did-not-answer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A project is missing from the dashboard, and the log says it "did not answer"
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#a-fork-from-the-claude-desktop-app-shows-as-a-background-agent-and-it-stops-after-an-idle-hour" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2854,11 +2876,13 @@ database</a> and
 <h3 id="the-card-sits-on-starting-then-goes-to-error">The card sits on "starting" then goes to "error"<a class="headerlink" href="#the-card-sits-on-starting-then-goes-to-error" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> the project card shows <code>starting</code>, then flips to <code>error</code>.</p>
 <p><strong>Most likely cause:</strong> the bridge spawned but never registered an environment
-within <code>startup_grace_seconds</code> — most often a <code>claude</code> login problem (the
-bridge starts, then hangs unauthenticated). The card's reason shows the stderr
-tail of a standard bridge when it wrote some. An Interactive Session, or a bridge
-with no stderr, gets Clauster's reason: the bridge did not register within
-<code>startup_grace_seconds</code>.</p>
+within the 15-second readiness wait plus <code>startup_grace_seconds</code> — most often a
+<code>claude</code> login problem (the bridge starts, then hangs unauthenticated). The
+readiness wait is the time the spawn itself waits for the bridge to register.
+The card's reason shows the stderr tail of a standard bridge when it wrote some.
+An Interactive Session, or a bridge with no stderr, gets Clauster's reason: the
+bridge did not register within <code>startup_grace_seconds</code>. That reason names the
+grace alone, and the grace starts at the end of the readiness wait.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>clauster<span class="w"> </span>doctor<span class="w">                          </span><span class="c1"># read the claude-login row</span>
 <a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>tail<span class="w"> </span>~/.clauster/logs/&lt;label&gt;-*.log<span class="w">      </span><span class="c1"># the bridge's own account of it</span>
 </code></pre></div>
@@ -2881,7 +2905,10 @@ checks this before it starts the session, so no <code>claude</code> process runs
 <p><strong>Most likely cause:</strong> the <code>claude</code> process exited unexpectedly. The bridge
 logs its failure reason to its debug file before exiting, and a spawn that
 fails outright also captures a stderr tail — so the card's log view (or the
-on-disk log) usually names the cause.</p>
+on-disk log) usually names the cause. When a standard bridge dies before it
+registers, the card shows the tail of what it wrote to stderr, for example a
+409 because a terminal <code>claude remote-control</code> on this device already serves
+its environment.</p>
 <h3 id="spawn-of-failed-to-launch">"spawn of ... failed to launch"<a class="headerlink" href="#spawn-of-failed-to-launch" title="Permanent link">&para;</a></h3>
 <p><strong>What you see</strong> (server log): <code>spawn of &lt;name&gt; failed to launch: ...</code>
 (or <code>pty spawn of &lt;name&gt; failed to launch: ...</code> for an Interactive Session).</p>
@@ -2923,6 +2950,9 @@ or a background-session dispatch fails with this message:</p>
 <a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>or restore it from a backup, then try again.
 </code></pre></div>
 <p>A config-write save of an MCP server to user or local scope fails with the same text.
+At any scope, a save or remove of an MCP server that runs the <code>claude mcp</code> CLI fails
+with it too, and so does a reset of the project MCP choices. The CLI saves the whole
+<code>~/.claude.json</code> again at every scope, and it writes a number such as <code>1e400</code> as <code>null</code>.
 A start without Trust fails with <code>directory not trusted</code>, because Clauster reads a file
 it cannot parse as "nothing is trusted".</p>
 <p><strong>Cause:</strong> the <code>~/.claude.json</code> of the user that runs Clauster exists but does not
@@ -2931,7 +2961,8 @@ parentheses names the failure. It gives a line and column for invalid JSON, or s
 <code>it is not UTF-8 text</code>, <code>it is nested too deeply to parse</code>, <code>it holds a value that
 cannot be parsed</code> (an integer of more than 4300 digits), <code>it holds Infinity, NaN or a
 number too large for Clauster to write back</code>, or <code>the top level is not a JSON object</code>. A number such as <code>1e400</code> is valid JSON, but Clauster cannot write it back
-unchanged, so it refuses the file. An empty file also fails. The message never quotes
+unchanged, so it refuses the file. An integer past the same range, such as 1 followed by
+400 zeros, gets the same refusal, because the CLI reads it as <code>Infinity</code>. An empty file also fails. The message never quotes
 the file content.</p>
 <p>Clauster does not write a file that it cannot parse. A write would keep only the keys
 that Clauster sets, and remove your other projects, trust grants and account data. The
@@ -2940,10 +2971,10 @@ file stays byte-identical.</p>
 <ol>
 <li>On the Clauster host, run this command as the user that runs Clauster. If the file
    has a problem, the last line of the output names it. For invalid JSON, that line
-   gives a line and column. For <code>Infinity</code>, <code>NaN</code> or a number such as <code>1e400</code>, it
-   says what the file holds:</li>
+   gives a line and column. For <code>Infinity</code>, <code>NaN</code>, a number such as <code>1e400</code> or an
+   integer of the same size, it says what the file holds:</li>
 </ol>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>python3<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import json, sys; bad = lambda s: sys.exit("it holds Infinity, NaN or a number too large"); d = json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=bad, parse_float=lambda s: bad(s) if abs(float(s)) == float("inf") else float(s)); sys.exit(None if isinstance(d, dict) else "the top level is not a JSON object")'</span><span class="w"> </span>~/.claude.json
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>python3<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import json, sys; bad = lambda s: sys.exit("it holds Infinity, NaN or a number too large"); d = json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=bad, parse_float=lambda s: bad(s) if abs(float(s)) == float("inf") else float(s), parse_int=lambda s: bad(s) if abs(int(s)) &gt;= 2**1024 - 2**970 else int(s)); sys.exit(None if isinstance(d, dict) else "the top level is not a JSON object")'</span><span class="w"> </span>~/.claude.json
 </code></pre></div>
 <ol>
 <li>Repair the file, or restore it from a copy that you trust. If Clauster wrote the
@@ -2977,6 +3008,65 @@ writes.</p>
    return names the folder that hangs.</li>
 <li>Repair or remount that folder.</li>
 <li>Click <strong>Resume</strong> again.</li>
+</ol>
+<h3 id="a-project-is-missing-from-the-dashboard-and-the-log-says-it-did-not-answer">A project is missing from the dashboard, and the log says it "did not answer"<a class="headerlink" href="#a-project-is-missing-from-the-dashboard-and-the-log-says-it-did-not-answer" title="Permanent link">&para;</a></h3>
+<p><strong>What you see:</strong> a folder in <code>projects_root</code> does not show as a project. The
+Clauster log has a warning like this:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>discovery: /path/to/projects/&lt;name&gt; did not answer within 1.0s (a hung mount?);
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>skipping it until it answers
+</code></pre></div>
+<p><strong>Cause:</strong> Clauster checks each folder in <code>projects_root</code> when it lists the
+projects. The check of this folder took more than 1 second, so Clauster left the
+folder out. Usually the folder is a network or FUSE mount (NFS, SMB, sshfs) that
+hangs. The other projects keep working. Clauster logs the warning once, when the
+check first fails. It does not check the folder, or any path under it, again until
+the first check returns. So the folder holds one background thread, not one for each
+poll. When the check returns, the project shows again within a few seconds. A mount
+that answers but always takes more than 1 second stays hidden.</p>
+<p>The same bound applies to these cases:</p>
+<ul>
+<li>The warning can name a path from <code>~/.claude.json</code> that gives trust. Clauster skips
+  that path, so the projects under it show as not trusted until it answers.</li>
+<li>The warning can name <code>~/.claude.json</code> itself. Then Clauster trusts no project until
+  the file answers. Do not click <strong>Trust all</strong> in that state. It writes a trust key
+  for each project, and the keys stay after the file answers again.</li>
+<li>If <code>projects_root</code> itself does not answer, <code>/api/projects</code> fails with a 500. The
+  log has a traceback that ends with
+  <code>TimeoutError: projects_root &lt;path&gt; did not answer (a hung mount?)</code>.</li>
+<li>While a folder does not answer, the ghost-environment reaper refuses to run. A fork
+  of a conversation is refused for a project whose transcript directory that folder
+  can share.</li>
+<li>The warning can name the folder of a running session, inside or outside
+  <code>projects_root</code>. Clauster leaves that session out of the dashboard counts until
+  the folder answers. It does not show the session as external, does not offer to
+  adopt it, and does not take it as a reason to remove a stopped card.</li>
+<li>On Linux and macOS, if the project folder itself does not answer, <strong>Start</strong>,
+  <strong>Stop</strong>, <strong>Resume</strong>, <strong>Adopt</strong> and <strong>Forget</strong> for that project do not finish
+  until the folder answers. The dashboard and the other projects keep working.</li>
+<li>A live standard bridge that Clauster does not manage can run in a folder that does
+  not answer. A standard <strong>Start</strong> or <strong>Resume</strong> and an <strong>Adopt</strong> for that project
+  then fail with <code>did not answer (a hung mount?); try again when it answers</code>.
+  Clauster does not start a second bridge beside the live one. On Linux and macOS,
+  the previous item applies instead when the project folder hung before the action
+  started.</li>
+<li>Each folder that does not answer can hold all of Clauster, <code>/healthz</code> included, for
+  up to 1 second the first time Clauster meets it. Two session folders under the
+  same hung mount count as two folders. If many folders hang at the same time,
+  Clauster can pause for that many seconds once.</li>
+<li>If <code>projects_root</code> hangs, the <code>config</code> row of <code>clauster doctor</code> and of the
+  dashboard checks fails with <code>invalid config:</code> and the message <code>projects_root did
+  not answer within 1.0s (a hung mount?)</code>. A config load and a config write fail
+  with the same message. So if <code>projects_root</code> hangs when Clauster starts, Clauster
+  does not start. Under the <code>install-service</code> unit, systemd starts it again after
+  5 seconds.</li>
+</ul>
+<p><strong>Fix:</strong></p>
+<ol>
+<li>On the Clauster host, run <code>ls</code> on the folder as the user that runs Clauster. If
+   the command does not return, the mount is hung.</li>
+<li>Repair or remount that folder. The project shows again a few seconds after the
+   check returns.</li>
+<li>If the project stays missing after the folder answers, restart Clauster.</li>
 </ol>
 <h3 id="a-fork-from-the-claude-desktop-app-shows-as-a-background-agent-and-it-stops-after-an-idle-hour">A fork from the Claude desktop app shows as a background agent, and it stops after an idle hour<a class="headerlink" href="#a-fork-from-the-claude-desktop-app-shows-as-a-background-agent-and-it-stops-after-an-idle-hour" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> you fork an Interactive Session (pty) in the Claude desktop app.
@@ -3022,7 +3112,7 @@ the operator's login</code> or <code>logged out (no access token in ...) — re-
 `claude`</code> — or an operation fails with
 <code>access token has expired; re-authenticate with `claude`</code> or
 <code>no claudeAiOauth.accessToken in ...</code>.</p>
-<p>A bridge that starts without a login fails at once. A standard bridge card shows
+<p>A bridge that starts without a login fails. A standard bridge card shows
 <code>Error: You must be logged in to use Remote Control.</code> An Interactive Session card
 shows "Session failed to start" with
 <code>claude is not logged in on this host, or its first-run setup is not finished</code>.
@@ -3031,6 +3121,16 @@ and waits for a keypress. The keeper reads those screens at the start of the
 session output, records the error, and stops the bridge about 5 seconds later.
 <code>claude</code> can also show these screens when its first-run setup was never finished
 on the host. In both cases, run <code>claude</code> interactively once as the service user.</p>
+<p>For an Interactive Session, if the first-run setup is finished but there is no
+login, <code>claude</code> opens its normal session screen instead, with <code>Not logged in · run /login</code> in the status line under
+the prompt box, and it ignores the Remote Control flag. Its debug log then holds
+the line <code>Remote Control requires a claude.ai subscription ... --rc flag ignored.</code>
+The keeper waits 30 seconds for a connect link. If no link comes and both signs
+are present, the card shows <code>claude is not logged in on this host</code>. The two
+signs are that status line under the last prompt box that <code>claude</code> drew, and that
+line in the debug log. The keeper then stops the bridge about 5 seconds later. If
+<code>claude.startup_grace_seconds</code> is about 20 or less, the card can show the general
+"did not register" reason first.</p>
 <p><strong>Most likely cause:</strong> the account that runs Clauster has no usable <code>claude</code>
 credentials. Bridges inherit the <em>operator's</em> login, so a bridge cannot connect
 without one.</p>
@@ -3140,7 +3240,7 @@ each old one:</p>
 </ol>
 <p>To see if one process still has the old environment, run this on the Linux host.
 No output means that the process is clean:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>tr<span class="w"> </span><span class="s1">'\0'</span><span class="w"> </span><span class="s1">'\n'</span><span class="w"> </span>&lt;<span class="w"> </span>/proc/&lt;pid&gt;/environ<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^(LD_LIBRARY_PATH=(.*:)?[^:]*/_MEI|_PYI_)'</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>tr<span class="w"> </span><span class="s1">'\0'</span><span class="w"> </span><span class="s1">'\n'</span><span class="w"> </span>&lt;<span class="w"> </span>/proc/&lt;pid&gt;/environ<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'^(LD_LIBRARY_PATH=(.*:)?[^:]*/_MEI|_PYI_)'</span>
 </code></pre></div>
 <p>Do not run this check on a pty keeper's own pid. In the binary, a current keeper
 always has these variables: on Linux and macOS it runs as its own copy of the
@@ -3151,7 +3251,7 @@ starts. Check the bridge pid instead.</p>
 <p><strong>What you see:</strong> the dashboard's live log view stops updating.</p>
 <p><strong>Most likely cause:</strong> the WebSocket stream died, not the bridge. Check
 whether the on-disk log is still growing:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>tail<span class="w"> </span>-f<span class="w"> </span>~/.clauster/logs/&lt;label&gt;-*.log
+<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>tail<span class="w"> </span>-f<span class="w"> </span>~/.clauster/logs/&lt;label&gt;-*.log
 </code></pre></div>
 <p>If it grows, the bridge is fine — reload the dashboard to reconnect the
 stream. If it is silent too, treat it as a wedged bridge: stop and resume it
@@ -3163,9 +3263,9 @@ its keeper) still running with no project card that controls it.</p>
 survive a <code>systemctl restart</code> under the shipped unit's <code>KillMode=process</code>;
 normally Clauster reattaches to them at startup. One that was orphaned
 instead is cleaned up with:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>clauster<span class="w"> </span>keepers<span class="w">                      </span><span class="c1"># list orphaned pty keepers (no project card)</span>
-<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>clauster<span class="w"> </span>keepers<span class="w"> </span>--kill<span class="w"> </span>&lt;pid&gt;<span class="w">         </span><span class="c1"># stop one by its keeper PID</span>
-<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>clauster<span class="w"> </span>keepers<span class="w"> </span>--kill<span class="w"> </span>&lt;pid&gt;<span class="w"> </span>--force<span class="w"> </span><span class="c1"># stop a keeper still on a project card (recovery path)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>clauster<span class="w"> </span>keepers<span class="w">                      </span><span class="c1"># list orphaned pty keepers (no project card)</span>
+<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>clauster<span class="w"> </span>keepers<span class="w"> </span>--kill<span class="w"> </span>&lt;pid&gt;<span class="w">         </span><span class="c1"># stop one by its keeper PID</span>
+<a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>clauster<span class="w"> </span>keepers<span class="w"> </span>--kill<span class="w"> </span>&lt;pid&gt;<span class="w"> </span>--force<span class="w"> </span><span class="c1"># stop a keeper still on a project card (recovery path)</span>
 </code></pre></div>
 <p><strong>Mechanism:</strong> <a href="../reference/cli/#clauster-keepers-stop-an-orphaned-pty-keeper"><code>clauster keepers</code></a>
 · <a href="../operations/#restart">the <code>KillMode</code> / restart caveat</a>.</p>
@@ -3216,7 +3316,7 @@ bridge's log, and Clauster lifts it onto the card. The exact fault is also
 logged on a line that begins with <code>clauster.pty_keeper:</code>. The three faults log
 <code>screen could not be rendered</code>, <code>rejected an escape sequence</code> (once for each
 error type), and <code>failed and was disabled</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>grep<span class="w"> </span>clauster.pty_keeper<span class="w"> </span>~/.clauster/logs/&lt;label&gt;-*.keeper.log
+<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>grep<span class="w"> </span>clauster.pty_keeper<span class="w"> </span>~/.clauster/logs/&lt;label&gt;-*.keeper.log
 </code></pre></div>
 <h2 id="everything-looks-fine-but-the-session-never-responds">Everything looks fine but the session never responds<a class="headerlink" href="#everything-looks-fine-but-the-session-never-responds" title="Permanent link">&para;</a></h2>
 <h3 id="hosted-direct-session-cannot-connect-to-claustrum">Hosted / Direct Session: "cannot connect to claustrum"<a class="headerlink" href="#hosted-direct-session-cannot-connect-to-claustrum" title="Permanent link">&para;</a></h3>
@@ -3225,9 +3325,9 @@ error type), and <code>failed and was disabled</code>:</p>
 API returns <code>hosted channel unavailable: claustrum daemon not connected</code>.</p>
 <p><strong>Most likely cause:</strong> the claustrum daemon is not running (or not installed —
 it is an optional dependency), or its socket path is wrong.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7621/healthz<span class="w">      </span><span class="c1"># the claustrum block names the reason</span>
-<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>clauster<span class="w"> </span>deps<span class="w"> </span>list<span class="w">                         </span><span class="c1"># is claustrum installed?</span>
-<a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>tail<span class="w"> </span>~/.clauster/claustrum/daemon.log<span class="w">      </span><span class="c1"># what did the daemon last say?</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7621/healthz<span class="w">      </span><span class="c1"># the claustrum block names the reason</span>
+<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>clauster<span class="w"> </span>deps<span class="w"> </span>list<span class="w">                         </span><span class="c1"># is claustrum installed?</span>
+<a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>tail<span class="w"> </span>~/.clauster/claustrum/daemon.log<span class="w">      </span><span class="c1"># what did the daemon last say?</span>
 </code></pre></div>
 <p>Start with <code>/healthz</code>: its <code>claustrum</code> block carries an <code>error</code> describing why
 the last start attempt failed — including the commonest case, the binary not
@@ -3365,11 +3465,11 @@ Before that the server logged at <code>info</code> in every deployment.</p>
 </blockquote>
 <p>Set <code>log_level</code> (default <code>info</code>) to raise the server's own verbosity — it
 covers Clauster's loggers and uvicorn's alike:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="nt">log_level</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">debug</span><span class="w">   </span><span class="c1"># debug | info | warning | error</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="nt">log_level</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">debug</span><span class="w">   </span><span class="c1"># debug | info | warning | error</span>
 </code></pre></div>
 <p>For a one-shot run, or in a container or unit file, use the env override
 instead of editing the config:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="nv">CLAUSTER_LOG_LEVEL</span><span class="o">=</span>debug<span class="w"> </span>clauster<span class="w"> </span>run<span class="w"> </span>-c<span class="w"> </span>clauster.yml
+<div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="nv">CLAUSTER_LOG_LEVEL</span><span class="o">=</span>debug<span class="w"> </span>clauster<span class="w"> </span>run<span class="w"> </span>-c<span class="w"> </span>clauster.yml
 </code></pre></div>
 <p>Either way the level is read <strong>once at startup</strong>, so restart Clauster after
 changing it. What <code>debug</code> mostly adds is <strong>uvicorn's own</strong> debug records —
