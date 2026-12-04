@@ -196,6 +196,17 @@ def resolve_paths(paths: Iterable[Path]) -> dict[Path, Path]:
     return _PROBER.map(_resolve, paths)
 
 
+def path_answers(path: Path) -> bool:
+    """Return whether ``os.path.realpath(path)`` finished within the bound (TASK-610).
+
+    The bridge-lifecycle lock is keyed by that realpath, so a Start, Stop or Resume runs
+    this first. It is the same walk the key runs, and a non-strict realpath does not raise
+    on a missing or unreadable component, so ``False`` means only that the path did not
+    answer in time. A path under a folder already found hung answers ``False`` at once.
+    """
+    return path in _PROBER.map(os.path.realpath, [path])
+
+
 def _dir_state(path: Path) -> tuple[bool, bool]:
     """Return whether ``path`` is a directory and whether it is readable (a probe)."""
     return path.is_dir(), os.access(path, os.R_OK)

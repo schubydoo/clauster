@@ -160,6 +160,10 @@ stay visible on the card.
   - If the check gets no answer, Clauster keeps the pointer, and the bridge can come
     back with no session. Then start one from claude.ai.
 
+  Each time Clauster keeps the pointer, its log has one line that gives the reason, for
+  example `kept the bridge-pointer anchor for <folder>: its environment has an open
+  session`. The line has no token, session id or environment id.
+
   The check uses your `claude` login and can add about 20 seconds, or a little more,
   when the API is slow. A plain start and Force restart skip it. See [Privacy](privacy.md).
 

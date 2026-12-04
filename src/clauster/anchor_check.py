@@ -14,6 +14,10 @@ line does not count an idle session, so this module asks the API instead.
 Every uncertainty (no credentials, a network error, an unexpected response, a session list
 that cannot be read to its end within the budget) answers "do not clear". The check never
 blocks or fails a start.
+
+Each exit that keeps the pointer logs one line with the project path and the reason
+(TASK-607), so an operator whose bridge came back with no session can read why. No such
+line carries the token, a session id or an environment id.
 """
 
 from __future__ import annotations
@@ -97,6 +101,13 @@ class SessionsClient(_AnthropicHTTPClient):
         self._transport: Transport | None = transport  # type: ignore[assignment]
         self._clock = clock
         self._deadline = clock() + _BUDGET_SECONDS
+        # Why the last answer was unknown (``None``), for the keep log line (TASK-607). It
+        # never holds a response body, a URL or an exception text: those can carry ids.
+        self.unknown_why = ""
+
+    def _unknown(self, why: str) -> None:
+        """Record why the answer is unknown and return ``None``."""
+        self.unknown_why = why
 
     def _headers(self) -> dict:
         """Return the base headers plus the version header this namespace requires."""
@@ -110,16 +121,17 @@ class SessionsClient(_AnthropicHTTPClient):
         """
         remaining = self._deadline - self._clock()
         if remaining <= 0:
-            return None
+            return self._unknown(f"the {_BUDGET_SECONDS} s time budget ran out")
         transport = self._transport or https_transport(timeout=min(_TIMEOUT_SECONDS, remaining))
         try:
             status, raw = transport("GET", self._base + path, self._headers(), None)
-        except _REQUEST_ERRORS:
-            return None
+        except _REQUEST_ERRORS as exc:
+            # The type only: the text of a request error can hold the URL, and so an id.
+            return self._unknown(f"the API request failed ({type(exc).__name__})")
         try:
             return status, json.loads(raw)
         except (ValueError, RecursionError):
-            return None
+            return self._unknown(f"the API reply (HTTP {status}) was not JSON")
 
     def anchor_is_dead(self, cse_id: str) -> bool | None:
         """Return ``True`` for an archived or deleted session, ``False`` for any other status.
@@ -132,13 +144,17 @@ class SessionsClient(_AnthropicHTTPClient):
             return None
         status, body = got
         if status == 404:
-            return True if _is_session_not_found(body) else None
-        if status != 200 or not isinstance(body, dict):
-            return None
+            if _is_session_not_found(body):
+                return True
+            return self._unknown("the API answered HTTP 404 without a session-not-found error")
+        if status != 200:
+            return self._unknown(f"the API answered HTTP {status} for the anchor session")
+        if not isinstance(body, dict):
+            return self._unknown("the anchor session reply has an unknown shape")
         session = body.get("response_shape", body)
         state = session.get("status") if isinstance(session, dict) else None
         if not isinstance(state, str):
-            return None
+            return self._unknown("the anchor session reply has an unknown shape")
         return state == "archived"
 
     def environment_has_open_session(self, environment_id: str) -> bool | None:
@@ -160,26 +176,30 @@ class SessionsClient(_AnthropicHTTPClient):
         for _ in range(_MAX_PAGES):
             query = f"limit={_PAGE_SIZE}" + (f"&cursor={quote(cursor, safe='')}" if cursor else "")
             got = self._get(f"/v1/code/sessions?{query}")
-            if got is None or got[0] != 200 or not isinstance(got[1], dict):
+            if got is None:
                 return None
+            if got[0] != 200:
+                return self._unknown(f"the API answered HTTP {got[0]} for the session list")
             body = got[1]
-            data = body.get("data")
-            if not isinstance(data, list):
-                return None
+            data = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(body, dict) or not isinstance(data, list):
+                return self._unknown("a session list page has an unknown shape")
             for session in data:
                 if not isinstance(session, dict):
-                    return None
+                    return self._unknown("a session list item has an unknown shape")
                 env = session.get("environment_id")
                 if not isinstance(env, str) or not isinstance(session.get("id"), str):
-                    return None
+                    return self._unknown("a session list item has an unknown shape")
                 if env == environment_id and session.get("status") != "archived":
                     return True
             cursor = body.get("next_cursor")
             if cursor is None or cursor == "":
-                return None if body.get("has_more") else False
+                if body.get("has_more"):
+                    return self._unknown("the session list has an unknown paging shape")
+                return False
             if not isinstance(cursor, str):
-                return None
-        return None
+                return self._unknown("the session list has an unknown paging shape")
+        return self._unknown(f"the session list is longer than {_MAX_PAGES} pages")
 
 
 def clear_dead_anchor(
@@ -201,28 +221,46 @@ def clear_dead_anchor(
     It runs in a worker thread. If the awaiting task is cancelled, the thread still
     finishes. A late clear is then refused by :func:`pointers.clear_pointer` when a new
     bridge already owns the pointer.
+
+    Each exit that keeps the pointer logs one line with ``resolved`` and the reason
+    (TASK-607): at INFO when the answer is known, at WARNING when it is a doubt.
     """
     resolved = project_path.resolve()
     pointer = pointers.pointer_for_project(resolved, claude_projects_dir)
-    if pointer is None or not pointer.environment_id:
-        return False
-    if not _ANCHOR_RE.fullmatch(pointer.session_id) or pointers.is_live(pointer):
-        return False
+    if pointer is None:
+        return _keep(resolved, "there is no bridge pointer")
+    if not pointer.environment_id:
+        return _keep(resolved, "the pointer names no environment")
+    if not pointer.session_id:
+        return _keep(resolved, "the pointer has no anchor")
+    if not _ANCHOR_RE.fullmatch(pointer.session_id):
+        return _keep(resolved, "the anchor is malformed", doubt=True)
+    if pointers.is_live(pointer):
+        return _keep(resolved, "the bridge of the pointer is still running")
     try:
         credentials = load_credentials(credentials_path, claude_json_path)
-    except CredentialsError:
-        return False
+    except CredentialsError as exc:
+        # Its text names a file path or an expiry, never the token (see load_credentials).
+        return _keep(resolved, f"no usable credentials: {exc}", doubt=True)
     client = SessionsClient(credentials, transport=transport)
-    if client.anchor_is_dead(code_session_id_for(pointer.session_id)) is not True:
-        return False
-    if client.environment_has_open_session(pointer.environment_id) is not False:
-        return False
+    dead = client.anchor_is_dead(code_session_id_for(pointer.session_id))
+    if dead is None:
+        return _keep(resolved, f"the anchor state is unknown: {client.unknown_why}", doubt=True)
+    if not dead:
+        return _keep(resolved, "the anchor session is not archived or deleted")
+    other = client.environment_has_open_session(pointer.environment_id)
+    if other is None:
+        return _keep(
+            resolved, f"the environment's sessions are unknown: {client.unknown_why}", doubt=True
+        )
+    if other:
+        return _keep(resolved, "its environment has an open session")
     again = pointers.pointer_for_project(resolved, claude_projects_dir)
     if again is None or (again.session_id, again.environment_id) != (
         pointer.session_id,
         pointer.environment_id,
     ):
-        return False
+        return _keep(resolved, "the pointer changed or went away during the check")
     try:
         cleared = pointers.clear_pointer(
             resolved, claude_projects_dir=claude_projects_dir, keep_mtime=False
@@ -232,10 +270,23 @@ def clear_dead_anchor(
             "could not clear the dead anchor of the bridge pointer for %s: %s", resolved, exc
         )
         return False
-    if cleared:
-        _log.info(
-            "cleared the bridge-pointer anchor for %s: the anchor session is archived or "
-            "deleted and its environment has no other open session",
-            resolved,
-        )
-    return cleared
+    if not cleared:
+        return _keep(resolved, "the pointer went away or was already cleared")
+    _log.info(
+        "cleared the bridge-pointer anchor for %s: the anchor session is archived or "
+        "deleted and its environment has no other open session",
+        resolved,
+    )
+    return True
+
+
+def _keep(resolved: Path, reason: str, *, doubt: bool = False) -> bool:
+    """Log why the pointer is kept and return ``False`` (TASK-607).
+
+    ``reason`` is built from fixed text, HTTP status codes, exception type names and file
+    paths only, never from a response body or a pointer field, so it carries no token,
+    session id or environment id.
+    """
+    log = _log.warning if doubt else _log.info
+    log("kept the bridge-pointer anchor for %s: %s", resolved, reason)
+    return False

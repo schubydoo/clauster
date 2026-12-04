@@ -56,6 +56,7 @@ from pathlib import Path
 from . import atomicio
 from .config import ClausterConfig
 from .db.stores import StateStore
+from .discovery import path_answers
 from .models import InstanceStatus, RemoteControlInstance
 
 _log = logging.getLogger("clauster.runner_state")
@@ -333,8 +334,22 @@ class RunnerState:
         On Windows (no ``fcntl``) the flock layer yields without locking — behavior
         there is unchanged (in-process serialization only), exactly like the config
         writers; see :func:`atomicio.cross_process_lock`.
+
+        The lock key is the realpath of the project folder, and nothing bounded that walk:
+        on a hung mount each Start, Stop or Resume held a default-executor thread until
+        the mount answered, and then ran (TASK-610). So the walk runs first through
+        discovery's bounded prober. A folder that does not answer raises
+        :class:`~clauster.runner.BridgeFolderUnanswered` (a 409) and takes no lock, on
+        every OS, so the refusal is the same everywhere.
         """
-        async with self._flock((self._config.projects_root / name).expanduser()):
+        target = (self._config.projects_root / name).expanduser()
+        if not await asyncio.to_thread(path_answers, target):
+            from .runner import BridgeFolderUnanswered  # deferred: runner imports this module
+
+            raise BridgeFolderUnanswered(
+                f"the folder of {name!r} did not answer (a hung mount?); try again when it answers"
+            )
+        async with self._flock(target):
             yield
 
     @contextlib.asynccontextmanager

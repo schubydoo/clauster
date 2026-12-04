@@ -506,15 +506,27 @@ The same bound applies to these cases:
   `projects_root`. Clauster leaves that session out of the dashboard counts until
   the folder answers. It does not show the session as external, does not offer to
   adopt it, and does not take it as a reason to remove a stopped card.
-- On Linux and macOS, if the project folder itself does not answer, **Start**,
-  **Stop**, **Resume**, **Adopt** and **Forget** for that project do not finish
-  until the folder answers. The dashboard and the other projects keep working.
+- If the project folder itself does not answer, **Start**, **Stop**, **Resume**,
+  **Adopt** and **Forget** for that project fail with a 409 and the message
+  `the folder of '<name>' did not answer (a hung mount?); try again when it answers`.
+  The first action waits up to 1 second. The next ones fail at once until the folder
+  answers. A refused action does not run later, so click it again when the folder
+  answers. **Restart** fails with the same 409, or with a 404 `project '<name>' not
+  found` when the project already left the list. `clauster stop` exits with 1 and the
+  same message. The dashboard and the other projects keep working.
 - A live standard bridge that Clauster does not manage can run in a folder that does
   not answer. A standard **Start** or **Resume** and an **Adopt** for that project
   then fail with `did not answer (a hung mount?); try again when it answers`.
-  Clauster does not start a second bridge beside the live one. On Linux and macOS,
-  the previous item applies instead when the project folder hung before the action
-  started.
+  Clauster does not start a second bridge beside the live one.
+- A one-shot command, such as `clauster doctor` or `clauster stop`, prints its result
+  after a few seconds. On a FUSE mount, the command then does not return to the shell
+  prompt until the mount answers. The thread that waits for the mount is in the
+  kernel, and the kernel does not end a process while one of its threads waits for an
+  answer from a FUSE server. `Ctrl-C` and `kill -9` do not help. Clauster cannot avoid
+  this from inside the process. The command returns when the mount answers or when the
+  FUSE server process (for example `sshfs`) ends. An unmount alone does not end the
+  wait: `fusermount3 -u` fails with "Device or resource busy", and `fusermount3 -uz`
+  detaches the mount but leaves the command waiting.
 - Each folder that does not answer can hold all of Clauster, `/healthz` included, for
   up to 1 second the first time Clauster meets it. Two session folders under the
   same hung mount count as two folders. If many folders hang at the same time,

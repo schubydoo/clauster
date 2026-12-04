@@ -253,6 +253,10 @@ class BridgeFolderUnanswered(AdoptionUnavailable, SpawnError):
     launch a second standard bridge beside the live one once the mount answers. So both
     callers refuse. It subclasses both bases, like :class:`BridgeHeldByAnotherProject`, so
     the adopt route and the spawn and resume routes each answer 409.
+
+    Also raised by the per-project bridge lock when the project's folder does not answer
+    (TASK-610), so a Start, Stop, Resume or Forget on a hung mount is refused at once
+    instead of waiting for the mount. The stop and forget routes map it to 409 too.
     """
 
 
