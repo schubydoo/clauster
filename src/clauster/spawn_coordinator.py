@@ -705,7 +705,10 @@ class SpawnCoordinator:
         session contribute 0 to the cap. Raised BEFORE the log-file creation, the process spawn,
         and the deferred ``--trust`` write. The earlier side effects (the once-per-runner
         claude-side settings, the in-memory starter retirement, and the empty test scope of the
-        task-limit probe, which ends at once) are not per-spawn state.
+        task-limit probe, which ends at once) are not per-spawn state. The one exception is the
+        dead-anchor clear of a Restart or Resume (TASK-598), which rewrites the CLI's pointer. A
+        cap refusal after it is harmless: a dead anchor with no other open session gives no
+        session either way.
         """
         from .runner import CapacityExceeded
 
@@ -1016,6 +1019,9 @@ class SpawnCoordinator:
         the same permission mode (a *fresh* bare start would drop back to the
         default 'ask'). The session id, which a reconnecting bridge does NOT
         re-log, is recovered from the pointer by :meth:`_spawn_locked`'s enrich step.
+        When ``create_session`` is true, a standard resume first clears an archived or
+        deleted anchor whose environment holds no other open session (TASK-598), so the
+        bridge starts one new session instead of none.
 
         Also reuses the stopped instance's ``label`` as the custom-name input
         (#780) when — and only when — it differs from the project name: a standard

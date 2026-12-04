@@ -7318,7 +7318,7 @@
           ? "This ARCHIVES the bridge's cloud environment (env_…). Every session in it ends, and its claude.ai link stops working. The bridge then starts in a new environment with no session; open one from claude.ai."
           : pty
           ? "The interactive session stops, which interrupts a turn in progress, and comes back in the same conversation (--continue)."
-          : "Every live remote session on this bridge ends. The bridge then reconnects in the same folder. If its last session was archived or deleted and no other session is open, it starts one new session. Otherwise a session comes back when you send it a message from claude.ai.";
+          : "Every live remote session on this bridge ends. The bridge then reconnects in the same folder. If its last session was archived or deleted and no other session is open, it starts one new session. If another session is open, that session comes back when you send it a message from claude.ai. If Clauster cannot check, the bridge can come back with no session. Then open one from claude.ai.";
         if (!window.confirm((force ? "Force restart" : "Restart") + " the session in \"" + label
             + "\"?\n\n" + loses + "\n\nThe new process runs the claude version installed now.")) return;
         this.restarting[key] = true;

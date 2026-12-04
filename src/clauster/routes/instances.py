@@ -639,7 +639,9 @@ async def api_resume(
     """Re-spawn a stopped/crashed bridge or hosted session into its prior conversation.
 
     Bridges reuse their stored spawn/permission modes; a hosted session respawns
-    a fresh daemon process with ``--resume <claude_session_uuid>`` (CL-7).
+    a fresh daemon process with ``--resume <claude_session_uuid>`` (CL-7). Before a
+    standard bridge starts, a last session that was archived or deleted is cleared from
+    the bridge pointer when no other session in its environment is open.
 
     The body is the instance plus the same additive outcome keys the create route
     returns (#778): ``created`` is False — with ``reason`` — when nothing was
@@ -1160,9 +1162,10 @@ async def api_restart(
     binary until it is restarted. Each row type follows its own stop and resume path:
 
     - a **pty** bridge resumes the same conversation (``--continue``);
-    - a **standard** bridge reconnects in the same folder, and its live remote sessions end;
-      a dead anchor with no other open session in its environment is cleared first, so
-      the bridge starts one new session (TASK-598, :mod:`clauster.anchor_check`);
+    - a **standard** bridge reconnects in the same folder, and its live remote sessions end.
+      If its last session was archived or deleted and no other session in its environment
+      is open, that session is cleared from the bridge pointer first, so the bridge starts
+      one new session;
     - a **hosted** session resumes its conversation as a new daemon process (a new id).
 
     The body is the resume body (the instance plus ``created`` / ``reason`` / ``warnings``).
@@ -1196,7 +1199,7 @@ async def api_force_restart(
 
     Off unless ``instance_defaults.allow_force_restart`` is true (403 otherwise). It shares
     the Restart single-flight slot. See :func:`_restart_bridge` for the archive and pointer
-    steps, and why each one is needed.
+    steps, and why each one is needed. It skips the dead-session check of a plain Restart.
     """
     if not config.instance_defaults.allow_force_restart:
         raise HTTPException(

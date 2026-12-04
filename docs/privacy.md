@@ -2,9 +2,9 @@
 
 Clauster sends **no telemetry, ever** — there is no analytics, crash reporting,
 or usage beaconing in the code. The only outbound network traffic is the work
-you ask for: cloning a repository, the gated ghost-environment reaper, the session
-check before a *Server Mode* Restart or Resume (see the bridge pointer row below), and
-the `claude` bridge talking to its first-party API. See
+you ask for: cloning a repository, the gated ghost-environment reaper, the archive step
+of Force restart, the session check before a *Server Mode* Restart or Resume (see the
+bridge pointer row below), and the `claude` bridge talking to its first-party API. See
 [Security](security.md) for the auth, trust, and redaction model.
 
 That covers what *leaves* the host. This page covers what Clauster keeps **on
@@ -41,7 +41,7 @@ configured value if you changed it.
 | Keeper stdout | `~/.clauster/logs/<name>-<ts>-<seq>.keeper.log` | The PTY keeper sidecar's own stdout/stderr. | Same `logs/` directory. |
 | Claustrum socket + token | `~/.clauster/claustrum/daemon.sock` (and the daemon's auth token) | Present only when `claustrum.enabled` is set: the AF_UNIX socket and the token the daemon authenticates with. | Created when the daemon is spawned; the daemon is intentionally left running across Clauster restarts. |
 | Session transcripts | `~/.claude/projects/<sanitized-cwd>/<uuid>.jsonl` | Written by `claude`, **not** Clauster: the full conversation transcript per session. Clauster reads these in three places: the per-project cost / token badge, the read-only **Transcripts** viewer, and — **new in 1.1** — restoring a Direct Session's View pane when it reattaches after a restart. | Owned by the `claude` CLI; Clauster never deletes them. |
-| Bridge pointer | `~/.claude/projects/<sanitized-cwd>/bridge-pointer.json` | A pointer `claude` writes linking a directory to its active session and environment. Before a Restart or Resume of a *Server Mode* bridge, Clauster reads that session and your list of sessions from the Anthropic API with your `claude` login. It sends no other data. If the session is archived or deleted and no other session in the environment is open, Clauster rewrites the file to keep only the environment id and the bridge pid, and saves a `bridge-pointer.json.bak` copy first. A plain start and Force restart do not run this check. Clauster also rewrites the file in the same way when a bridge log shows that the session a restart reattached was archived or deleted. | Owned by the `claude` CLI. Clauster does not delete a pointer that has an environment id. For a non-live pointer older than 14 days, it removes the session id and keeps the environment id. |
+| Bridge pointer | `~/.claude/projects/<sanitized-cwd>/bridge-pointer.json` | A pointer `claude` writes linking a directory to its active session and environment. Before a Restart or Resume of a *Server Mode* bridge (also through the MCP `resume_session` tool), Clauster reads that session from the Anthropic API with your `claude` login. Only if the session is archived or deleted does it also read your list of sessions. The requests carry your login token, your organization id and the session id. If no other session in the environment is open, Clauster removes the session id from the file, keeps the environment id, the bridge pid and the identity fields, and saves a `bridge-pointer.json.bak` copy first. A plain start and Force restart do not run this check. Clauster makes the same rewrite when a bridge log shows that the session a restart reattached was archived or deleted. | Owned by the `claude` CLI. Clauster does not delete a pointer that has an environment id. For a non-live pointer older than 14 days, it removes the session id and keeps the environment id. |
 | Background-agent state | `~/.claude/jobs/<id>/state.json` | Written by `claude --bg`: per background-session state the agent-view panel renders. | Owned by the `claude` CLI. |
 | Background-agent roster | `~/.claude/daemon/roster.json` | Written by `claude`: the live background-worker roster (pid + start time). | Owned by the `claude` CLI. |
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import http.client
 import json
 import logging
 import os
@@ -526,6 +527,43 @@ async def test_resume_keeps_the_anchor_when_another_session_is_open(
     assert resumed.status is InstanceStatus.RUNNING
     assert len(requests) == 2
     assert _anchor_kept(pointer)
+    await runner.stop(resumed.instance_id)
+
+
+async def test_resume_goes_on_when_the_api_reply_is_cut(runner_config, monkeypatch):
+    # http.client.IncompleteRead is not an OSError. A Restart already stopped the old
+    # bridge, so the check must not turn it into a failed start.
+    runner, claude_json, inst, pointer = await _stopped_bridge_with_dead_pointer(
+        runner_config, monkeypatch
+    )
+    _sessions_api(claude_json, monkeypatch, others=[])
+
+    def _cut(*_a, **_k):
+        raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr("http.client.HTTPSConnection.getresponse", _cut, raising=False)
+    resumed = await runner.resume(inst.instance_id)
+    assert resumed.status is InstanceStatus.RUNNING
+    assert _anchor_kept(pointer)
+    await runner.stop(resumed.instance_id)
+
+
+async def test_resume_goes_on_when_the_check_fails_unexpectedly(
+    runner_config, monkeypatch, caplog
+):
+    runner, _claude_json, inst, pointer = await _stopped_bridge_with_dead_pointer(
+        runner_config, monkeypatch
+    )
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("https://api.example/v1/code/sessions/cse_SECRET")
+
+    monkeypatch.setattr("clauster.anchor_check.clear_dead_anchor", _boom)
+    resumed = await runner.resume(inst.instance_id)
+    assert resumed.status is InstanceStatus.RUNNING
+    assert _anchor_kept(pointer)
+    assert "dead-anchor check" in caplog.text and "RuntimeError" in caplog.text
+    assert "cse_SECRET" not in caplog.text
     await runner.stop(resumed.instance_id)
 
 

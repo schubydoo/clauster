@@ -18,8 +18,10 @@ blocks or fails a start.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -41,18 +43,24 @@ _log = logging.getLogger("clauster.anchor_check")
 # The code-sessions namespace needs this version header, unlike the environments API.
 ANTHROPIC_VERSION = "2023-06-01"
 # The check runs under the per-project spawn lock, so it is short: one request times out
-# after this, and the whole check gives up (and keeps the pointer) after the budget.
+# after at most this, and the whole check gives up (and keeps the pointer) after the budget.
 _TIMEOUT_SECONDS = 6
 _BUDGET_SECONDS = 20
 _PAGE_SIZE = 100
 _MAX_PAGES = 50
-_TRANSPORT = https_transport(timeout=_TIMEOUT_SECONDS)
+# A pointer anchor the check accepts. Anything else (a space, a control character, another
+# prefix) is never put into a URL: the pointer is kept.
+_ANCHOR_RE = re.compile(r"session_[A-Za-z0-9]+")
+# Every failure a request can raise: socket and TLS errors (OSError), a malformed or cut
+# reply (http.client.HTTPException), a bad URL or a non-ASCII request line (ValueError), and
+# the transport's own refusal of a non-https URL.
+_REQUEST_ERRORS = (OSError, http.client.HTTPException, ValueError, EnvironmentsAPIError)
 
 
 def code_session_id_for(starter_session_id: str) -> str:
     """Return the ``cse_<id>`` code-session id for a pointer's ``session_<id>``.
 
-    The two ids share their random part; only the prefix differs.
+    The two ids share their random part. Only the prefix differs.
     """
     return "cse_" + starter_session_id.removeprefix("session_")
 
@@ -82,8 +90,9 @@ class SessionsClient(_AnthropicHTTPClient):
         base: str = API_BASE,
         clock=time.monotonic,
     ) -> None:
-        """Bind to credentials; the default transport has the short per-request timeout."""
-        super().__init__(credentials, transport=transport or _TRANSPORT, base=base)
+        """Bind to credentials. With no transport, each request gets its own short timeout."""
+        super().__init__(credentials, transport=transport, base=base)
+        self._fixed_transport = transport
         self._clock = clock
         self._deadline = clock() + _BUDGET_SECONDS
 
@@ -92,12 +101,20 @@ class SessionsClient(_AnthropicHTTPClient):
         return {**super()._headers(), "anthropic-version": ANTHROPIC_VERSION}
 
     def _get(self, path: str) -> tuple[int, object] | None:
-        """GET ``path``; return the status and decoded body, or ``None`` on any failure."""
-        if self._clock() >= self._deadline:
+        """GET ``path``; return the status and decoded body, or ``None`` on any failure.
+
+        The default transport's socket timeout is the smaller of the per-request limit and
+        the time left in the budget, so the last request cannot run far past the budget.
+        """
+        remaining = self._deadline - self._clock()
+        if remaining <= 0:
             return None
+        transport = self._fixed_transport or https_transport(
+            timeout=min(_TIMEOUT_SECONDS, remaining)
+        )
         try:
-            status, raw = self._transport("GET", self._base + path, self._headers(), None)
-        except (OSError, EnvironmentsAPIError):
+            status, raw = transport("GET", self._base + path, self._headers(), None)
+        except _REQUEST_ERRORS:
             return None
         try:
             return status, json.loads(raw)
@@ -124,12 +141,14 @@ class SessionsClient(_AnthropicHTTPClient):
             return None
         return state == "archived"
 
-    def environment_has_other_open_session(self, environment_id: str, anchor: str) -> bool | None:
-        """Return whether a session other than ``anchor`` in the environment is not archived.
+    def environment_has_open_session(self, environment_id: str) -> bool | None:
+        """Return whether any session of the environment is not archived.
 
         The list endpoint ignores an environment filter, so this pages the account's whole
         session list. Anything not ``archived`` counts as open, so a status this code does
-        not know keeps the pointer. ``None`` means the list could not be read to its end.
+        not know keeps the pointer, and so does the anchor itself if the list shows it open.
+        ``None`` means the list could not be read to its end, or an item has a shape this
+        code does not know.
         """
         cursor = ""
         for _ in range(_MAX_PAGES):
@@ -144,12 +163,13 @@ class SessionsClient(_AnthropicHTTPClient):
             for session in data:
                 if not isinstance(session, dict):
                     return None
-                if session.get("environment_id") != environment_id:
-                    continue
-                if session.get("id") != anchor and session.get("status") != "archived":
+                env = session.get("environment_id")
+                if not isinstance(env, str) or not isinstance(session.get("id"), str):
+                    return None
+                if env == environment_id and session.get("status") != "archived":
                     return True
             cursor = body.get("next_cursor") or ""
-            if not data or not cursor:
+            if not cursor:
                 return False
             if not isinstance(cursor, str):
                 return None
@@ -166,26 +186,36 @@ def clear_dead_anchor(
 ) -> bool:
     """Clear the pointer's anchor if it is dead and its environment has no other open session.
 
-    Returns ``True`` only when the pointer was rewritten. A missing pointer, an empty
-    anchor, a live bridge, missing credentials, or any unknown answer leaves the pointer as
-    it is. :func:`pointers.clear_pointer` keeps the environment id, so the bridge reuses its
-    environment and creates one new session in it.
+    Returns ``True`` only when the pointer was rewritten. A missing pointer, an empty or
+    malformed anchor, a live bridge, missing credentials, or any unknown answer leaves the
+    pointer as it is. :func:`pointers.clear_pointer` keeps the environment id, so the bridge
+    reuses its environment and creates one new session in it. The pointer is read again
+    right before the clear, and an anchor that changed in the meantime is kept.
+
+    It runs in a worker thread. If the awaiting task is cancelled, the thread still
+    finishes. A late clear is then refused by :func:`pointers.clear_pointer` when a new
+    bridge already owns the pointer.
     """
     resolved = project_path.resolve()
     pointer = pointers.pointer_for_project(resolved, claude_projects_dir)
-    if pointer is None or not pointer.session_id or not pointer.environment_id:
+    if pointer is None or not pointer.environment_id:
         return False
-    if pointers.is_live(pointer):
+    if not _ANCHOR_RE.fullmatch(pointer.session_id) or pointers.is_live(pointer):
         return False
     try:
         credentials = load_credentials(credentials_path, claude_json_path)
     except CredentialsError:
         return False
     client = SessionsClient(credentials, transport=transport)
-    anchor = code_session_id_for(pointer.session_id)
-    if client.anchor_is_dead(anchor) is not True:
+    if client.anchor_is_dead(code_session_id_for(pointer.session_id)) is not True:
         return False
-    if client.environment_has_other_open_session(pointer.environment_id, anchor) is not False:
+    if client.environment_has_open_session(pointer.environment_id) is not False:
+        return False
+    again = pointers.pointer_for_project(resolved, claude_projects_dir)
+    if again is None or (again.session_id, again.environment_id) != (
+        pointer.session_id,
+        pointer.environment_id,
+    ):
         return False
     try:
         cleared = pointers.clear_pointer(

@@ -3169,15 +3169,24 @@ class SessionRunner:
 
         Delegates to :func:`anchor_check.clear_dead_anchor` off the event loop. That check
         reads the API with the same login the bridge uses and keeps the pointer on any
-        doubt, so it never blocks or fails the start.
+        doubt. It must never fail the start, because a Restart already stopped the old
+        bridge. So an error it did not expect is logged by type only (its text can hold a
+        URL with a session id) and the start goes on.
         """
-        await asyncio.to_thread(
-            anchor_check.clear_dead_anchor,
-            project_path,
-            claude_projects_dir=self._claude_projects_dir,
-            credentials_path=self._claude_json.parent / ".claude" / ".credentials.json",
-            claude_json_path=self._claude_json,
-        )
+        try:
+            await asyncio.to_thread(
+                anchor_check.clear_dead_anchor,
+                project_path,
+                claude_projects_dir=self._claude_projects_dir,
+                credentials_path=self._claude_json.parent / ".claude" / ".credentials.json",
+                claude_json_path=self._claude_json,
+            )
+        except Exception as exc:  # noqa: BLE001 - the start must go on; see the docstring
+            _log.warning(
+                "the dead-anchor check for %s failed (%s); the bridge pointer is kept",
+                project_path,
+                type(exc).__name__,
+            )
 
     async def _retire_ended_starters(self) -> None:
         """Stop deep-linking the starter session of a standard bridge once it ended (TASK-557).

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -139,9 +140,59 @@ def test_the_list_is_read_to_its_end_with_the_cursor_quoted(tmp_path):
     assert lists[1] == {"limit": ["100"], "cursor": ["a+b/c=="]}
 
 
-def test_an_empty_page_ends_the_list(tmp_path):
-    pages = [(200, {"data": [], "next_cursor": "more"})]
-    assert _run(tmp_path, _Api(pages=pages))[0] is True
+def test_an_empty_page_with_a_cursor_does_not_end_the_list(tmp_path):
+    pages = [(200, {"data": [], "next_cursor": "more"}), (200, {"data": [_session("cse_B")]})]
+    assert _run(tmp_path, _Api(pages=pages))[0] is False
+
+
+def test_the_anchor_listed_as_open_keeps_the_pointer(tmp_path):
+    # The single GET said archived, the list says open: that is doubt, so keep.
+    pages = [(200, {"data": [_session(ANCHOR, "active")]})]
+    assert _run(tmp_path, _Api(pages=pages))[0] is False
+
+
+@pytest.mark.parametrize("session_id", ["session_a b", "session_x\n", "cse_A", "session_"])
+def test_a_malformed_anchor_is_kept_and_nothing_is_sent(tmp_path, session_id):
+    api = _Api()
+    cleared, pointer = _run(tmp_path, api, session_id=session_id)
+    assert cleared is False and api.calls == []
+    assert json.loads(pointer.read_text())["sessionId"] == session_id
+
+
+def _run_with(tmp_path, during_list) -> tuple[bool, Path]:
+    """Run the check and call ``during_list(pointer)`` when the session list is read."""
+    project, projects_dir, pointer = _pointer(tmp_path)
+    creds, claude_json = _credentials(tmp_path)
+    api = _Api()
+
+    def _transport(*args):
+        if "?" in args[1]:
+            during_list(pointer)
+        return api(*args)
+
+    cleared = anchor_check.clear_dead_anchor(
+        project,
+        claude_projects_dir=projects_dir,
+        credentials_path=creds,
+        claude_json_path=claude_json,
+        transport=_transport,
+    )
+    return cleared, pointer
+
+
+def test_an_anchor_that_changed_during_the_check_is_kept(tmp_path):
+    def _new_anchor(pointer):  # a terminal bridge writes a new anchor meanwhile
+        data = json.loads(pointer.read_text())
+        pointer.write_text(json.dumps({**data, "sessionId": "session_NEW"}))
+
+    cleared, pointer = _run_with(tmp_path, _new_anchor)
+    assert cleared is False
+    assert json.loads(pointer.read_text())["sessionId"] == "session_NEW"
+
+
+def test_a_pointer_that_vanished_during_the_check_is_kept(tmp_path):
+    cleared, pointer = _run_with(tmp_path, lambda p: p.unlink())
+    assert cleared is False and not pointer.exists()
 
 
 @pytest.mark.parametrize(
@@ -184,6 +235,8 @@ def test_an_anchor_that_is_not_known_dead_is_kept_and_the_list_is_not_read(tmp_p
         (200, []),
         (200, {"data": "x"}),
         (200, {"data": ["x"]}),
+        (200, {"data": [{"id": "cse_B", "status": "active"}]}),
+        (200, {"data": [{"status": "active", "environment_id": "env_y"}]}),
         (200, {"data": [_session("cse_C", env="env_y")], "next_cursor": 7}),
         (200, b"{"),
     ],
@@ -192,6 +245,8 @@ def test_an_anchor_that_is_not_known_dead_is_kept_and_the_list_is_not_read(tmp_p
         "body-not-dict",
         "data-not-list",
         "item-not-dict",
+        "item-without-environment",
+        "item-without-id",
         "bad-cursor",
         "garbled",
     ],
@@ -212,10 +267,19 @@ def test_the_time_budget_keeps_the_anchor(tmp_path):
         Credentials("tok", "org"), transport=_Api(), clock=lambda: next(times)
     )
     assert client.anchor_is_dead(ANCHOR) is True
-    assert client.environment_has_other_open_session(ENV, ANCHOR) is None
+    assert client.environment_has_open_session(ENV) is None
 
 
-@pytest.mark.parametrize("exc", [OSError("down"), EnvironmentsAPIError(0, "not https")])
+@pytest.mark.parametrize(
+    "exc",
+    [
+        OSError("down"),
+        EnvironmentsAPIError(0, "not https"),
+        http.client.IncompleteRead(b"partial"),
+        http.client.InvalidURL("bad"),
+        UnicodeEncodeError("ascii", "x", 0, 1, "not ascii"),
+    ],
+)
 def test_a_transport_failure_keeps_the_anchor(tmp_path, exc):
     def _fail(*_a):
         raise exc
@@ -279,3 +343,18 @@ def test_a_clear_that_changed_nothing_is_not_logged(tmp_path, monkeypatch, caplo
     caplog.set_level("INFO", logger="clauster.anchor_check")
     assert _run(tmp_path, _Api())[0] is False
     assert "cleared the bridge-pointer anchor" not in caplog.text
+
+
+def test_the_default_transport_timeout_shrinks_to_the_budget_left(monkeypatch):
+    timeouts: list[float] = []
+
+    def _fake_https_transport(*, timeout):
+        timeouts.append(timeout)
+        return _Api()
+
+    monkeypatch.setattr(anchor_check, "https_transport", _fake_https_transport)
+    times = iter([0.0, 0.0, anchor_check._BUDGET_SECONDS - 2])
+    client = anchor_check.SessionsClient(Credentials("tok", "org"), clock=lambda: next(times))
+    assert client.anchor_is_dead(ANCHOR) is True
+    assert client.environment_has_open_session(ENV) is False
+    assert timeouts == [anchor_check._TIMEOUT_SECONDS, 2]
