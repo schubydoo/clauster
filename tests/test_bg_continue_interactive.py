@@ -178,6 +178,9 @@ def test_the_button_shows_only_for_an_ended_job_with_a_project():
     button = button[: button.index("</button>")]
     assert 'x-show="!agentLive(j) && j.session_id && j.project"' in button
     assert '@click="continueAgentInteractive(j)"' in button
+    # The longer row must wrap on a phone (the E2E suite measures it).
+    assert ".sess-row .ms-auto.d-flex.bg-actions { flex-wrap: wrap; min-width: 0; }" in page
+    assert 'class="ms-auto d-flex align-items-center gap-2 bg-actions"' in page
     handler = script[script.index("async continueAgentInteractive(j) {") :]
     handler = handler[: handler.index("\n      },")]
     assert 'fetch(ROOT + "/api/instances"' in handler

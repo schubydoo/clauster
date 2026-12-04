@@ -127,9 +127,10 @@
        / Stop) must WRAP on a narrow viewport instead of forcing the whole page to scroll
        sideways (the row is ~462px, clipping Stop off a phone). min-width:0 lets the flex item
        shrink below its content so flex-wrap engages; a no-op on desktop where they fit one line. */
+    .sess-row .ms-auto.d-flex.gap-1 { flex-wrap: wrap; min-width: 0; }
     /* TASK-590: the background row's cluster (gap-2) wraps too: Continue as Interactive
        Session made it ~424px wide. */
-    .sess-row .ms-auto.d-flex.gap-1, .sess-row .ms-auto.d-flex.bg-actions { flex-wrap: wrap; min-width: 0; }
+    .sess-row .ms-auto.d-flex.bg-actions { flex-wrap: wrap; min-width: 0; }
     /* #1114: the launch popover's two free-text fields are <textarea> so a password
        manager never scans them as login inputs. They must still LOOK and behave like the
        single-line inputs they replaced: no drag-resize, no vertical scrollbar, and
