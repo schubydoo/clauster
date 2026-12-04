@@ -169,6 +169,9 @@ instance id, a **unique prefix** of one, or a project name as returned by
 A project name that matches **several** instances is refused, not guessed: the reply
 is `false` with an `ambiguous` list of the candidate ids. Pass a specific instance id
 to target one bridge — a project name can't be narrowed the way a prefix can.
+A `resume_session` of a *Server Mode* bridge runs the same session check as the
+dashboard's Resume, which reads the Anthropic API. See the bridge pointer row in
+[Privacy](privacy.md).
 
 | Argument | Type | Description |
 | --- | --- | --- |

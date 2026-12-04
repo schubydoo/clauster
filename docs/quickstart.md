@@ -134,7 +134,9 @@ stay visible on the card.
   the card, and its Resume does nothing — stop the live bridge first, or **Forget** the
   stopped card. A bridge started *outside* Clauster is only found on the click, so there
   the card stays silent and the resume is declined with a message instead. A live
-  *Interactive Session* never blocks a resume; those aren't capped.
+  *Interactive Session* never blocks a resume; those aren't capped. Before a
+  *Server Mode* Resume, Clauster runs the session check that is described under
+  Restart.
 - **Restart** is on a running card. It stops the bridge and starts it again with the
   same project, mode and launch settings. Use it after a Claude Code update: a running
   bridge keeps the old `claude` binary until it restarts, and the new process runs the
@@ -145,6 +147,21 @@ stay visible on the card.
   - An *Interactive Session* comes back in the same conversation (`--continue`).
   - A *Direct Session* resumes the same conversation as a new process, so it gets a
     new card.
+
+  A *Server Mode* Restart or Resume reuses the bridge's cloud environment. The bridge
+  first tries the session it last held. Before the start, Clauster checks that session
+  with the Anthropic API:
+
+  - If the session was archived or deleted and no other session in the environment is
+    open, Clauster removes the session id from the bridge pointer. The bridge then
+    starts one new session.
+  - If another session is still open, Clauster keeps the pointer. The other session
+    comes back when you send it a message from claude.ai. No blank session is added.
+  - If the check gets no answer, Clauster keeps the pointer, and the bridge can come
+    back with no session. Then start one from claude.ai.
+
+  The check uses your `claude` login and can add about 20 seconds, or a little more,
+  when the API is slow. A plain start and Force restart skip it. See [Privacy](privacy.md).
 
   Clauster checks the `claude` binary and the permission ceiling before the stop. If
   either check fails, the session keeps running and the card shows the error. Clauster
