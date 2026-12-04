@@ -6038,6 +6038,12 @@
         return { all: "All", desktop: "Desktop", browser: "Browser", detached: "Background", external: "External" }[f] || f;
       },
       detailOf(key) { return (this.rowOf(key) || {}).error_detail || null; },
+      // The recorded reason a bridge ended, for the card. A failed start (error) has one, and
+      // so can a startup death that ended crashed or interrupted: its stderr tail (TASK-578,
+      // TASK-608). Never on a row the operator stopped, whose tail is the startup banner.
+      endReasonOf(key) {
+        return ["error", "crashed", "interrupted"].includes(this.displayStatus(key)) ? this.detailOf(key) : null;
+      },
       taskLimitNoteOf(key) { return (this.rowOf(key) || {}).task_limit_note || null; },
       // Sessions that outlived this row's bridge (TASK-562). Gated on the row's own status:
       // a Resume changes the row before the next /api/sessions/orphaned read.

@@ -997,10 +997,7 @@ def test_dashboard_bridge_restart_button_and_guards(write_config, monkeypatch):
     assert 'data-test="restart-error"' in page
     assert 'data-test="restart-error-recent"' in page
     assert "this.restartError[key] = null;  // a deliberate stop" in page
-    assert (
-        "x-show=\"!!restartError[i.rk] && !(displayStatus(i.rk) === 'error' && detailOf(i.rk))\""
-        in page
-    )
+    assert 'x-show="!!restartError[i.rk] && !endReasonOf(i.rk)"' in page
     assert 'x-data="{ recentOpen' not in page  # a local scope would shadow the root flag
     assert "recentOpen: false," in page  # on the root component, so restart() can open it
 
