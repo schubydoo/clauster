@@ -437,6 +437,110 @@ async def test_spawn_keeps_a_preserved_pointer_whose_anchor_reads_archived(
     assert requests == [], "a spawn must not probe the anchor session"
 
 
+# ----- TASK-598: Restart/Resume clear a dead anchor that is alone ---------------------
+
+
+def _sessions_api(claude_json: Path, monkeypatch, *, others: list[dict]) -> list[str]:
+    """Answer the anchor as archived and list ``others``; return the log of request paths.
+
+    Writes the login the check reads next to ``claude_json`` and fakes the HTTPS layer, so
+    the real ``anchor_check`` client runs end to end with no network.
+    """
+    creds = claude_json.parent / ".claude" / ".credentials.json"
+    creds.parent.mkdir(parents=True, exist_ok=True)
+    creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "tok"}}))
+    data = json.loads(claude_json.read_text())
+    data["oauthAccount"] = {"organizationUuid": "org-x"}
+    claude_json.write_text(json.dumps(data))
+    requests: list[str] = []
+
+    class _Resp:
+        def __init__(self, body: dict) -> None:
+            self.status = 200
+            self._body = body
+
+        def read(self) -> bytes:
+            return json.dumps(self._body).encode()
+
+    class _Conn:
+        def __init__(self, *_a, **_k) -> None:
+            self._path = ""
+
+        def request(self, _method, path, *_a, **_k) -> None:
+            requests.append(path)
+            self._path = path
+
+        def getresponse(self) -> _Resp:
+            if self._path.startswith("/v1/code/sessions?"):
+                return _Resp({"data": others})
+            return _Resp({"response_shape": {"status": "archived"}})
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("http.client.HTTPSConnection", _Conn)
+    return requests
+
+
+async def _stopped_bridge_with_dead_pointer(runner_config, monkeypatch):
+    """Start and stop a standard bridge, then leave a non-live pointer with an anchor."""
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ready")
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    inst = await runner.spawn("alpha")
+    await runner.stop(inst.instance_id)
+    # No shutdown log is read: a killed bridge leaves the same non-live pointer (AC 6).
+    pointer = _write_nonlive_pointer(runner, "alpha")
+    return runner, claude_json, inst, pointer
+
+
+async def test_resume_clears_a_dead_anchor_that_is_alone_in_its_environment(
+    runner_config, monkeypatch
+):
+    runner, claude_json, inst, pointer = await _stopped_bridge_with_dead_pointer(
+        runner_config, monkeypatch
+    )
+    requests = _sessions_api(
+        claude_json,
+        monkeypatch,
+        others=[{"id": "cse_y", "status": "active", "environment_id": "env_y"}],
+    )
+    resumed = await runner.resume(inst.instance_id)
+    assert resumed.status is InstanceStatus.RUNNING
+    assert requests[0] == "/v1/code/sessions/cse_x"
+    assert requests[1].startswith("/v1/code/sessions?limit=100")
+    assert _anchor_dropped(pointer)
+    await runner.stop(resumed.instance_id)
+
+
+@pytest.mark.parametrize("status", ["active", "idle"])
+async def test_resume_keeps_the_anchor_when_another_session_is_open(
+    runner_config, monkeypatch, status
+):
+    runner, claude_json, inst, pointer = await _stopped_bridge_with_dead_pointer(
+        runner_config, monkeypatch
+    )
+    other = {"id": "cse_b", "status": status, "environment_id": "env_x"}
+    requests = _sessions_api(claude_json, monkeypatch, others=[other])
+    resumed = await runner.resume(inst.instance_id)
+    assert resumed.status is InstanceStatus.RUNNING
+    assert len(requests) == 2
+    assert _anchor_kept(pointer)
+    await runner.stop(resumed.instance_id)
+
+
+async def test_force_restart_resume_does_not_check_the_anchor(runner_config, monkeypatch):
+    runner, claude_json, inst, pointer = await _stopped_bridge_with_dead_pointer(
+        runner_config, monkeypatch
+    )
+    requests = _sessions_api(claude_json, monkeypatch, others=[])
+    outcome = await runner.resume_detailed(inst.instance_id, create_session=False)
+    assert outcome.instance.status is InstanceStatus.RUNNING
+    assert requests == []
+    assert _anchor_kept(pointer)
+    await runner.stop(outcome.instance.instance_id)
+
+
 # ----- #867 L3: poisoned-reattach detection + heal --------------------------------
 
 

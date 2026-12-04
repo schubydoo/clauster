@@ -989,6 +989,7 @@ def test_dashboard_bridge_restart_button_and_guards(write_config, monkeypatch):
     assert ': a restart is running"' in page
     # The confirm names what each mode loses.
     assert "Every live remote session on this bridge ends." in page
+    assert "no other session is open, it starts one new session." in page
     assert "comes back in the same conversation (--continue)." in page
     # A 2xx without a row never reaches _absorbRow.
     assert "} else if (body && body.instance_id) {" in page

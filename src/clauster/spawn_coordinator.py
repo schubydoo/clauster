@@ -42,15 +42,16 @@ lifecycle emission goes through the ONE :class:`~clauster.record_facade.RecordFa
 registry, and nothing that ran on the event loop is moved off it.
 
 The still-on-runner helpers this path calls but does not own — project resolution, the mode picker,
-option validation, the log-retention prune, the redacted-mirror flush, the poison-heal, the
-post-spawn enrich, the readiness parsers, the status reconciler, and the error-detail capture — are
-injected as callables (the same pattern the earlier collaborators use). ``SpawnCoordinator`` keeps
-no ``_runner`` attribute; each injected callable is a deferring lambda that resolves the runner's
-CURRENT attribute at call time, so a monkeypatched seam is honored and no bound method is frozen at
-construction. The module-level exception classes, :class:`~clauster.runner.SpawnOutcome`, and
-``_normalize_custom_name`` stay on :mod:`clauster.runner` (the façade contract) and are imported
-lazily inside the methods that need them, so this module carries NO module-level ``runner`` import
-and the two modules do not form an import cycle.
+option validation, the dead-anchor clear, the log-retention prune, the redacted-mirror flush, the
+poison-heal, the post-spawn enrich, the readiness parsers, the status reconciler, and the
+error-detail capture — are injected as callables (the same pattern the earlier collaborators use).
+``SpawnCoordinator`` keeps no ``_runner`` attribute; each injected callable is a deferring lambda
+that resolves the runner's CURRENT attribute at call time, so a monkeypatched seam is honored and
+no bound method is frozen at construction. The module-level exception classes,
+:class:`~clauster.runner.SpawnOutcome`, and ``_normalize_custom_name`` stay on
+:mod:`clauster.runner` (the façade contract) and are imported lazily inside the methods that need
+them, so this module carries NO module-level ``runner`` import and the two modules do not form an
+import cycle.
 
 The runner delegates the moved methods to the single instance, preserving the exact public
 signatures (and async-ness) that callers (``routes/*``, ``engine.py``, ``mcp_server.py``)
@@ -175,6 +176,7 @@ class SpawnCoordinator:
         is_pty_mode: Callable[..., bool],
         validate_spawn_options: Callable[..., None],
         live_standard_for_project: Callable[[str], RemoteControlInstance | None],
+        clear_dead_anchor: Callable[[Path], Awaitable[None]],
         log_set_key: Callable[[str], str],
         prune_logs: Callable[[set[str]], None],
         unique_log_path: Callable[[str], Path],
@@ -226,6 +228,7 @@ class SpawnCoordinator:
         self._is_pty_mode = is_pty_mode
         self._validate_spawn_options = validate_spawn_options
         self._live_standard_for_project = live_standard_for_project
+        self._clear_dead_anchor = clear_dead_anchor
         self._log_set_key = log_set_key
         self._prune_logs = prune_logs
         self._unique_log_path = unique_log_path
@@ -392,9 +395,10 @@ class SpawnCoordinator:
     # ----- _spawn_locked's pre-spawn gates, in the order the spawn runs them ---------
     # Extracted from _spawn_locked (#1155) so the gate ordering is legible in one screen:
     # stale-resume → option validation → fork-target ownership → per-mode idempotency → trust gate
-    # → claude-side settings → bridge cap → deferred --trust write → launch. Each helper preserves
-    # its gate's logic, ordering and messages exactly; _gate_stale_resume is the one whose nested
-    # guards were inverted into early returns, and nothing here relaxes or short-circuits a gate.
+    # → claude-side settings → dead-anchor clear (Restart/Resume) → bridge cap → deferred --trust
+    # write → launch. Each helper preserves its gate's logic, ordering and messages exactly;
+    # _gate_stale_resume is the one whose nested guards were inverted into early returns, and
+    # nothing here relaxes or short-circuits a gate.
     #
     # ⚠️ _gate_stale_resume and _enforce_bridge_cap are SYNCHRONOUS BY DESIGN. Each reads
     # loop-owned mutable state (_instances / _row_backed / _persisted) and raises on what
@@ -809,6 +813,11 @@ class SpawnCoordinator:
         # this start can seed that session's id from the pointer. Read it first (TASK-557).
         if effective_resume_mode == "standard":
             await self._retire_ended_starters()
+            # Restart and Resume only (TASK-598): a dead anchor makes the bridge come back
+            # with no session, so clear it when its environment holds no other open
+            # session. A plain start and Force restart (create_session=False) never get here.
+            if resume and create_session:
+                await self._clear_dead_anchor(proj.path)
 
         # Before the cap: the cap and the row registration must stay close together, because
         # another project can pass the cap during any await between them. Also before every

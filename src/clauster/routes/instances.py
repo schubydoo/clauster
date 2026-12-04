@@ -1161,6 +1161,8 @@ async def api_restart(
 
     - a **pty** bridge resumes the same conversation (``--continue``);
     - a **standard** bridge reconnects in the same folder, and its live remote sessions end;
+      a dead anchor with no other open session in its environment is cleared first, so
+      the bridge starts one new session (TASK-598, :mod:`clauster.anchor_check`);
     - a **hosted** session resumes its conversation as a new daemon process (a new id).
 
     The body is the resume body (the instance plus ``created`` / ``reason`` / ``warnings``).

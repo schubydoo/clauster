@@ -146,6 +146,16 @@ stay visible on the card.
   - A *Direct Session* resumes the same conversation as a new process, so it gets a
     new card.
 
+  A *Server Mode* Restart or Resume reuses the bridge's cloud environment. The bridge
+  first tries the session it last held. If that session was archived or deleted and no
+  other session in the environment is open, Clauster removes it from the bridge pointer
+  before the start, so the bridge starts one new session. If another session is still
+  open, Clauster keeps the pointer: that session comes back when you send it a message
+  from claude.ai, and no blank session is added beside it. If the check cannot get an
+  answer from the API, Clauster keeps the pointer, and the bridge can come back with no
+  session. Then start one from claude.ai. The check uses your `claude` login. See
+  [Privacy](privacy.md).
+
   Clauster checks the `claude` binary and the permission ceiling before the stop. If
   either check fails, the session keeps running and the card shows the error. Clauster
   also checks that the project still exists and is trusted. If the start fails after the

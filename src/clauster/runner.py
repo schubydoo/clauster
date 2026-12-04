@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import (
+    anchor_check,
     atomicio,
     bridge_launch,
     bridge_log,
@@ -606,6 +607,7 @@ class SessionRunner:
             ),
             validate_spawn_options=lambda *a, **kw: self._validate_spawn_options(*a, **kw),
             live_standard_for_project=lambda name: self._live_standard_for_project(name),
+            clear_dead_anchor=lambda path: self._clear_dead_anchor(path),
             log_set_key=lambda filename: self._log_set_key(filename),
             prune_logs=lambda protected: self._prune_logs(protected),
             unique_log_path=lambda name: self._unique_log_path(name),
@@ -3161,6 +3163,21 @@ class SessionRunner:
         # Here and not only in the poll: the read-only CLI path rediscovers and never polls,
         # and a reattach seeds the starter from a pointer that still names an ended session.
         await self._retire_ended_starters()
+
+    async def _clear_dead_anchor(self, project_path: Path) -> None:
+        """Before a Restart or Resume, clear a dead anchor nothing else needs (TASK-598).
+
+        Delegates to :func:`anchor_check.clear_dead_anchor` off the event loop. That check
+        reads the API with the same login the bridge uses and keeps the pointer on any
+        doubt, so it never blocks or fails the start.
+        """
+        await asyncio.to_thread(
+            anchor_check.clear_dead_anchor,
+            project_path,
+            claude_projects_dir=self._claude_projects_dir,
+            credentials_path=self._claude_json.parent / ".claude" / ".credentials.json",
+            claude_json_path=self._claude_json,
+        )
 
     async def _retire_ended_starters(self) -> None:
         """Stop deep-linking the starter session of a standard bridge once it ended (TASK-557).
