@@ -5774,7 +5774,7 @@
           if (this._authExpired(res)) return;
           const b = await res.json().catch(() => ({}));
           if (res.ok) {
-            this._absorbRow(b);
+            if (b.instance_id) this._absorbRow(b);  // else the refresh below brings the row
             for (const w of b.warnings || []) this.toast(w, "warning");
             this.toast(label + ": continuing as an Interactive Session of " + j.project, "success");
           }

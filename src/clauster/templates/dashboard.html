@@ -637,7 +637,7 @@
 {% endmacro %}
 
 {% macro detached_row(filtered=True) %}
-            <div class="list-group-item sess-row" :class="agentRailClass(j)"{% if filtered %} x-show="activeFilter === 'all' || activeFilter === 'detached'"{% endif %}>
+            <div class="list-group-item sess-row" data-test="bg-row" :data-job="j.id" :class="agentRailClass(j)"{% if filtered %} x-show="activeFilter === 'all' || activeFilter === 'detached'"{% endif %}>
               <div class="d-flex align-items-center flex-wrap gap-1">
                 <span class="badge bg-purple-lt mode-badge me-1">background</span>
                 <span class="badge me-1 text-capitalize" :class="agentBadgeClass(j.state)" x-text="j.state || '—'"></span>
