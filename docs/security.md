@@ -89,10 +89,14 @@ timing oracle.
 Failed logins are rate-limited in two layers, returning **`429` with a
 `Retry-After`** when blocked:
 
-- **Per-key** — a distinguishable client (its peer IP, or a reverse-proxy-asserted
-  user) is locked after 5 failures within 5 minutes.
-- **Global backoff** — behind a trusted reverse proxy that asserts *no* user,
-  every login shares the proxy's socket IP, so a per-IP lock would lock **everyone**
+- **Per-key** — a distinguishable client (its peer IP, a reverse-proxy-asserted
+  user, or the client IP that an `auth.trusted_proxies` peer reports) is locked
+  after 5 failures within 5 minutes. Anything that connects from a listed proxy
+  address can forge that client IP, see
+  [Client IP from `X-Forwarded-For`](networking.md#client-ip-from-x-forwarded-for).
+- **Global backoff** — behind a trusted proxy that asserts *no* user and reports
+  no usable client IP, every login shares the proxy's socket IP, so a per-IP lock
+  would lock **everyone**
   out (one attacker DoS-ing all users). In that shared-IP case the per-key lock is
   skipped; instead, once failures across all clients cross a ceiling, attempts must
   wait an exponentially-growing interval (capped). A flood degrades to a delay, not

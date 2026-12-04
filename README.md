@@ -251,6 +251,13 @@ allowlist is a cross-site defence rather than an authentication method, so it is
 enforced even with `auth.enabled: false`; a non-loopback bind auto-trusts no
 origin and must set `auth.allowed_origins`.
 
+Behind a proxy, list the proxy in `auth.trusted_proxies` so that the login
+throttle and the server log see the real client IP from `X-Forwarded-For`. The
+key never authenticates anyone. Anything that connects to Clauster from a listed
+address can forge that header to dodge or trigger login lockouts and to fake the
+logged IP, so list only a proxy that is the sole route to Clauster (see
+[Networking](https://schubydoo.github.io/clauster/latest/networking/)).
+
 ## Configuration
 
 All settings live in `clauster.yml` —

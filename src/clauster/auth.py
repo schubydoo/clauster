@@ -14,6 +14,8 @@ Four trust paths:
                          ``verify_token`` / ``parse_bearer``)
   - reverse proxy    -> peer-IP allowlist + HMAC-signed header
                         (``peer_trusted`` / ``verify_proxy_hmac``)
+                        (``forwarded_client_ip`` only labels the client for the login
+                        throttle and the logs; it is not a trust path)
   - cross-site guard -> strict Origin allowlist
                         (``build_allowed_origins`` / ``normalize_origin``)
 """
@@ -578,6 +580,42 @@ def peer_trusted(ip: str | None, trusted_ips: list[str]) -> bool:
         if addr.version == net.version and addr in net:
             return True
     return False
+
+
+def forwarded_client_ip(
+    peer: str | None, forwarded_for: list[str], trusted_proxies: list[str]
+) -> str | None:
+    """Return the client IP a trusted proxy reports in ``X-Forwarded-For``, else ``None``.
+
+    Used only to key the login throttle and to label log lines (TASK-594): never an auth
+    input, and it never replaces :func:`peer_ip` -- every :func:`peer_trusted` gate keeps
+    checking the real socket peer. ``forwarded_for`` is every ``X-Forwarded-For`` header
+    value in arrival order.
+
+    Fails toward the socket peer: ``None`` unless ``peer`` is itself in ``trusted_proxies``,
+    so a forged header from any other peer changes nothing. The walk goes right to left,
+    because each proxy appends the address it saw and only the right-hand entries were
+    written by a proxy we trust. It skips entries that are trusted proxies and returns the
+    first one that is not. A malformed or empty entry ends the walk with ``None``: nothing
+    to its left can be attributed to a trusted hop. A scoped IPv6 entry (``fe80::1%eth0``)
+    counts as malformed: no proxy appends a zone ID, and its free text would reach the log.
+    A chain of only trusted proxies also gives ``None`` (no client to report).
+    """
+    if not peer_trusted(peer, trusted_proxies):
+        return None
+    for raw in reversed(",".join(forwarded_for).split(",")):
+        try:
+            addr = ipaddress.ip_address(raw.strip())
+        except ValueError:
+            return None
+        if isinstance(addr, ipaddress.IPv6Address) and addr.scope_id is not None:
+            return None
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped  # one key per client, however the proxy spells it
+        client = str(addr)
+        if not peer_trusted(client, trusted_proxies):
+            return client
+    return None
 
 
 class LoginThrottle:

@@ -14,9 +14,41 @@ from __future__ import annotations
 
 import json
 import logging
+from contextvars import ContextVar
 from typing import Literal
 
 from . import redact
+
+#: ``(socket_addr, client_ip)`` for the request being served, set only when a trusted proxy
+#: reported the client in ``X-Forwarded-For`` (TASK-594). ``socket_addr`` is uvicorn's own
+#: ``"host:port"`` rendering of the socket peer, so :class:`ForwardedClientFilter` rewrites a
+#: record only when its client argument is exactly that peer.
+forwarded_client: ContextVar[tuple[str, str] | None] = ContextVar(
+    "clauster_forwarded_client", default=None
+)
+
+#: The uvicorn loggers whose request lines open with the client address: the HTTP access
+#: line, and the WebSocket accept/reject lines (logged on ``uvicorn.error``).
+_CLIENT_ADDR_LOGGERS = ("uvicorn.access", "uvicorn.error")
+
+
+class ForwardedClientFilter(logging.Filter):
+    """Show a proxied request's client as ``<client> via <socket peer>`` in uvicorn's lines.
+
+    uvicorn renders the client from ``scope["client"]``, which stays the socket peer
+    (``proxy_headers`` is off so the ``trusted_ips`` gates keep seeing the real peer). This
+    rewrites only the log record, and only when :data:`forwarded_client` is set for the
+    request and the record's first argument is exactly that socket peer. The peer stays in
+    the line, so the log still names the hop that actually connected.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """Rewrite the client argument in place; never drop the record."""
+        current = forwarded_client.get()
+        args = record.args
+        if current is not None and isinstance(args, tuple) and args and args[0] == current[0]:
+            record.args = (f"{current[1]} via {current[0]}", *args[1:])
+        return True
 
 
 def _redact(text: str) -> str:
@@ -88,6 +120,9 @@ def setup_logging(
     ``level`` takes either a :data:`LogLevel` name (what ``log_level`` holds) or a raw
     stdlib level int. Redaction is applied by the formatter, so raising the level to
     ``debug`` widens *what* is logged without widening what may leak into a line.
+
+    Also installs :class:`ForwardedClientFilter` (once) on uvicorn's request loggers, so a
+    request from an ``auth.trusted_proxies`` peer logs the client that proxy reported.
     """
     handler = logging.StreamHandler()
     handler.setFormatter(
@@ -96,3 +131,7 @@ def setup_logging(
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(LOG_LEVELS[level] if isinstance(level, str) else level)
+    for name in _CLIENT_ADDR_LOGGERS:
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, ForwardedClientFilter) for f in logger.filters):
+            logger.addFilter(ForwardedClientFilter())

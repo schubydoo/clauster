@@ -87,7 +87,8 @@ Concretely, that excludes — for example — `auth.*` (passwords, tokens, the
 `enabled` master switch), `host`/`port`, `projects_root`, the `projects` map,
 `config_write.*` / `login_shepherd.*` (RCE / account-auth surface), the secret
 URL lists (`webhooks.urls`, `notifications.urls`), auth trust lists
-(`auth.allowed_origins`, `auth.reverse_proxy.trusted_ips`), and the binary
+(`auth.allowed_origins`, `auth.reverse_proxy.trusted_ips`,
+`auth.trusted_proxies`), and the binary
 paths (`claude.binary`/`claustrum.binary`).
 
 If you can't find a field in the editor, that is by design, not a gap. Edit

@@ -164,6 +164,8 @@ EXCLUDED_FIELDS: dict[str, str] = {
     "claude.env": "list-or-dict: dict; injects subprocess env (can leak/alter behavior)",
     "projects": "list-or-dict: per-project map; not addressable as a single editor field",
     "auth.reverse_proxy.trusted_ips": "list-or-dict + auth: IP/CIDR allowlist (list); trust",
+    "auth.trusted_proxies": "list-or-dict + auth: X-Forwarded-For peer list (list); a wrong "
+    "entry lets a client pick its own login-throttle key",
     "auth.allowed_origins": "list-or-dict + auth: CSRF/WS origin allowlist (list); security",
     "webhooks.urls": "list-or-dict + secret: egress targets (list); may embed secrets",
     "notifications.urls": "list-or-dict + secret: Apprise URLs embed tokens (list+secret)",

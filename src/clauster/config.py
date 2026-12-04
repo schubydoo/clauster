@@ -497,6 +497,21 @@ class AuthConfig(BaseModel):
         default_factory=ReverseProxyConfig,
         description="Trusted-reverse-proxy auth settings.",
     )
+    trusted_proxies: list[str] = Field(
+        default_factory=list,
+        description="Proxy peers whose `X-Forwarded-For` header Clauster reads, as IPs or "
+        "CIDRs, validated at load. Only when the TCP peer is in this list does Clauster "
+        "take the client IP from that header: the right-most entry that is not itself in "
+        "this list. The login throttle then keys on that client (an IPv6 client on its "
+        "/64), and the server log shows it as `<client> via <peer>`. It does not depend on "
+        "`reverse_proxy`, and it never authenticates anyone: every "
+        "`reverse_proxy.trusted_ips` check still uses the TCP peer. Caveat: anything that "
+        "can connect to Clauster from a listed address (every local process, if you list "
+        "`127.0.0.1`) can forge the header. It can then try passwords under a new key each "
+        "time, lock out another client by naming its IP, and put any IP in the log. List "
+        "only proxies that are the sole route to Clauster and that append the address they "
+        "see.",
+    )
     allow_unauthenticated_network: bool = Field(
         default=False,
         description="Explicit opt-out: permit a non-loopback bind **without** enforced "
@@ -525,6 +540,18 @@ class AuthConfig(BaseModel):
         "differs: a non-loopback bind, a reverse proxy or tunnel, or an SSH port-forward "
         "onto a different local port.",
     )
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _validate_trusted_proxies(cls, v: list[str]) -> list[str]:
+        """Reject a malformed IP/CIDR, as for ``reverse_proxy.trusted_ips``.
+
+        ``auth.peer_trusted`` skips an unparseable entry at runtime, so a typo would quietly
+        never match and the throttle would keep keying on the proxy's own IP.
+        """
+        for entry in v:
+            ipaddress.ip_network(entry, strict=False)
+        return v
 
     @field_validator("api_token_hash", mode="before")
     @classmethod

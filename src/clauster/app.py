@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from jinja2_fragments.fastapi import Jinja2Blocks
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
@@ -26,6 +27,7 @@ from . import (
     auth,
     config_write_subagents,
     frozen_bundle,
+    logging_config,
     login_shepherd,
     login_status,
     setup_wizard,
@@ -407,6 +409,45 @@ class _ImmutableStaticFiles(StaticFiles):
         if response.status_code == 200:
             response.headers["Cache-Control"] = _IMMUTABLE_CACHE
         return response
+
+
+class _ForwardedClientLogMiddleware:
+    """Pure ASGI middleware: label this request's server log lines with the proxied client.
+
+    TASK-594. Sets :data:`logging_config.forwarded_client` for the duration of the request
+    when the socket peer is in ``auth.trusted_proxies`` and its ``X-Forwarded-For`` names a
+    client (:func:`auth.forwarded_client_ip`). It never touches ``scope["client"]``, so
+    ``request.client`` and :func:`auth.peer_ip` stay the socket peer for every auth gate.
+    Pure ASGI rather than ``@app.middleware("http")`` so WebSocket handshakes are covered.
+    """
+
+    def __init__(self, app: Any, *, trusted_proxies: list[str]) -> None:
+        """Wrap ``app``; ``trusted_proxies`` is the validated ``auth.trusted_proxies``."""
+        self.app = app
+        self.trusted_proxies = trusted_proxies
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        """Run the request with the forwarded client set, then restore the previous value."""
+        client = scope.get("client")
+        if scope["type"] not in ("http", "websocket") or not client:
+            await self.app(scope, receive, send)
+            return
+        forwarded = auth.forwarded_client_ip(
+            client[0],
+            Headers(scope=scope).getlist("x-forwarded-for"),
+            self.trusted_proxies,
+        )
+        if forwarded is None:
+            await self.app(scope, receive, send)
+            return
+        # uvicorn's own "host:port" rendering of the peer (protocols.utils.get_client_addr),
+        # which the log filter matches exactly. A format drift there fails safe: no match,
+        # so the line keeps the socket peer.
+        token = logging_config.forwarded_client.set((f"{client[0]}:{client[1]}", forwarded))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            logging_config.forwarded_client.reset(token)
 
 
 # Most a hosted session's transcript rehydration (#1045) will READ off disk. A live
@@ -1001,6 +1042,17 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
             # shared parent domain. Scope the policy to clauster's own host only.
             headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         return response
+
+    # Added LAST so it is the outermost user middleware: the forwarded client is set before
+    # any inner middleware or route runs and sends, which is where uvicorn writes its
+    # request log line (TASK-594). Starlette's ServerErrorMiddleware still sits outside it,
+    # so the 500 for an unhandled exception is sent after the reset and logs the socket peer
+    # only (fails safe). Only when `auth.trusted_proxies` lists a peer; it reads
+    # X-Forwarded-For from no one else.
+    if config.auth.trusted_proxies:
+        app.add_middleware(
+            _ForwardedClientLogMiddleware, trusted_proxies=config.auth.trusted_proxies
+        )
 
     # ----- step-up elevation gate for the Tier-B config-write surface ------------------------
     # The login/logout/reauth routes moved to routes/login.py and the dashboard page to

@@ -70,6 +70,12 @@ auth:
   #                                  # allowlist is enforced even when enabled=false; a loopback bind
   #                                  # auto-allows itself, a non-loopback bind MUST list its origin.
   # allow_unauthenticated_network: false
+  # trusted_proxies: []              # proxy peer IPs/CIDRs whose X-Forwarded-For clauster reads, so
+  #                                  # the login throttle and server log see the real client. It never
+  #                                  # authenticates. CAVEAT: anything that connects from a listed address
+  #                                  # can forge the header (dodge or trigger lockouts, fake log IPs), so
+  #                                  # list only proxies that are the sole route.
+  #                                  # docs/networking.md#client-ip-from-x-forwarded-for
   # reverse_proxy:
   #   enabled: false
   #   user_header: "Remote-User"
