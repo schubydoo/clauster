@@ -160,8 +160,8 @@ stay visible on the card.
   - If the check gets no answer, Clauster keeps the pointer, and the bridge can come
     back with no session. Then start one from claude.ai.
 
-  The check uses your `claude` login and can add up to about 20 seconds when the API is
-  slow. A plain start and Force restart skip it. See [Privacy](privacy.md).
+  The check uses your `claude` login and can add about 20 seconds, or a little more,
+  when the API is slow. A plain start and Force restart skip it. See [Privacy](privacy.md).
 
   Clauster checks the `claude` binary and the permission ceiling before the stop. If
   either check fails, the session keeps running and the card shows the error. Clauster

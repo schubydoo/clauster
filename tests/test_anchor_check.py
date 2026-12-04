@@ -190,9 +190,18 @@ def test_an_anchor_that_changed_during_the_check_is_kept(tmp_path):
     assert json.loads(pointer.read_text())["sessionId"] == "session_NEW"
 
 
-def test_a_pointer_that_vanished_during_the_check_is_kept(tmp_path):
+def test_a_pointer_that_vanished_during_the_check_is_kept(tmp_path, monkeypatch):
+    calls: list[object] = []
+    monkeypatch.setattr(pointers, "clear_pointer", lambda *a, **k: calls.append(a))
     cleared, pointer = _run_with(tmp_path, lambda p: p.unlink())
     assert cleared is False and not pointer.exists()
+    assert calls == [], "the clear must not run once the pointer is gone"
+
+
+def test_the_last_page_ends_the_list_by_a_missing_or_null_cursor(tmp_path):
+    # The live shape: the last page has a resume_token and no next_cursor.
+    pages = [(200, {"data": [], "next_cursor": None, "resume_token": "t"})]
+    assert _run(tmp_path, _Api(pages=pages))[0] is True
 
 
 @pytest.mark.parametrize(
@@ -238,6 +247,9 @@ def test_an_anchor_that_is_not_known_dead_is_kept_and_the_list_is_not_read(tmp_p
         (200, {"data": [{"id": "cse_B", "status": "active"}]}),
         (200, {"data": [{"status": "active", "environment_id": "env_y"}]}),
         (200, {"data": [_session("cse_C", env="env_y")], "next_cursor": 7}),
+        (200, {"data": [_session("cse_C", env="env_y")], "next_cursor": 0}),
+        (200, {"data": [_session("cse_C", env="env_y")], "next_cursor": False}),
+        (200, {"data": [_session("cse_C", env="env_y")], "has_more": True}),
         (200, b"{"),
     ],
     ids=[
@@ -248,6 +260,9 @@ def test_an_anchor_that_is_not_known_dead_is_kept_and_the_list_is_not_read(tmp_p
         "item-without-environment",
         "item-without-id",
         "bad-cursor",
+        "zero-cursor",
+        "false-cursor",
+        "has-more-without-cursor",
         "garbled",
     ],
 )

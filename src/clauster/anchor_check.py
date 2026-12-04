@@ -92,7 +92,9 @@ class SessionsClient(_AnthropicHTTPClient):
     ) -> None:
         """Bind to credentials. With no transport, each request gets its own short timeout."""
         super().__init__(credentials, transport=transport, base=base)
-        self._fixed_transport = transport
+        # No stored default: the inherited 30 s transport must never run under the spawn
+        # lock, so without a test transport each request builds its own (see _get).
+        self._transport: Transport | None = transport  # type: ignore[assignment]
         self._clock = clock
         self._deadline = clock() + _BUDGET_SECONDS
 
@@ -109,9 +111,7 @@ class SessionsClient(_AnthropicHTTPClient):
         remaining = self._deadline - self._clock()
         if remaining <= 0:
             return None
-        transport = self._fixed_transport or https_transport(
-            timeout=min(_TIMEOUT_SECONDS, remaining)
-        )
+        transport = self._transport or https_transport(timeout=min(_TIMEOUT_SECONDS, remaining))
         try:
             status, raw = transport("GET", self._base + path, self._headers(), None)
         except _REQUEST_ERRORS:
@@ -149,6 +149,12 @@ class SessionsClient(_AnthropicHTTPClient):
         not know keeps the pointer, and so does the anchor itself if the list shows it open.
         ``None`` means the list could not be read to its end, or an item has a shape this
         code does not know.
+
+        Paging, as seen live on 2026-12-04: a page that has more after it carries a string
+        ``next_cursor`` (passed back as ``cursor``) and a ``resume_token``. The last page has
+        no ``next_cursor`` key. Only an absent, ``None`` or empty ``next_cursor`` ends the
+        list. Any other non-string value, or a truthy ``has_more`` with no cursor, is a
+        shape this code does not know and keeps the pointer.
         """
         cursor = ""
         for _ in range(_MAX_PAGES):
@@ -168,9 +174,9 @@ class SessionsClient(_AnthropicHTTPClient):
                     return None
                 if env == environment_id and session.get("status") != "archived":
                     return True
-            cursor = body.get("next_cursor") or ""
-            if not cursor:
-                return False
+            cursor = body.get("next_cursor")
+            if cursor is None or cursor == "":
+                return None if body.get("has_more") else False
             if not isinstance(cursor, str):
                 return None
         return None
