@@ -48,7 +48,7 @@ from .config import (
     ResumeMode,
     SpawnMode,
 )
-from .discovery import resolve_paths
+from .discovery import is_valid_project_name, resolve_paths
 from .field_decode import (
     _pointer_start_ticks,
     _row_float,
@@ -1859,6 +1859,9 @@ class Rediscovery:
         from .runner import AdoptionUnavailable, InstanceStillLive, UnknownProject
 
         # A hung folder is refused before the spawn lock, not queued behind it (TASK-610).
+        # The name comes from the URL, so validate it before that bounded walk.
+        if not is_valid_project_name(name):
+            raise UnknownProject(f"invalid project name: {name!r}")
         self._registry._refuse_hung_folder(name)
         async with self._registry._spawn_lock_for(name), self._registry._bridge_flock(name):
             if self._get_instance_for_project(name) is not None:

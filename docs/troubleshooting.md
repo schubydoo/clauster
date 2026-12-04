@@ -516,6 +516,8 @@ The same bound applies to these cases:
   same message. So Clauster cannot stop a bridge in that folder until the folder
   answers. The dashboard and the other projects keep working. If `projects_root`
   itself hangs, these actions fail for every project, at once after the first wait.
+  On some FUSE mounts, a lookup that waits in one folder also holds the lookups of the
+  other folders in the same directory, so those projects hang and fail the same way.
 - A live standard bridge that Clauster does not manage can run in a folder that does
   not answer. A standard **Start** or **Resume** and an **Adopt** for that project
   then fail with `did not answer (a hung mount?); try again when it answers`.

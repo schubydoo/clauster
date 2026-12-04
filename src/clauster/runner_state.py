@@ -354,10 +354,12 @@ class RunnerState:
 
         Raises :class:`~clauster.runner.BridgeFolderUnanswered` when the folder does not
         answer within discovery's probe bound. It runs on the event loop, like the other
-        bounded path checks (TASK-602): a newly hung folder holds the loop for one bound
-        once, and after that it is in the stuck record and costs nothing. So it never
-        waits for a default-executor thread. ``None`` (a name with a NUL byte) leaves the
-        key to :func:`atomicio.cross_process_lock`, which treats it as before.
+        bounded path checks (TASK-602): a newly hung folder holds the loop for at most two
+        bounds once (the parent, then the folder), and after that it is in the stuck record
+        and costs nothing. So it never waits for a default-executor thread. The callers that
+        take a name from a request (spawn, adopt) validate it first, so this never walks a
+        path outside projects_root. ``None`` (a name with a NUL byte) leaves the key to
+        :func:`atomicio.cross_process_lock`, which treats it as before.
         """
         target = (self._config.projects_root / name).expanduser()
         try:

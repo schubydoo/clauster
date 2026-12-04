@@ -25,7 +25,7 @@ from clauster import discovery as disc
 from clauster import runner_state
 from clauster.app import create_app
 from clauster.models import InstanceStatus, RemoteControlInstance
-from clauster.runner import BridgeFolderUnanswered, SessionRunner
+from clauster.runner import BridgeFolderUnanswered, SessionRunner, UnknownProject
 from test_discovery import _HOLD_TIMEOUT, _PROBE_THREAD, _fresh_prober
 
 RUNNING_ID = "aaaa0000-1111-2222-3333-444444444444"
@@ -325,6 +325,23 @@ def test_a_name_with_a_nul_byte_is_not_a_hang(runner_config):
     runner = SessionRunner(config, claude_json=claude_json)
     runner._registry._refuse_hung_folder("ab\x00cd")
     assert runner._registry._folder_key("ab\x00cd") is None
+
+
+@pytest.mark.parametrize("name", ["/mnt/hung/a/x", "..", "a/../../b", "ab\x00cd", ""])
+async def test_a_request_name_is_validated_before_any_walk(runner_config, monkeypatch, name):
+    # Spawn and adopt take the name from the request. An absolute or ``..`` name must not
+    # walk a folder outside projects_root on the event loop: it is the old 404, at once.
+    walked: list[Path] = []
+    monkeypatch.setattr(runner_state, "bounded_realpath", lambda path: walked.append(path))
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    with pytest.raises(UnknownProject, match="invalid project name"):
+        await runner.spawn(name)
+    with pytest.raises(UnknownProject, match="invalid project name"):
+        await runner.adopt(name)
+    with pytest.raises(UnknownProject, match="invalid project name"):
+        await runner.trust_project(name)  # the resolver's own check still guards trust
+    assert walked == []
 
 
 def test_the_lifecycle_routes_answer_409_for_a_hung_folder(runner_config, monkeypatch):
