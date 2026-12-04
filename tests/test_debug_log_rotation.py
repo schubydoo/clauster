@@ -137,7 +137,8 @@ def test_a_failed_copy_costs_no_older_copy_and_no_cut(tmp_path, small_head, monk
     path.write_bytes(_START)
     for n in (1, 2):
         _copy(path, n).write_bytes(b"good %d\n" % n)
-    _copy(path, 0).write_bytes(b"left by a crash mid-copy\n")
+    part = bridge_launch.partial_copy_path(path)
+    part.write_bytes(b"left by a crash mid-copy\n")
     _fill(path, b"x")
     before = path.read_bytes()
 
@@ -152,7 +153,38 @@ def test_a_failed_copy_costs_no_older_copy_and_no_cut(tmp_path, small_head, monk
     assert _copy(path, 1).read_bytes() == b"good 1\n"
     assert _copy(path, 2).read_bytes() == b"good 2\n"
     assert not _copy(path, 0).exists()
+    assert not part.exists()  # a partial copy is the only kind a rotation deletes
     assert path.read_bytes() == before
+
+
+def test_a_failed_move_after_the_cut_keeps_the_copy_for_the_next_rotation(
+    tmp_path, small_head, monkeypatch
+):
+    # After the cut, the cut output is only in copy 0. A move that fails then (a Windows
+    # sharing violation on copy 1) must leave it, and the next rotation moves it in.
+    path = tmp_path / "a-1-1.log"
+    path.write_bytes(_START)
+    _copy(path, 1).write_bytes(b"good 1\n")
+    _fill(path, b"ROUND-1")
+    real_replace = bridge_launch.os.replace
+
+    def busy(src, dst):
+        if Path(dst) == _copy(path, 2):
+            raise PermissionError("copy 1 is open in another process")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(bridge_launch.os, "replace", busy)
+    with pytest.raises(PermissionError):
+        _rotate(path, keep=3)
+    assert b"ROUND-1" in _copy(path, 0).read_bytes()  # complete, and kept
+    assert path.stat().st_size < _copy(path, 0).stat().st_size  # the live log was cut
+    monkeypatch.setattr(bridge_launch.os, "replace", real_replace)
+    _fill(path, b"ROUND-2")
+    assert _rotate(path, keep=3) is True
+    assert b"ROUND-2" in _copy(path, 1).read_bytes()
+    assert b"ROUND-1" in _copy(path, 2).read_bytes()
+    assert _copy(path, 3).read_bytes() == b"good 1\n"
+    assert not _copy(path, 0).exists()
 
 
 def test_the_raw_log_rotates_into_raw_copies(tmp_path, small_head):
@@ -213,6 +245,8 @@ def test_the_kept_head_covers_what_the_log_socket_reads_for_its_masks(tmp_path):
         ("app-1700-3.1.log", "app-1700-3"),
         ("app-1700-3.12.log", "app-1700-3"),
         ("app-1700-3.raw.2.log", "app-1700-3"),
+        ("app-1700-3.part.log", "app-1700-3"),  # a copy in progress
+        ("app-1700-3.raw.part.log", "app-1700-3"),
         ("my-app-1700-3.1.log", "my-app-1700-3"),
         ("app-1700-3.log", "app-1700-3"),
         ("app-1700-3.raw.log", "app-1700-3"),
@@ -397,7 +431,7 @@ def test_the_copy_refuses_a_symlink_planted_after_the_unlink(tmp_path, small_hea
 
     def unlink_then_plant(self, missing_ok=False):
         real_unlink(self, missing_ok=missing_ok)
-        if self.name == "a-1-1.0.log" and not self.is_symlink():
+        if self.name == "a-1-1.part.log" and not self.is_symlink():
             self.symlink_to(target)
 
     monkeypatch.setattr(Path, "unlink", unlink_then_plant)

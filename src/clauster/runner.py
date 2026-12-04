@@ -1920,9 +1920,10 @@ class SessionRunner:
         ".log",
     )
     # A rotated copy of the debug log (TASK-599, `bridge_launch.rotated_log_path`):
-    # `<stem>.<n>.log`, or `<stem>.raw.<n>.log` when on-disk redaction rotates the raw log.
-    # Anchored on the `-<ms>-<seq>` stem shape, so retention prunes the copies with their set.
-    _ROTATED_LOG_RE = re.compile(r"(.+-\d+-\d+)(?:\.raw)?\.\d+\.log")
+    # `<stem>.<n>.log`, or `<stem>.raw.<n>.log` when on-disk redaction rotates the raw log, and
+    # a copy in progress (`bridge_launch.partial_copy_path`, `.part` in place of `<n>`).
+    # Anchored on the `-<ms>-<seq>` stem shape, so retention handles them with their set.
+    _ROTATED_LOG_RE = re.compile(r"(.+-\d+-\d+)(?:\.raw)?\.(?:\d+|part)\.log")
 
     @classmethod
     def _log_set_key(cls, filename: str) -> str:

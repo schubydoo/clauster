@@ -218,54 +218,79 @@ def _rotation_cut(head: bytes) -> int:
     return at
 
 
+def partial_copy_path(path: Path) -> Path:
+    """Return the name a rotation copies ``path`` to before the copy is complete."""
+    return path.with_name(f"{path.stem}.part{path.suffix}")
+
+
+def _shift_in(path: Path, keep_rotated: int) -> None:
+    """Make copy ``0`` of ``path`` its copy ``1``, and keep at most ``keep_rotated`` copies.
+
+    Each copy ``n`` moves to ``n + 1``, after the copies that would pass ``keep_rotated`` are
+    deleted. ``keep_rotated`` must be at least ``1``.
+    """
+    _drop_rotated_above(path, keep_rotated - 1)
+    for n in range(keep_rotated - 1, -1, -1):
+        try:
+            os.replace(rotated_log_path(path, n), rotated_log_path(path, n + 1))
+        except FileNotFoundError:
+            continue
+
+
 def rotate_debug_log(path: Path, *, max_bytes: int, keep_rotated: int) -> bool:
     """Rotate a bridge debug log over ``max_bytes``, and return whether it did (TASK-599).
 
-    Copies the whole file to a new ``0600`` copy (it is the verbatim log) and cuts the live
-    file back to its first full lines up to :data:`DEBUG_LOG_KEEP_HEAD_BYTES`, or the lines
-    before an earlier note, then moves each older copy ``n`` to ``n + 1``, deletes the copies
-    that would pass ``keep_rotated``, names the new copy ``<stem>.1.log``, and adds a note.
-    ``keep_rotated`` of ``0`` keeps no copy and only cuts. Older copies move only after the
-    copy and the cut both worked, so a failure (a full disk, a refused cut) costs none of them.
+    Copies the whole file to a new ``0600`` copy (it is the verbatim log), first under
+    :func:`partial_copy_path` and then, once complete, as copy ``<stem>.0.log``. Then cuts the
+    live file back to its first full lines up to :data:`DEBUG_LOG_KEEP_HEAD_BYTES`, or the
+    lines before an earlier note, moves each copy ``n`` to ``n + 1`` (so the new copy is
+    ``<stem>.1.log``), deletes the copies that would pass ``keep_rotated``, and adds a note.
+    ``keep_rotated`` of ``0`` keeps no copy and only cuts.
+
+    No failure costs output that ``keep_rotated`` keeps. A failed copy or cut leaves the live
+    log whole and moves no older copy: the partial copy, or the copy the cut did not happen
+    for, is deleted. A failed move after the cut leaves the complete copy ``0``, which the next
+    rotation moves in first. Only a partial copy is ever deleted as one.
 
     The live file keeps its inode, so it stays ``0600``. A cut in place works because the
     ``claude`` CLI opens its ``--debug-file`` with ``O_APPEND`` for each write (claude 2.1.336,
     measured with strace), so the bridge writes after the note. A line it writes between the
     end of the copy and the cut is lost. Raises :class:`DebugLogNotAppended` when the log
-    shows that its writer does not append, ``OSError`` when a file cannot be read, copied or
-    cut, and ``FileNotFoundError`` for a missing log.
+    shows that its writer does not append, ``OSError`` when a file cannot be read, copied, cut
+    or moved, and ``FileNotFoundError`` for a missing log.
     """
     if path.stat().st_size <= max_bytes:
         return False
-    new = rotated_log_path(path, 0)  # the copy in progress: in the spawn set
+    copy0 = rotated_log_path(path, 0)
+    if keep_rotated and copy0.exists():
+        _shift_in(path, keep_rotated)  # a complete copy that a failed move left behind
+    part = partial_copy_path(path)
+    # O_EXCL after the unlink refuses a file or symlink that appears in between.
+    part.unlink(missing_ok=True)
     with path.open("rb") as src:
         head = src.read(DEBUG_LOG_KEEP_HEAD_BYTES + _NOTE_SLACK)
         keep = _rotation_cut(head)
         if keep_rotated:
-            # O_EXCL after the unlink refuses a file or symlink that appears in between.
-            new.unlink(missing_ok=True)
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
             try:
-                with os.fdopen(os.open(new, flags, 0o600), "wb") as dst:
+                with os.fdopen(os.open(part, flags, 0o600), "wb") as dst:
                     src.seek(0)
                     shutil.copyfileobj(src, dst)
             except BaseException:
-                new.unlink(missing_ok=True)
+                part.unlink(missing_ok=True)
                 raise
+    if keep_rotated:
+        os.replace(part, copy0)
     try:
         os.truncate(path, keep)
     except BaseException:
-        new.unlink(missing_ok=True)
+        # The live log still holds all of it: this copy would only duplicate it later.
+        copy0.unlink(missing_ok=True)
         raise
-    # Copy n moves to n + 1, so a copy at `keep_rotated` or above would pass the limit.
-    _drop_rotated_above(path, keep_rotated - 1)
-    for n in range(keep_rotated - 1, 0, -1):
-        try:
-            os.replace(rotated_log_path(path, n), rotated_log_path(path, n + 1))
-        except FileNotFoundError:
-            continue
     if keep_rotated:
-        os.replace(new, rotated_log_path(path, 1))
+        _shift_in(path, keep_rotated)
+    else:
+        _drop_rotated_above(path, -1)
     where = (
         f"was moved to {rotated_log_path(path, 1).name}, which a later rotation renumbers"
         if keep_rotated
