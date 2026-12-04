@@ -327,17 +327,46 @@ def find_ghosts(
     live = {_norm(d) for d in live_directories}
     ghosts: list[Environment] = []
     for env in environments:
-        if env.is_cloud or not env.is_bridge:
-            continue
-        directory = env.config.directory
-        if not directory:
-            continue  # unattributable -> leave it alone
-        normalized = _norm(directory)
+        normalized = _bridge_directory(env)
+        if normalized is None:
+            continue  # cloud, not a bridge, or no directory -> leave it alone
         if not Path(normalized).is_relative_to(root):
             continue  # another instance's / another user's tree -> not ours to reap
         if normalized not in live:
             ghosts.append(env)
     return ghosts
+
+
+def count_out_of_scope(environments: list[Environment], *, projects_root: Path | None) -> int:
+    """Count the bridge environments :func:`find_ghosts` skips as outside ``projects_root``.
+
+    The environment list is account-wide, so a bare total cannot tell an operator
+    how many environments this instance deliberately left alone. This is that
+    number: bridge environments with a directory that is not inside
+    ``projects_root``. Cloud, non-bridge and directory-less environments are not
+    counted — they are skipped for other reasons. A ``projects_root`` of ``None``
+    puts every such bridge environment out of scope, as :func:`find_ghosts` reaps none.
+    """
+    root = None if projects_root is None else Path(_norm(str(projects_root)))
+    count = 0
+    for env in environments:
+        normalized = _bridge_directory(env)
+        if normalized is None:
+            continue
+        if root is None or not Path(normalized).is_relative_to(root):
+            count += 1
+    return count
+
+
+def _bridge_directory(env: Environment) -> str | None:
+    """Return the normalized directory of an attributable bridge env, else ``None``.
+
+    Cloud environments, non-bridge environments and bridges without a directory
+    are never attributable to a projects tree, so they all map to ``None``.
+    """
+    if env.is_cloud or not env.is_bridge or not env.config.directory:
+        return None
+    return _norm(env.config.directory)
 
 
 def _norm(directory: str) -> str:

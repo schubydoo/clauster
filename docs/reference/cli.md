@@ -121,6 +121,16 @@ left alone, so running the reaper on one instance (say a dev instance on its own
 `projects_root` is *different*. If you have several instances, run the reaper on
 each to clean up all of them.
 
+The reaper reports how many environments it left alone for this reason. The
+summary line counts the bridge environments whose directory is outside
+`projects_root`, for example
+`clauster: 12 env(s), 1 live dir(s), 2 ghost(s), 8 outside projects_root (not considered)`.
+The first number is account-wide, so it includes those 8. The dashboard's reaper
+panel shows the same count ("8 environments outside this instance's
+projects_root were not considered"), and `GET /api/environments/ghosts` returns
+it as `out_of_scope` next to the account-wide `total`. The cloud `Default`, other
+environment types, and a bridge without a directory are not in this count.
+
 !!! warning "Instances that share a `projects_root` are not separated by this"
     The scope check distinguishes instances by directory, so two instances
     pointed at the *same* `projects_root` can still see each other's bridges as

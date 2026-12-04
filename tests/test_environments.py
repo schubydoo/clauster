@@ -18,6 +18,7 @@ from clauster.environments import (
     Environment,
     EnvironmentsAPIError,
     EnvironmentsClient,
+    count_out_of_scope,
     find_ghosts,
     load_credentials,
 )
@@ -242,6 +243,9 @@ def test_find_ghosts_containment_survives_symlinked_root(tmp_path):
         pytest.skip("symlinks unavailable on this platform/account")
     envs = [_env("env_via_link", "bridge", str(link / "proj"))]
     assert [g.id for g in find_ghosts(envs, set(), projects_root=real)] == ["env_via_link"]
+    # The out-of-scope count resolves the same way, so it must not drift from the gate.
+    assert count_out_of_scope(envs, projects_root=real) == 0
+    assert count_out_of_scope(envs, projects_root=link) == 0
 
 
 def test_find_ghosts_without_projects_root_reaps_nothing_and_says_so(caplog):
@@ -259,6 +263,49 @@ def test_find_ghosts_without_projects_root_stays_quiet_when_nothing_was_at_risk(
     with caplog.at_level("WARNING", logger="clauster.environments"):
         assert find_ghosts([_env("env_cloud", "cloud", "/b")], set(), projects_root=None) == []
     assert caplog.text == ""
+
+
+# ----- count_out_of_scope (TASK-298) ----------------------------------
+
+
+def test_count_out_of_scope_counts_only_bridges_outside_the_root(tmp_path):
+    # The account-wide env list mixes this instance's tree with others'. Only a bridge
+    # with a directory outside projects_root counts: cloud, non-bridge and no-dir envs
+    # are skipped for other reasons and must not inflate the number.
+    mine, sibling, theirs = tmp_path / "projects", tmp_path / "projects-old", tmp_path / "x"
+    for d in (mine / "a", sibling / "b", theirs / "c"):
+        d.mkdir(parents=True)
+    envs = [
+        _env("env_mine", "bridge", str(mine / "a")),  # in scope
+        _env("env_root", "bridge", str(mine)),  # the root itself is in scope
+        _env("env_sibling", "bridge", str(sibling / "b")),  # prefix-only match: OUT
+        _env("env_theirs", "bridge", str(theirs / "c")),  # OUT
+        _env("env_cloud", "cloud", str(theirs / "c")),  # never counted
+        _env("env_nodir", "bridge", None),  # unattributable, not "out of scope"
+        _env("env_other", "other", str(theirs / "c")),  # not a bridge
+    ]
+    assert count_out_of_scope(envs, projects_root=mine) == 2
+
+
+def test_count_out_of_scope_and_find_ghosts_partition_the_bridges(tmp_path):
+    # With an empty live set every in-scope bridge is a ghost, so ghosts + out_of_scope
+    # must account for every attributable bridge: the two share one containment rule.
+    mine, theirs = tmp_path / "mine", tmp_path / "theirs"
+    (mine / "a").mkdir(parents=True)
+    (theirs / "b").mkdir(parents=True)
+    envs = [
+        _env("env_a", "bridge", str(mine / "a")),
+        _env("env_b", "bridge", str(theirs / "b")),
+        _env("env_c", "bridge", str(theirs)),
+    ]
+    ghosts = find_ghosts(envs, set(), projects_root=mine)
+    assert len(ghosts) + count_out_of_scope(envs, projects_root=mine) == len(envs)
+
+
+def test_count_out_of_scope_without_projects_root_counts_every_bridge():
+    # No root means find_ghosts considers nothing, so every attributable bridge is out.
+    envs = [_env("env_a", "bridge", "/a"), _env("env_cloud", "cloud", "/b")]
+    assert count_out_of_scope(envs, projects_root=None) == 1
 
 
 # ----- client (mock transport) -----------------------------------------
@@ -564,6 +611,36 @@ def test_cli_reap_no_ghosts(write_config, tmp_path, projects_root, monkeypatch, 
     monkeypatch.setattr(environments, "live_bridge_directories", lambda b, pr: {live})
     rc = cli.main(["reap-environments", "-c", _cfg(write_config, tmp_path)])
     assert rc == 0 and "0 ghost" in capsys.readouterr().err
+
+
+def test_cli_reap_line_reports_out_of_scope(
+    write_config, tmp_path, projects_root, monkeypatch, capsys
+):
+    # TASK-298: the env count is account-wide, so the summary line must also say how
+    # many of those sat outside this instance's projects_root and were not considered.
+    # projects_root IS tmp_path, so "outside" must be a sibling (never created).
+    outside = tmp_path.parent / f"{tmp_path.name}-elsewhere"
+    _patch_creds(monkeypatch)
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def list_environments(self):
+            return [
+                _dead_env(projects_root),
+                _env("env_other1", "bridge", str(outside / "one")),
+                _env("env_other2", "bridge", str(outside / "two")),
+                _env("env_default", "cloud"),
+            ]
+
+    monkeypatch.setattr(environments, "EnvironmentsClient", FakeClient)
+    monkeypatch.setattr(environments, "live_bridge_directories", lambda b, pr: set())
+    rc = cli.main(["reap-environments", "-c", _cfg(write_config, tmp_path)])
+    err = capsys.readouterr().err
+    assert rc == 0
+    assert "4 env(s), 0 live dir(s), 1 ghost(s), 2 outside projects_root" in err
+    assert "env_other1" not in err and "env_other2" not in err  # listed only as a count
 
 
 def test_cli_reap_archive_failure_exit_1(write_config, tmp_path, projects_root, monkeypatch):
