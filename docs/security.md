@@ -100,7 +100,9 @@ Failed logins are rate-limited in two layers, returning **`429` with a
   out (one attacker DoS-ing all users). In that shared-IP case the per-key lock is
   skipped; instead, once failures across all clients cross a ceiling, attempts must
   wait an exponentially-growing interval (capped). A flood degrades to a delay, not
-  a blanket lockout a legitimate user can never get past.
+  a blanket lockout a legitimate user can never get past. A client IP from an
+  `auth.trusted_proxies` peer gets both layers: its own per-key lock, and its
+  failures count toward this ceiling. A direct client never meets this ceiling.
 
 !!! warning "In-process only — not an account-security boundary"
     The throttle counters live in memory: they **reset on restart** and are **not

@@ -205,8 +205,10 @@ takes the right-most entry that is not itself in the list, because each proxy
 appends the address that it saw. Then:
 
 - The login throttle locks each client separately. An IPv6 client is locked by
-  its /64, because one host usually holds the whole /64. Without this key, a
-  peer in `reverse_proxy.trusted_ips` gets only the shared global backoff.
+  its /64, because one host usually holds the whole /64. Each failure also
+  counts toward the shared global backoff, so a client that changes its address
+  on each attempt still meets that limit. Without this key, a peer in
+  `reverse_proxy.trusted_ips` gets only the shared global backoff.
 - The server log shows the client as `<client> via <proxy-ip:port>`. This
   applies to the HTTP access lines and the WebSocket handshake lines. The 500
   line for an unexpected server error still shows only the proxy.
@@ -224,8 +226,9 @@ the list changes nothing.
 !!! warning "Only list a proxy that is the sole route to clauster"
     Anything that can connect to clauster from a listed address can send its
     own `X-Forwarded-For`. If you list `127.0.0.1`, that is every process on
-    the host. A forger can try passwords under a new key each time, lock out
-    another client by naming that client's IP, and put any IP in the log. List
+    the host. A forger can try passwords under a new key each time (only the
+    global backoff then limits it), lock out another client by naming that
+    client's IP, and put any IP in the log. List
     only proxies that are the sole route to clauster and that append the
     address they see. Do not list a wide range such as `0.0.0.0/0`. If a CDN or
     a second proxy is in front, list every hop. An unlisted hop becomes the
@@ -278,7 +281,7 @@ the header-only `forward_auth` modes) — clauster refuses to start without it.
 The login rate-limiter never keys on the bare header: a forged-username flood from
 a trusted IP collapses to the shared-IP global backoff (or, when the peer is also
 in `auth.trusted_proxies` and reports a usable client IP, to that client's own
-lock), so it can't mint a fresh per-user login budget.
+lock plus the global backoff), so it can't mint a fresh per-user login budget.
 
 !!! warning "Proxy identity is admission, not access control"
     Clauster reads `user_header` only to authenticate the request. The identity

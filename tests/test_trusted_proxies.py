@@ -153,32 +153,36 @@ def _request(peer: str, *, xff: str | list[str] | None = None, headers=None) -> 
 def test_throttle_key_untrusted_peer_ignores_forged_header(runner_config):
     config, _ = runner_config
     config.auth.trusted_proxies = [PROXY]
-    assert _throttle_key(config, _request(OUTSIDER, xff="203.0.113.5")) == (OUTSIDER, False)
+    assert _throttle_key(config, _request(OUTSIDER, xff="203.0.113.5")) == (OUTSIDER, False, False)
 
 
 def test_throttle_key_trusted_proxy_keys_per_client(runner_config):
     config, _ = runner_config
     config.auth.trusted_proxies = [PROXY]
-    assert _throttle_key(config, _request(PROXY, xff="203.0.113.5")) == ("203.0.113.5", False)
+    assert _throttle_key(config, _request(PROXY, xff="203.0.113.5")) == (
+        "203.0.113.5",
+        False,
+        True,
+    )
 
 
 def test_throttle_key_trusted_proxy_without_usable_header_is_shared(runner_config):
     # Every client behind the proxy would share its IP, so no per-key lock on it.
     config, _ = runner_config
     config.auth.trusted_proxies = [PROXY]
-    assert _throttle_key(config, _request(PROXY)) == (PROXY, True)
-    assert _throttle_key(config, _request(PROXY, xff="garbage")) == (PROXY, True)
-    assert _throttle_key(config, _request(PROXY, xff=PROXY)) == (PROXY, True)
+    assert _throttle_key(config, _request(PROXY)) == (PROXY, True, True)
+    assert _throttle_key(config, _request(PROXY, xff="garbage")) == (PROXY, True, True)
+    assert _throttle_key(config, _request(PROXY, xff=PROXY)) == (PROXY, True, True)
 
 
 def test_throttle_key_unchanged_without_trusted_proxies(runner_config):
     config, _ = runner_config
-    assert _throttle_key(config, _request(PROXY, xff="203.0.113.5")) == (PROXY, False)
+    assert _throttle_key(config, _request(PROXY, xff="203.0.113.5")) == (PROXY, False, False)
     config.auth.reverse_proxy.enabled = True
     config.auth.reverse_proxy.trusted_ips = [PROXY]
     config.auth.reverse_proxy.shared_secret = "proxy-secret"
     # TASK-42 behaviour stays: a reverse_proxy peer with no verified user is shared.
-    assert _throttle_key(config, _request(PROXY, xff="203.0.113.5")) == (PROXY, True)
+    assert _throttle_key(config, _request(PROXY, xff="203.0.113.5")) == (PROXY, True, True)
 
 
 def test_throttle_key_reverse_proxy_peer_uses_forwarded_client(runner_config):
@@ -189,7 +193,11 @@ def test_throttle_key_reverse_proxy_peer_uses_forwarded_client(runner_config):
     config.auth.reverse_proxy.trusted_ips = [PROXY]
     config.auth.reverse_proxy.shared_secret = "proxy-secret"
     config.auth.trusted_proxies = [PROXY]
-    assert _throttle_key(config, _request(PROXY, xff="203.0.113.5")) == ("203.0.113.5", False)
+    assert _throttle_key(config, _request(PROXY, xff="203.0.113.5")) == (
+        "203.0.113.5",
+        False,
+        True,
+    )
 
 
 def test_throttle_key_forwarded_ipv6_client_keys_on_its_64(runner_config):
@@ -199,13 +207,17 @@ def test_throttle_key_forwarded_ipv6_client_keys_on_its_64(runner_config):
     config, _ = runner_config
     config.auth.trusted_proxies = [PROXY]
     for xff in ("2001:db8:1:2::5", "2001:db8:1:2:ffff::9"):
-        assert _throttle_key(config, _request(PROXY, xff=xff)) == ("2001:db8:1:2::/64", False)
+        assert _throttle_key(config, _request(PROXY, xff=xff)) == (
+            "2001:db8:1:2::/64",
+            False,
+            True,
+        )
     assert _throttle_key(config, _request(PROXY, xff="2001:db8:1:3::5"))[0] == "2001:db8:1:3::/64"
     config.auth.reverse_proxy.enabled = True
     config.auth.reverse_proxy.trusted_ips = [PROXY]
     config.auth.reverse_proxy.shared_secret = "proxy-secret"
     key = _throttle_key(config, _request(PROXY, xff="2001:db8:1:2::77"))
-    assert key == ("2001:db8:1:2::/64", False)
+    assert key == ("2001:db8:1:2::/64", False, True)
 
 
 def test_ipv6_client_cannot_rotate_past_its_lock(runner_config):
@@ -224,7 +236,7 @@ def test_throttle_key_hmac_user_still_wins(runner_config):
     config.auth.trusted_proxies = [PROXY]
     sig = _proxy_header("proxy-secret", "alice", "POST", "/login", int(time.time()))
     req = _request(PROXY, xff="203.0.113.5", headers={"Remote-User": "alice", "X-Proxy-Auth": sig})
-    assert _throttle_key(config, req) == ("proxy-user:alice", False)
+    assert _throttle_key(config, req) == ("proxy-user:alice", False, False)
 
 
 def _client(runner_config, peer: str, *, trusted_proxies: list[str]) -> TestClient:
@@ -272,6 +284,85 @@ def test_trusted_proxy_throttles_each_client_separately(runner_config):
     # A client cannot escape its lock by prepending a forged entry: the proxy appends the
     # real address on the right, and that is the one keyed.
     assert _fail_login(client, xff="198.51.100.99, 203.0.113.5") == 429
+
+
+def test_rotating_forwarded_ips_still_hit_the_global_backoff(runner_config):
+    # Each attempt arrives from a NEW forwarded IPv4 address, so no per-client key ever
+    # reaches its own lock. The failures must still feed the global ceiling that all proxied
+    # traffic hit before TASK-594 (default ceiling 20), or address rotation is unlimited.
+    client = _client(runner_config, PROXY, trusted_proxies=[PROXY])
+    codes = [_fail_login(client, xff=f"203.0.{i // 250}.{i % 250 + 1}") for i in range(60)]
+    assert 429 in codes, "rotating forwarded IPs evaded the global backoff"
+    assert codes.index(429) > 20  # not a per-key lock: each key failed at most once
+
+
+def test_reauth_rotating_forwarded_ips_still_hit_the_global_backoff(runner_config):
+    # The Tier-B step-up check shares the throttle: a stolen session behind the proxy must
+    # not get an unlimited password budget by rotating X-Forwarded-For either.
+    client = _client(runner_config, PROXY, trusted_proxies=[PROXY])
+    ok = client.post(
+        "/login",
+        data={"password": PASSWORD},
+        headers={"origin": ORIGIN, "X-Forwarded-For": "203.0.113.1"},
+        follow_redirects=False,
+    )
+    assert ok.status_code == 303
+    codes = [
+        client.post(
+            "/api/reauth",
+            json={"password": "wrong"},
+            headers={"origin": ORIGIN, "X-Forwarded-For": f"198.18.{i // 250}.{i % 250 + 1}"},
+        ).status_code
+        for i in range(60)
+    ]
+    assert 429 in codes, "rotating forwarded IPs evaded the global backoff on reauth"
+    assert codes.index(429) > 20
+
+
+def test_rotating_ipv6_64s_still_hit_the_global_backoff(runner_config):
+    # The /64 key stops rotation inside one /64; this covers an attacker with many /64s.
+    client = _client(runner_config, PROXY, trusted_proxies=[PROXY])
+    codes = [_fail_login(client, xff=f"2001:db8:{i:x}::1") for i in range(60)]
+    assert 429 in codes
+
+
+def test_forwarded_flood_does_not_429_a_direct_client(runner_config):
+    # The TASK-42 independence still holds: the global ceiling applies to proxied traffic,
+    # never to a distinguishable direct client.
+    client = _client(runner_config, PROXY, trusted_proxies=[PROXY])
+    for i in range(40):
+        _fail_login(client, xff=f"203.0.113.{i + 1}")
+    assert _fail_login(client, xff="203.0.113.250") == 429  # the proxied flood is throttled
+    direct = TestClient(client.app, client=(OUTSIDER, 40000))
+    assert _fail_login(direct) == 401  # a direct peer still gets its own budget
+
+
+def test_throttle_global_backoff_applies_with_the_per_key_lock():
+    t = auth.LoginThrottle(max_failures=3, window_seconds=300, global_ceiling=4)
+    for _ in range(3):
+        t.record_failure("203.0.113.5", global_backoff=True)
+    # Its own per-key lock applies...
+    assert t.allowed("203.0.113.5", global_backoff=True) == (False, 300.0)
+    # ...and every failure also counted toward the global ceiling.
+    assert len(t._global) == 3
+    for i in range(2):
+        t.record_failure(f"203.0.113.{10 + i}", global_backoff=True)
+    allowed, wait = t.allowed("203.0.113.99", global_backoff=True)  # a fresh key
+    assert allowed is False and 0.0 < wait <= 60.0
+    # A direct client (no global_backoff) is still not affected by that ceiling.
+    assert t.allowed("198.51.100.1", global_backoff=False) == (True, 0.0)
+
+
+def test_shared_key_never_hits_a_per_key_lock_on_the_same_string():
+    # With trusted_proxies=[A] and reverse_proxy.trusted_ips=[B], a client behind A can send
+    # X-Forwarded-For: B and fail under the per-key "B". Logins from proxy B itself are
+    # shared on key "B": they must see only the global backoff, never that per-key lock,
+    # or one client locks out everyone behind B (the TASK-42 case).
+    t = auth.LoginThrottle(max_failures=3, window_seconds=300, global_ceiling=100)
+    for _ in range(3):
+        t.record_failure("10.0.0.2", global_backoff=True)
+    assert t.allowed("10.0.0.2", global_backoff=True)[0] is False  # the per-key lock is set
+    assert t.allowed("10.0.0.2", shared=True, global_backoff=True) == (True, 0.0)
 
 
 # ----- every peer_trusted gate stays on the socket peer (AC3) ---------------------------------
