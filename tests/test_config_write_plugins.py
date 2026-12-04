@@ -3964,3 +3964,100 @@ def test_route_marketplaces_offered_cli_error_is_400_with_masked_detail(
     assert resp.status_code == 400
     assert "boom" in resp.json()["detail"]
     assert "sk-live-000" not in resp.json()["detail"]
+
+
+# --- TASK-605: no `claude plugin` spawn over a ~/.claude.json the CLI would rewrite ------
+
+# The real CLI (2.1.336, sandbox HOME) saves ~/.claude.json again on `enable` and
+# `uninstall`, and on every verb when a start-up migration is pending; it wrote `1e400` back
+# as null. Each literal is one Clauster's reader refuses (the TASK-583 set).
+_UNWRITABLE_NUMBERS = ["1e400", "-1e400", "Infinity", "NaN", "1" + "0" * 400]
+
+_ACTION_SCOPES = {
+    "user": {"scope": "user", "confirm": cw.USER_SCOPE_TOKEN},
+    "local": {"scope": "local", "project": "alpha", "confirm": "alpha (local)"},
+    "project": {"scope": "project", "project": "alpha", "confirm": "alpha"},
+}
+
+_ACTIONS = [
+    pytest.param("plugins", {"op": "enable", "plugin": "hello@market"}, id="enable"),
+    pytest.param("plugins", {"op": "disable", "plugin": "hello@market"}, id="disable"),
+    pytest.param(
+        "plugins",
+        {"op": "install", "plugin": "hello@market", "confirm_plugin": "hello@market"},
+        id="install",
+    ),
+    pytest.param("plugins", {"op": "uninstall", "plugin": "hello@market"}, id="uninstall"),
+    pytest.param("plugins", {"op": "update", "plugin": "hello@market"}, id="update"),
+    pytest.param("marketplaces", {"op": "add", "source": "owner/repo"}, id="market-add"),
+    pytest.param("marketplaces", {"op": "remove", "name": "market"}, id="market-remove"),
+    pytest.param("marketplaces", {"op": "update", "name": "market"}, id="market-update"),
+    pytest.param("marketplaces", {"op": "update"}, id="market-update-all"),
+]
+
+
+def _seed_claude_json(literal: str) -> tuple[Path, bytes]:
+    # write_bytes, not write_text: byte-identical must hold on Windows too (no CRLF).
+    claude_json = Path("~/.claude.json").expanduser()
+    raw = b'{\n  "x": ' + literal.encode() + b',\n  "pluginUsage": {}\n}\n'
+    claude_json.write_bytes(raw)
+    return claude_json, raw
+
+
+@pytest.mark.parametrize("literal", _UNWRITABLE_NUMBERS)
+@pytest.mark.parametrize("scope", ["user", "local", "project"])
+@pytest.mark.parametrize(("surface", "action"), _ACTIONS)
+def test_route_action_refuses_a_claude_json_the_cli_would_rewrite(
+    write_config, tmp_path, projects_root, monkeypatch, literal, scope, surface, action
+) -> None:
+    claude_json, raw = _seed_claude_json(literal)
+    argv_log = tmp_path / "argv.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_PLUGIN_ARGV_LOG", str(argv_log))
+    with _client(write_config, tmp_path, _ON) as c:
+        resp = c.post(
+            f"/api/config-write/{surface}/action", json={**_ACTION_SCOPES[scope], **action}
+        )
+    assert resp.status_code == 422, resp.text
+    assert "Clauster did not change it" in resp.json()["detail"]
+    assert not argv_log.exists()  # no `claude plugin` spawn, the update's read included
+    assert claude_json.read_bytes() == raw
+
+
+@pytest.mark.parametrize("surface", ["plugins", "marketplaces"])
+def test_route_action_over_an_unreadable_claude_json_is_400(
+    write_config, tmp_path, projects_root, monkeypatch, surface
+) -> None:
+    # A directory at the path fails the read on every OS: a 400 naming only the file.
+    Path("~/.claude.json").expanduser().mkdir()
+    argv_log = tmp_path / "argv.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_PLUGIN_ARGV_LOG", str(argv_log))
+    action = (
+        {"op": "enable", "plugin": "hello@market"} if surface == "plugins" else {"op": "update"}
+    )
+    with _client(write_config, tmp_path, _ON) as c:
+        resp = c.post(
+            f"/api/config-write/{surface}/action", json={**_ACTION_SCOPES["project"], **action}
+        )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == "cannot read .claude.json: it is unreadable"
+    assert not argv_log.exists()
+
+
+@pytest.mark.parametrize(("surface", "action"), _ACTIONS)
+def test_route_action_with_a_finite_claude_json_reaches_the_cli(
+    write_config, tmp_path, projects_root, monkeypatch, surface, action
+) -> None:
+    # The control: the same file with a number Clauster can write back is not refused.
+    _seed_claude_json("1e300")
+    argv_log = tmp_path / "argv.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_PLUGIN_ARGV_LOG", str(argv_log))
+    monkeypatch.setenv("FAKE_CLAUDE_PLUGIN_LIST_STDOUT", "[]")
+    monkeypatch.setenv("FAKE_CLAUDE_PLUGIN_MARKETPLACE_LIST_STDOUT", "[]")
+    with _client(write_config, tmp_path, _ON) as c:
+        resp = c.post(
+            f"/api/config-write/{surface}/action", json={**_ACTION_SCOPES["user"], **action}
+        )
+    assert resp.status_code == 200, resp.text
+    verbs = [json.loads(line)["argv"] for line in argv_log.read_text().splitlines()]
+    expected = [action["op"]] if surface == "plugins" else ["marketplace", action["op"]]
+    assert any(argv[: len(expected)] == expected for argv in verbs)

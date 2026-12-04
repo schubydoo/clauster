@@ -89,7 +89,9 @@ response" as follows:
   the deliberate trade-off: full editability, zero read-side disclosure, for the
   one subtree that is a real secret store. A mask that no longer lines up with a stored
   value (a renamed ``env`` variable, a helper sent as a mask to a file without one) is
-  refused whole (422) rather than dropped (:func:`_reject_orphan_sentinels`).
+  refused whole (422) rather than dropped (:func:`_reject_orphan_sentinels`). A masked
+  credential that Claude Code sends to ``env.ANTHROPIC_BASE_URL`` is refused (422) when
+  that url changes in the same save (:func:`_reject_masks_beside_moved_base_url`).
 
 This is a **default, not a claimed-final answer** -- the design doc (#772
 scoping, 2026-06-29 §8) explicitly flagged the env-secret tension as needing a
@@ -1196,6 +1198,71 @@ def _reject_masks_beside_moved_urls(
         )
 
 
+#: The ``env`` variable that sets the host Claude Code sends its API requests to, and the
+#: values it sends there: the ``env`` variables that hold a credential or headers (a
+#: claude.ai login token goes as ``Authorization`` when no gateway credential is set), and
+#: the top-level helper whose output goes as ``x-api-key`` and ``Authorization`` (TASK-606).
+_BASE_URL_VAR = "ANTHROPIC_BASE_URL"
+_BASE_URL_ENV_CREDENTIALS = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    }
+)
+_BASE_URL_HELPER = "apiKeyHelper"
+
+
+def _env_value_moved(new: Any, old: Any) -> bool:
+    """Whether an ``env`` value was added, removed, or changed from its stored text.
+
+    ``new`` and ``old`` are the incoming and stored values, :data:`_MISSING` when absent. A
+    value resent as the mask is unchanged.
+    """
+    if new == cw.REDACTION_SENTINEL:
+        return False
+    if new is _MISSING or old is _MISSING:
+        return new is not old
+    return _canonical(new) != _canonical(old)
+
+
+def _reject_masks_beside_moved_base_url(incoming: dict[str, Any], stored: dict[str, Any]) -> None:
+    """Refuse (422) a masked credential kept while ``env.ANTHROPIC_BASE_URL`` changes.
+
+    :func:`_bind_masks_to_urls` binds a mask only to a key named ``url``, and ``env`` is a
+    top-level key, so it never tied ``env.ANTHROPIC_AUTH_TOKEN`` to the base url beside it.
+    Every ``env`` value reads as the mask, so a save that changes the base url and resends
+    the other masks would send the stored credential to the new host (TASK-606, the leak
+    class of TASK-571). The url moved when it was added, removed, or sent as a value other
+    than the mask whose text differs from the stored one (:func:`_env_value_moved`). Then
+    each credential of :data:`_BASE_URL_ENV_CREDENTIALS`, and :data:`_BASE_URL_HELPER`, must
+    not be the mask. Names match without case, because Windows reads environment names
+    that way. Only the one file is compared: a base url or a credential in another scope's
+    file is not seen.
+    """
+    env = incoming.get("env", {})  # a save without `env` removes the base url too
+    if not isinstance(env, dict):  # pragma: no cover - validate_misc_settings refuses it first
+        return
+    held = stored.get("env")
+    held = held if isinstance(held, dict) else {}
+    urls = {name for name in (*env, *held) if name.upper() == _BASE_URL_VAR}
+    if not any(_env_value_moved(env.get(n, _MISSING), held.get(n, _MISSING)) for n in urls):
+        return
+    kept = sorted(
+        f"env.{name}"
+        for name, value in env.items()
+        if name.upper() in _BASE_URL_ENV_CREDENTIALS and value == cw.REDACTION_SENTINEL
+    )
+    if incoming.get(_BASE_URL_HELPER) == cw.REDACTION_SENTINEL:
+        kept.append(_BASE_URL_HELPER)
+    if kept:
+        raise cw.InvalidCandidateError(
+            f"env.{_BASE_URL_VAR}: a url changed, so the masked {', '.join(kept)} cannot be "
+            "kept; type each masked value again, or delete it"
+        )
+
+
 class _UrlIndex:
     """Answer "is this url text under this stored list?" with one walk of the stored value.
 
@@ -1555,6 +1622,7 @@ def _locked_write_misc(
         restored = _restore_marketplace_urls(incoming, stored_misc)
         _reject_orphan_sentinels(restored, stored_misc)
         _reject_masks_beside_moved_urls(restored, stored_misc, raw=raw_misc)
+        _reject_masks_beside_moved_base_url(restored, stored_misc)
         merged_misc = cw.merge_redacted(restored, stored_misc)
         # TASK-491: warn (never refuse) about what Claude Code will not read at `scope`.
         warn_values_not_read(merged_misc, scope)

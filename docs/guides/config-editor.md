@@ -533,13 +533,32 @@ of the file is not such an object, so an `env` mask is not bound to a `url` in
 another key. The marketplace keys keep their own rule, described in
 [Plugins and marketplaces](#plugins-and-marketplaces).
 
+`env.ANTHROPIC_BASE_URL` has a rule of its own. Claude Code sends its API
+requests to that URL, with the values of `env.ANTHROPIC_API_KEY`,
+`env.ANTHROPIC_AUTH_TOKEN`, `env.ANTHROPIC_CUSTOM_HEADERS`,
+`env.CLAUDE_CODE_OAUTH_TOKEN` and the output of `apiKeyHelper`. If you change,
+add or remove `env.ANTHROPIC_BASE_URL` while one of these five still shows
+`********`, the save is refused (`422`, "a url changed") and the file is not
+changed. The message names each masked value. Type each one again, or delete
+it, then save. A save that removes the whole `env` object removes the URL too.
+Clauster compares these `env` names without case, because Windows reads
+environment names that way. Other `env` masks are not bound to the URL.
+
+The rule compares one settings file only. If the URL and the credential are in
+files of two different scopes, a change of the URL keeps the credential in the
+other file. If no gateway credential is set at all, Claude Code sends the
+claude.ai login token of the host to the URL. No mask is involved, so Clauster
+does not refuse that save. Set the URL only to a host that you trust with that
+login.
+
 The rule has these limits:
 
 - Only a key named exactly `url` counts. A mask is not bound to `baseUrl`,
-  `endpoint` or a URL in a list of strings. In `env`, a mask is not bound to a
-  variable such as `ANTHROPIC_BASE_URL`, so if you change that variable, the
-  masked `ANTHROPIC_AUTH_TOKEN` keeps its stored value. Type the token again when
-  you change the URL it is sent to.
+  `endpoint` or a URL in a list of strings. In `env`, only
+  `ANTHROPIC_BASE_URL` counts. A mask is not bound to another URL variable, such
+  as `ANTHROPIC_BEDROCK_BASE_URL`, `ANTHROPIC_FOUNDRY_BASE_URL` or
+  `OTEL_EXPORTER_OTLP_ENDPOINT`. Type a credential again when you change the URL
+  it is sent to.
 - A mask with no `url` on its own path binds to the nearest object or list above
   it that holds one. For example, in `{"p1": {"apiKey": "********"}, "p2": {"url": "..."}}`
   the mask is bound to the whole object, so a change to the `url` of `p2` refuses
@@ -1171,6 +1190,16 @@ The scope rules and the update results below were checked against Claude Code
   runs it. Clauster never passes `-y` or `--accept-command`, so Claude Code
   refuses the install and the tab shows the error. To install such a plugin,
   read the command and run `claude plugin install` from a terminal on the host.
+- **An action is refused when `~/.claude.json` holds a number that Claude Code
+  cannot write back.** Claude Code 2.1.336 saves the whole `~/.claude.json`
+  again on Enable and Uninstall. It does the same on every command when a
+  start-up migration of a new CLI version is pending. It writes a number such
+  as `1e400`, `Infinity` or `NaN` as `null`. So before any plugin or marketplace
+  action, Clauster reads that file. If the file holds such a number, the action
+  is refused (`422`), the file stays byte-identical, and `claude plugin` does
+  not run. If the file cannot be read, the action is refused (`400`). The repair
+  is in [Troubleshooting](../troubleshooting.md#claudejson-exists-but-is-not-a-valid-json-object).
+  The reads of the Plugins tab run `claude plugin` with no such check.
 - **Enable and Disable can refuse a plugin that already has that state.** The
   badge on each row shows the merged state from all scopes. If the plugin is
   already enabled at the scope you chose, Claude Code refuses and names that

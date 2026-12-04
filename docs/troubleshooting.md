@@ -402,6 +402,8 @@ A config-write save of an MCP server to user or local scope fails with the same 
 At any scope, a save or remove of an MCP server that runs the `claude mcp` CLI fails
 with it too, and so does a reset of the project MCP choices. The CLI saves the whole
 `~/.claude.json` again at every scope, and it writes a number such as `1e400` as `null`.
+Every plugin and marketplace action on the Plugins tab fails with it too, before the
+`claude plugin` CLI runs, for the same reason.
 A start without Trust fails with `directory not trusted`, because Clauster reads a file
 it cannot parse as "nothing is trusted".
 
