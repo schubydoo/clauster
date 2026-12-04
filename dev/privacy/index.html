@@ -1410,8 +1410,9 @@
 <h1 id="privacy-data-at-rest">Privacy &amp; data at rest<a class="headerlink" href="#privacy-data-at-rest" title="Permanent link">&para;</a></h1>
 <p>Clauster sends <strong>no telemetry, ever</strong> — there is no analytics, crash reporting,
 or usage beaconing in the code. The only outbound network traffic is the work
-you ask for: cloning a repository, the gated ghost-environment reaper, and the
-<code>claude</code> bridge talking to its first-party API. See
+you ask for: cloning a repository, the gated ghost-environment reaper, the archive step
+of Force restart, the session check before a <em>Server Mode</em> Restart or Resume (see the
+bridge pointer row below), and the <code>claude</code> bridge talking to its first-party API. See
 <a href="../security/">Security</a> for the auth, trust, and redaction model.</p>
 <p>That covers what <em>leaves</em> the host. This page covers what Clauster keeps <strong>on
 disk locally</strong> — every at-rest artifact, what it contains, how long it lives,
@@ -1531,7 +1532,7 @@ configured value if you changed it.</p>
 <tr>
 <td>Bridge pointer</td>
 <td><code>~/.claude/projects/&lt;sanitized-cwd&gt;/bridge-pointer.json</code></td>
-<td>A pointer <code>claude</code> writes linking a directory to its active session and environment. Clauster does not check the session before a start. When a bridge log shows that the session a restart reattached was archived or deleted, Clauster rewrites the file to keep only the environment id and the bridge pid, and saves a <code>bridge-pointer.json.bak</code> copy first.</td>
+<td>A pointer <code>claude</code> writes linking a directory to its active session and environment. Before a Restart or Resume of a <em>Server Mode</em> bridge (also through the MCP <code>resume_session</code> tool), Clauster reads that session from the Anthropic API with your <code>claude</code> login. Only if the session is archived or deleted does it also read your list of sessions. The requests carry your login token, your organization id and the session id. If no other session in the environment is open, Clauster removes the session id from the file, keeps the environment id, the bridge pid and the identity fields, and saves a <code>bridge-pointer.json.bak</code> copy first. A plain start and Force restart do not run this check. Clauster makes the same rewrite when a bridge log shows that the session a restart reattached was archived or deleted.</td>
 <td>Owned by the <code>claude</code> CLI. Clauster does not delete a pointer that has an environment id. For a non-live pointer older than 14 days, it removes the session id and keeps the environment id.</td>
 </tr>
 <tr>
