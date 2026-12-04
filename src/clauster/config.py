@@ -812,15 +812,38 @@ class LogsConfig(BaseModel):
 
     The three ``retention_*`` caps prune whole bridge-log sets on each spawn — distinct
     from ``bridge_log_max_size_mb`` / ``keep_rotated``, which size the rotation of a
-    single live log. ``redact_session_url`` and ``strip_ansi_in_stream`` govern what
-    reaches the WebSocket (and, for the former, the on-disk log too).
+    single live log (``bridge_launch.rotate_debug_log``), and from
+    ``stderr_log_max_size_mb``, which caps a standard bridge's ``.stderr.log``
+    (``bridge_launch.trim_capture_log``). ``redact_session_url`` and
+    ``strip_ansi_in_stream`` govern what reaches the WebSocket (and, for the former, the
+    on-disk log too).
     """
 
     bridge_log_max_size_mb: int = Field(
-        default=10, ge=1, description="Per-bridge debug-log rotation size (≥1 MB)."
+        default=10,
+        ge=1,
+        description="Rotation size of a running bridge's debug log, in MB (≥1). When the "
+        "log `<stem>.log` passes it, Clauster copies it to `<stem>.1.log` and cuts the live "
+        "log back to its first 256 KiB of lines (the startup lines that name the session) "
+        "plus a note. Checked on each poll, so the log can pass the size by one poll interval "
+        "of output. A line the bridge writes during the copy can be lost. With "
+        "`redact_session_url: true` the private `.raw.log` is rotated, so the copies are "
+        "verbatim `0600` `<stem>.raw.<n>.log` files.",
     )
     keep_rotated: int = Field(
-        default=5, ge=0, description="Number of rotated log files to keep (≥0)."
+        default=5,
+        ge=0,
+        description="Number of rotated copies of a bridge debug log to keep (≥0). Copy "
+        "`.1.log` is the newest; a rotation deletes copies above this number. `0` keeps "
+        "no copies: a rotation only cuts the live log.",
+    )
+    stderr_log_max_size_mb: int = Field(
+        default=1,
+        ge=1,
+        description="Size cap of a running standard bridge's `.stderr.log` (its stdout and "
+        "stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so "
+        "on each poll Clauster cuts a larger file back to its first 64 KiB of lines and "
+        "adds a note. Applies only to a file that starts with the Clauster header line.",
     )
     redact_session_url: bool = Field(
         default=False,
@@ -852,7 +875,8 @@ class LogsConfig(BaseModel):
         ge=0,
         description="Keep at most this many of the most recent bridge-log sets, deleting "
         "the oldest beyond it (`0` = unlimited). A 'set' is one spawn's `.log` + its "
-        "`.raw.log` / `.stderr.log` / `.keeper.json` siblings.",
+        "`.raw.log` / `.stderr.log` / `.keeper.json` siblings and its rotated copies. Every "
+        "other file in the logs folder counts as a set of its own.",
     )
     retention_max_total_mb: int = Field(
         default=0,

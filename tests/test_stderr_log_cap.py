@@ -2,9 +2,10 @@
 
 TASK-592: the ``.stderr.log`` beside a standard bridge's ``--debug-file`` grew without limit,
 because ``claude remote-control`` redraws its status screen on stdout all the time. The poll
-loop now cuts it back to its startup output once it passes a fixed cap, and the bridge appends
-after the cut. TASK-578: a startup death the watch reconciles (CRASHED or STOPPED) keeps the
-reason the bridge wrote there.
+loop now cuts it back to its startup output once it passes a cap, and the bridge appends
+after the cut. TASK-597 made the cap a key, ``logs.stderr_log_max_size_mb``. TASK-578: a
+startup death the watch reconciles (CRASHED or STOPPED) keeps the reason the bridge wrote
+there.
 """
 
 from __future__ import annotations
@@ -25,14 +26,18 @@ from clauster.runner import SessionRunner
 
 _CAP = 64 * 1024
 _HEAD = 4 * 1024
+_MB = 1024 * 1024
 _H = bridge_launch.CAPTURE_HEADER
 
 
 @pytest.fixture
 def small_cap(monkeypatch):
-    """Shrink the cap so a test writes kilobytes, not a megabyte."""
-    monkeypatch.setattr(bridge_launch, "STDERR_LOG_MAX_BYTES", _CAP)
+    """Shrink the kept head; the trim tests pass the small ``_CAP`` themselves."""
     monkeypatch.setattr(bridge_launch, "STDERR_LOG_KEEP_HEAD_BYTES", _HEAD)
+
+
+def _trim(path: Path) -> bool:
+    return bridge_launch.trim_capture_log(path, max_bytes=_CAP)
 
 
 def _instance(log: Path | None, **kw) -> RemoteControlInstance:
@@ -55,7 +60,7 @@ async def _wait_for(path: Path, needle: bytes, timeout: float = 30.0) -> bytes:
 def test_trim_leaves_a_file_under_the_cap_alone(tmp_path, small_cap):
     path = tmp_path / "b.stderr.log"
     path.write_bytes(_H + b"x\n" * (_CAP // 4))
-    assert bridge_launch.trim_capture_log(path) is False
+    assert _trim(path) is False
     assert path.stat().st_size == len(_H) + _CAP // 2
 
 
@@ -64,7 +69,7 @@ def test_trim_keeps_the_head_up_to_a_line_end_and_a_note(tmp_path, small_cap):
     head = _H + b"Error: the reason a start failed\n"
     line = b"Capacity: 1/32 " + b"." * 40 + b"\n"
     path.write_bytes(head + line * (_CAP // len(line) + 10))
-    assert bridge_launch.trim_capture_log(path) is True
+    assert _trim(path) is True
     data = path.read_bytes()
     assert data.startswith(head)
     kept, note = data[len(_H) :].split(b"[clauster]", 1)
@@ -78,7 +83,7 @@ def test_trim_with_no_line_end_after_the_header_keeps_the_header(tmp_path, small
     # A spinner of carriage returns has no line end: the cut still keeps the header line.
     path = tmp_path / "b.stderr.log"
     path.write_bytes(_H + b"spin\r" * _CAP)
-    assert bridge_launch.trim_capture_log(path) is True
+    assert _trim(path) is True
     assert path.read_bytes().startswith(_H + b"[clauster] This log reached")
 
 
@@ -87,13 +92,13 @@ def test_trim_leaves_a_file_without_the_header_alone(tmp_path, small_cap):
     # write at its old offset, behind a hole of zeros, so its file is not touched.
     path = tmp_path / "b.stderr.log"
     path.write_bytes(b"y\n" * _CAP)
-    assert bridge_launch.trim_capture_log(path) is False
+    assert _trim(path) is False
     assert path.stat().st_size == 2 * _CAP
 
 
 def test_trim_of_a_missing_file_raises_file_not_found(tmp_path):
     with pytest.raises(FileNotFoundError):
-        bridge_launch.trim_capture_log(tmp_path / "gone.stderr.log")
+        _trim(tmp_path / "gone.stderr.log")
 
 
 def test_trim_note_never_recreates_a_file_deleted_after_the_cut(tmp_path, small_cap, monkeypatch):
@@ -109,7 +114,7 @@ def test_trim_note_never_recreates_a_file_deleted_after_the_cut(tmp_path, small_
 
     monkeypatch.setattr(bridge_launch.os, "truncate", cut_then_deleted)
     with pytest.raises(FileNotFoundError):
-        bridge_launch.trim_capture_log(path)
+        _trim(path)
     assert not path.exists()
 
 
@@ -119,7 +124,7 @@ def test_trim_after_a_trim_does_not_stack_notes(tmp_path, small_cap, line):
     path = tmp_path / "b.stderr.log"
     path.write_bytes(_H + b"head\n" + line * (_CAP // len(line) + 1))
     for _ in range(4):
-        assert bridge_launch.trim_capture_log(path) is True
+        assert _trim(path) is True
         with path.open("ab") as fh:
             fh.write(line * (_CAP // len(line) + 1))
     assert path.read_bytes().count(b"[clauster] This log reached") == 1
@@ -155,7 +160,7 @@ def _run_child_and_trim(path: Path, fd: int, go: Path) -> bool:
             assert time.monotonic() < deadline, "the child never wrote its first phase"
             time.sleep(0.05)
         assert path.stat().st_size > _CAP
-        trimmed = bridge_launch.trim_capture_log(path)
+        trimmed = _trim(path)
         go.touch()
         assert child.wait(timeout=30) == 0
     finally:
@@ -276,42 +281,67 @@ def test_open_capture_fd_never_empties_an_existing_file(tmp_path, small_cap):
     path.write_bytes(b"older\n" * _CAP)
     os.close(bridge_launch.open_capture_fd(path))
     assert path.read_bytes().startswith(b"older\n")
-    assert bridge_launch.trim_capture_log(path) is False
+    assert _trim(path) is False
 
 
 # ----- the runner's per-instance cap ----------------------------------------
 
 
-def test_cap_stderr_log_trims_a_standard_bridges_file(tmp_path, small_cap):
+def _runner(runner_config, cap_mb: int = 1) -> SessionRunner:
+    config, claude_json = runner_config
+    config.logs.stderr_log_max_size_mb = cap_mb
+    return SessionRunner(config, claude_json=claude_json)
+
+
+def test_cap_stderr_log_trims_a_standard_bridges_file(tmp_path, runner_config, small_cap):
     log = tmp_path / "b.log"
     stderr = tmp_path / "b.stderr.log"
-    stderr.write_bytes(_H + b"z\n" * _CAP)
-    SessionRunner._cap_stderr_log(_instance(log))
+    stderr.write_bytes(_H + b"z\n" * _MB)
+    _runner(runner_config)._cap_stderr_log(_instance(log))
     assert stderr.stat().st_size < _HEAD + 200
 
 
-def test_cap_stderr_log_skips_pty_and_logless_rows(tmp_path, small_cap):
+def test_cap_stderr_log_follows_a_configured_cap(tmp_path, runner_config, small_cap):
+    # TASK-597: `logs.stderr_log_max_size_mb` sets the cap. At 2 MB a 1.5 MB file is under
+    # it (the default 1 MB cap would cut it), and a 2.5 MB file is cut back to its head.
+    runner = _runner(runner_config, cap_mb=2)
     log = tmp_path / "b.log"
     stderr = tmp_path / "b.stderr.log"
-    stderr.write_bytes(_H + b"z\n" * _CAP)
-    SessionRunner._cap_stderr_log(_instance(log, resume_mode="pty"))
-    SessionRunner._cap_stderr_log(_instance(None))
-    assert stderr.stat().st_size == len(_H) + 2 * _CAP
+    stderr.write_bytes(_H + b"z\n" * (3 * _MB // 4))
+    runner._cap_stderr_log(_instance(log))
+    assert stderr.stat().st_size == len(_H) + 3 * _MB // 2
+    with stderr.open("ab") as fh:
+        fh.write(b"z\n" * (_MB // 2))
+    runner._cap_stderr_log(_instance(log))
+    data = stderr.read_bytes()
+    assert len(data) < _HEAD + 200
+    assert b"2048 KiB limit" in data
 
 
-def test_cap_stderr_log_is_best_effort(tmp_path, small_cap, caplog, monkeypatch):
+def test_cap_stderr_log_skips_pty_and_logless_rows(tmp_path, runner_config, small_cap):
+    runner = _runner(runner_config)
+    log = tmp_path / "b.log"
+    stderr = tmp_path / "b.stderr.log"
+    stderr.write_bytes(_H + b"z\n" * _MB)
+    runner._cap_stderr_log(_instance(log, resume_mode="pty"))
+    runner._cap_stderr_log(_instance(None))
+    assert stderr.stat().st_size == len(_H) + 2 * _MB
+
+
+def test_cap_stderr_log_is_best_effort(tmp_path, runner_config, small_cap, caplog, monkeypatch):
+    runner = _runner(runner_config)
     log = tmp_path / "b.log"
     with caplog.at_level("WARNING", logger="clauster.runner"):
-        SessionRunner._cap_stderr_log(_instance(log))  # no file yet: a silent no-op
+        runner._cap_stderr_log(_instance(log))  # no file yet: a silent no-op
     assert not caplog.records
-    (tmp_path / "b.stderr.log").write_bytes(_H + b"z\n" * _CAP)
+    (tmp_path / "b.stderr.log").write_bytes(_H + b"z\n" * _MB)
 
     def refused(_path, _length):
         raise PermissionError("read-only file system")
 
     monkeypatch.setattr(bridge_launch.os, "truncate", refused)
     with caplog.at_level("WARNING", logger="clauster.runner"):
-        SessionRunner._cap_stderr_log(_instance(log))
+        runner._cap_stderr_log(_instance(log))
     assert any("could not cap the stderr log" in r.message for r in caplog.records)
 
 
@@ -333,19 +363,19 @@ async def test_poll_loop_caps_a_chatty_live_bridge(
     # AC: a bridge that writes more than the cap to stdout. The live service's poll loop cuts
     # the file, and the bridge's next output lands right after the cut, on every OS.
     go = tmp_path / "go"
-    monkeypatch.setenv("FAKE_CLAUDE_STDOUT_BYTES", str(3 * _CAP))
+    # A configured cap of 2 MB, not the 1 MB default (TASK-597).
+    monkeypatch.setenv("FAKE_CLAUDE_STDOUT_BYTES", str(3 * _MB))
     monkeypatch.setenv("FAKE_CLAUDE_STDOUT_GO", str(go))
-    config, claude_json = runner_config
-    runner = SessionRunner(config, claude_json=claude_json)
+    runner = _runner(runner_config, cap_mb=2)
     inst = await runner.spawn("alpha")
     assert inst.status is InstanceStatus.RUNNING
     assert inst.bridge_debug_log_path is not None
     stderr = SessionRunner._stderr_path_for(inst.bridge_debug_log_path)
     try:
         await _wait_for(stderr, b"REDRAW-PHASE-1-DONE")
-        assert stderr.stat().st_size > _CAP
+        assert stderr.stat().st_size > 2 * _MB
         await runner.poll_once(side_effects=False)  # an observer never writes the log set
-        assert stderr.stat().st_size > _CAP
+        assert stderr.stat().st_size > 2 * _MB
         await runner.poll_once()
         assert stderr.stat().st_size < _HEAD + 300
         go.touch()
@@ -375,10 +405,10 @@ async def test_poll_loop_leaves_the_file_alone_while_the_startup_watch_owns_it(
     stderr = SessionRunner._stderr_path_for(inst.bridge_debug_log_path)
     try:
         with stderr.open("ab") as fh:
-            fh.write(b"redraw\n" * _CAP)
+            fh.write(b"redraw\n" * (_MB // 4))  # past the 1 MB default cap
         await runner.poll_once()
         assert inst.status is InstanceStatus.STARTING
-        assert stderr.stat().st_size > _CAP
+        assert stderr.stat().st_size > _MB
     finally:
         await runner.stop(inst.instance_id)
 

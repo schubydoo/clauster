@@ -279,6 +279,7 @@ additive-only — old configs always validate against newer versions.
 | `claustrum.enabled` | `false` | enable the hosted live-view channel (connect-or-spawn the `claustrum` daemon) |
 | `usage.mode` | `cost` | per-project badge contents: `cost` (≈USD + tokens) · `tokens` (count only) · `off` (hide + skip the usage fetch). `usage.show_cost: false` is a deprecated alias for `off` |
 | `logs.redact_session_url` | `false` | redact the session URL on disk too, not just over WS |
+| `logs.bridge_log_max_size_mb` / `logs.keep_rotated` | `10` / `5` | rotate a running bridge's debug log at this size (MB) and keep this many copies |
 
 ## CLI
 

@@ -263,12 +263,13 @@ path.
 <!-- BEGIN GEN: logs -->
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `bridge_log_max_size_mb` | int | `10` | Per-bridge debug-log rotation size (≥1 MB). |
-| `keep_rotated` | int | `5` | Number of rotated log files to keep (≥0). |
+| `bridge_log_max_size_mb` | int | `10` | Rotation size of a running bridge's debug log, in MB (≥1). When the log `<stem>.log` passes it, Clauster copies it to `<stem>.1.log` and cuts the live log back to its first 256 KiB of lines (the startup lines that name the session) plus a note. Checked on each poll, so the log can pass the size by one poll interval of output. A line the bridge writes during the copy can be lost. With `redact_session_url: true` the private `.raw.log` is rotated, so the copies are verbatim `0600` `<stem>.raw.<n>.log` files. |
+| `keep_rotated` | int | `5` | Number of rotated copies of a bridge debug log to keep (≥0). Copy `.1.log` is the newest; a rotation deletes copies above this number. `0` keeps no copies: a rotation only cuts the live log. |
+| `stderr_log_max_size_mb` | int | `1` | Size cap of a running standard bridge's `.stderr.log` (its stdout and stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of lines and adds a note. Applies only to a file that starts with the Clauster header line. |
 | `redact_session_url` | bool | `false` | `false` = hybrid: the bridge debug log is verbatim on disk, redacted only over the WebSocket. `true` also redacts the on-disk bridge debug log — the bridge writes a private `0600` raw copy (which Clauster still parses for readiness + the deep link) and the public log becomes a redacted mirror of it. Scope is the bridge log only: the pty keeper sidecar and `state.json` still record session/environment ids as operational state, protected by `state_dir` permissions. |
 | `strip_ansi_in_stream` | bool | `true` | Strip ANSI escape sequences from the streamed log. Turning this off keeps a line's colour only when that line is provably as redacted with the escapes as without them; otherwise the stripped form is streamed instead, so colour is never kept at the cost of a leak. |
 | `retention_max_age_days` | int | `30` | Delete a spawn's bridge-log set once its newest file is older than this many days (`0` = keep forever). Bounds unbounded disk growth and at-rest retention of session logs (which by default include the session URL). Pruned on each spawn. |
-| `retention_max_files` | int | `0` | Keep at most this many of the most recent bridge-log sets, deleting the oldest beyond it (`0` = unlimited). A 'set' is one spawn's `.log` + its `.raw.log` / `.stderr.log` / `.keeper.json` siblings. |
+| `retention_max_files` | int | `0` | Keep at most this many of the most recent bridge-log sets, deleting the oldest beyond it (`0` = unlimited). A 'set' is one spawn's `.log` + its `.raw.log` / `.stderr.log` / `.keeper.json` siblings and its rotated copies. Every other file in the logs folder counts as a set of its own. |
 | `retention_max_total_mb` | int | `0` | Cap the total size of the bridge-logs directory in MB, deleting the oldest sets until under the cap (`0` = unlimited). |
 <!-- END GEN: logs -->
 

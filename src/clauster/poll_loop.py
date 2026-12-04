@@ -102,6 +102,7 @@ class PollLoop:
         can_own_sessions: Callable[[RemoteControlInstance], bool],
         flush_redacted_mirror: Callable[[RemoteControlInstance], None],
         cap_stderr_log: Callable[[RemoteControlInstance], None],
+        rotate_debug_log: Callable[[RemoteControlInstance], None],
         discovered: Callable[[], dict[str, Project]],
         connect_facts_for: Callable[..., dict],
         adopt_rows_from_store: Callable[[], Awaitable[None]],
@@ -139,6 +140,7 @@ class PollLoop:
         self._can_own_sessions = can_own_sessions
         self._flush_redacted_mirror = flush_redacted_mirror
         self._cap_stderr_log = cap_stderr_log
+        self._rotate_debug_log = rotate_debug_log
         self._discovered = discovered
         self._connect_facts_for = connect_facts_for
         self._adopt_rows_from_store = adopt_rows_from_store
@@ -460,6 +462,11 @@ class PollLoop:
                     # watch is not seen here; its file rarely passes the cap before registration.
                     if not self._startup_owned(instance):
                         await asyncio.to_thread(self._cap_stderr_log, instance)
+                        # The debug log grows for as long as the bridge runs (TASK-599). Not
+                        # while startup owns the row: its readiness read parses the whole log.
+                        # After the flush above, so the mirror never lags a cut raw log by
+                        # more than a tick.
+                        await asyncio.to_thread(self._rotate_debug_log, instance)
 
         if stamped and side_effects:
             # At most once per tick-less row, ever: after this the row carries ticks and the

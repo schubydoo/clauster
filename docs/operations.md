@@ -424,8 +424,8 @@ over a WebSocket to the dashboard's live log view.
   start". A standard bridge that dies while it starts up shows the same tail on
   its card, also when it ends Crashed or Stopped. That stdout/stderr goes to
   `<label>-<timestamp>-<seq>.stderr.log`. Clauster holds this file under a
-  fixed size cap. [The privacy page](privacy.md#at-rest-inventory) lists the
-  cap and its limits.
+  size cap, `logs.stderr_log_max_size_mb`. [The privacy page](privacy.md#at-rest-inventory)
+  lists the cap and its limits.
   `clauster logs <instance>` reads a dead bridge's log too, so you do not
   have to find the file yourself — see [reading a stopped or crashed bridge's
   log](reference/cli.md#reading-a-stopped-or-crashed-bridges-log).
@@ -458,6 +458,36 @@ A bridge **adopted from another Clauster process** (one started by `clauster sta
 `clauster mcp`, or one that outlived a restart) has no `startup_grace_seconds` deadline of
 its own, so it never flips to `error`: it shows `starting` until it is observed ready,
 then moves to `running` on the next poll.
+
+### Bridge transcripts in the logs folder { #bridge-transcripts }
+
+The `claude` CLI writes a transcript of each bridge session into the Clauster
+logs folder: `bridge-transcript-cse_<id>.jsonl`, and compressed copies with
+the `.jsonl.gz` extension. A transcript holds the conversation content. Clauster
+does not own these files, so it does not cut or rotate them, and
+`logs.bridge_log_max_size_mb` does not apply to them. A transcript grows for as
+long as its session runs. One measured file was 304 MB.
+
+The `logs.retention_*` prune, which runs on each spawn, is the only Clauster
+function that deletes them. It counts each transcript as a log set of its own:
+
+- `logs.retention_max_age_days` (default 30) deletes a transcript that nobody
+  wrote to for that many days.
+- `logs.retention_max_total_mb` (default `0`, off) deletes the oldest sets,
+  transcripts included, until the logs folder is under that size.
+- `logs.retention_max_files` (default `0`, off) keeps that many of the newest
+  sets. Each transcript counts as one set, so a low value also deletes bridge
+  log sets.
+
+To use less disk, lower `logs.retention_max_age_days` or set
+`logs.retention_max_total_mb`. These limits do not protect the transcript of a
+running session. To delete transcripts by hand, delete only files that no
+running session writes, for example the `.jsonl.gz` copies or files older than
+a week:
+
+```sh
+find ~/.clauster/logs -name 'bridge-transcript-cse_*' -mtime +7 -delete
+```
 
 ## The `KillMode` / `systemctl restart` caveat { #restart }
 

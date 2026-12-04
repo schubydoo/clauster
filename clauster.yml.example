@@ -125,13 +125,14 @@ auth:
 
 # Bridge-log rotation + redaction — defaults are fine for most (full list: docs/reference/config.md, logs section).
 # logs:
-#   bridge_log_max_size_mb: 10
-#   keep_rotated: 5
+#   bridge_log_max_size_mb: 10     # rotate a running bridge's debug log at this size
+#   keep_rotated: 5                # rotated copies kept: <log>.1.log (newest) ... <log>.5.log
+#   stderr_log_max_size_mb: 1      # cap of a standard bridge's .stderr.log (its stdout/stderr)
 #   redact_session_url: false      # false = verbatim on disk, redacted over WS
 #   strip_ansi_in_stream: true
 #   # retention_max_age_days: 30   # drop a spawn's log set once its newest file is older (0 = forever)
-# A standard bridge's stdout/stderr file (`<label>-<ts>-<seq>.stderr.log`) has a fixed size
-# cap, and no key sets it (docs/privacy.md).
+# The claude CLI also writes bridge-transcript-cse_*.jsonl files into the logs folder. Clauster
+# does not rotate them, and only the retention_* keys delete them (docs/operations.md).
 
 # Project create/clone guards (clone URLs are user-supplied + hit the network). The scalars plus
 # `allowed_schemes` / `allowed_private_cidrs` are also editable from the **Advanced settings**
