@@ -15,18 +15,18 @@
 # 3.5.9-r1 -> r2 -> 3.5.10-r0 on 2026-12-01, PR 1990). A floor installs the
 # newest build at or above the value, and still upgrades a package the base image
 # ships at an older version. Renovate keeps raising the floor. Reseed a pin's value with:
-#   docker run --rm alpine:3.24.4 sh -c 'apk update >/dev/null && apk policy <pkg>'
-# On an Alpine MINOR bump (3.24 -> 3.25), also update every `depName=alpine_3_24/…`
+#   docker run --rm alpine:3.25.0 sh -c 'apk update >/dev/null && apk policy <pkg>'
+# On an Alpine MINOR bump (3.25 -> 3.26), also update every `depName=alpine_3_25/…`
 # suffix below to the new release, or Renovate resolves pins against the wrong
 # repology repo — this is one reason a minor base bump stays a manual, reviewed PR.
 
 # ----- builder: resolve the locked deps into a self-contained venv -----------
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS builder
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS builder
 
-# renovate: datasource=repology depName=alpine_3_24/uv versioning=loose
-ARG UV_VERSION=0.11.19
-# renovate: datasource=repology depName=alpine_3_24/python3 versioning=loose
-ARG PYTHON3_VERSION=3.14.10-r2
+# renovate: datasource=repology depName=alpine_3_25/uv versioning=loose
+ARG UV_VERSION=0.13.10-r0
+# renovate: datasource=repology depName=alpine_3_25/python3 versioning=loose
+ARG PYTHON3_VERSION=3.14.10-r1
 # System python3 is the interpreter uv builds the venv against; it must exist at
 # the same path in runtime (the copied venv points back at /usr/bin/python3). All
 # native deps ship musllinux wheels, so uv installs binaries — no compiler needed.
@@ -47,33 +47,33 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --python python3
 
 # ----- runtime ---------------------------------------------------------------
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime
 
 # openssl - for CVE mitigation
 # zlib - for CVE mitigation (CVE-2026-85091). apk keeps an installed package that
 #   already satisfies the spec, so the floor must be above the base image's zlib
-#   (1.3.2-r1 in alpine:3.24.4) for the upgrade to happen.
+#   for the upgrade to happen. alpine:3.25.0 already ships the fixed 1.4-r0.
 # python3 — runs the copied venv (same minor version as builder).
 # git — provisioning (create --git-init / clone).
 # shadow — groupmod/usermod/useradd/groupadd for the PUID/PGID remap (busybox lacks them).
 # su-exec — musl-native privilege-drop in the entrypoint (replaces gosu; no Go CVE surface).
 # busybox, busybox-binsh, ssl_client - for CVE mitigation (CVE-2026-140044). All three come
-#   from the busybox source package at one version, and the base image ships 1.37.0-r31.
-#   As for zlib, the floor must be above that for the upgrade to happen.
-# renovate: datasource=repology depName=alpine_3_24/openssl versioning=loose
+#   from the busybox source package at one version. The fix landed in 1.37.0-r32 on
+#   Alpine 3.24, and alpine:3.25.0 ships 1.38.0-r9.
+# renovate: datasource=repology depName=alpine_3_25/openssl versioning=loose
 ARG OPENSSL_VERSION=3.5.10-r0
-# renovate: datasource=repology depName=alpine_3_24/zlib versioning=loose
+# renovate: datasource=repology depName=alpine_3_25/zlib versioning=loose
 ARG ZLIB_VERSION=1.4-r0
-# renovate: datasource=repology depName=alpine_3_24/python3 versioning=loose
-ARG PYTHON3_VERSION=3.14.10-r2
-# renovate: datasource=repology depName=alpine_3_24/git versioning=loose
-ARG GIT_VERSION=2.54.1-r0
-# renovate: datasource=repology depName=alpine_3_24/shadow versioning=loose
-ARG SHADOW_VERSION=4.20.4-r0
-# renovate: datasource=repology depName=alpine_3_24/su-exec versioning=loose
+# renovate: datasource=repology depName=alpine_3_25/python3 versioning=loose
+ARG PYTHON3_VERSION=3.14.10-r1
+# renovate: datasource=repology depName=alpine_3_25/git versioning=loose
+ARG GIT_VERSION=2.56.1-r0
+# renovate: datasource=repology depName=alpine_3_25/shadow versioning=loose
+ARG SHADOW_VERSION=4.20.4-r1
+# renovate: datasource=repology depName=alpine_3_25/su-exec versioning=loose
 ARG SU_EXEC_VERSION=0.3
-# renovate: datasource=repology depName=alpine_3_24/busybox versioning=loose
-ARG BUSYBOX_VERSION=1.37.0-r32
+# renovate: datasource=repology depName=alpine_3_25/busybox versioning=loose
+ARG BUSYBOX_VERSION=1.38.0-r9
 RUN apk add --no-cache \
         openssl=">=${OPENSSL_VERSION}" \
         zlib=">=${ZLIB_VERSION}" \
