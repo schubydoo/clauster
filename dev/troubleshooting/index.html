@@ -2950,6 +2950,9 @@ or a background-session dispatch fails with this message:</p>
 <a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>or restore it from a backup, then try again.
 </code></pre></div>
 <p>A config-write save of an MCP server to user or local scope fails with the same text.
+At any scope, a save or remove of an MCP server that runs the <code>claude mcp</code> CLI fails
+with it too, and so does a reset of the project MCP choices. The CLI saves the whole
+<code>~/.claude.json</code> again at every scope, and it writes a number such as <code>1e400</code> as <code>null</code>.
 A start without Trust fails with <code>directory not trusted</code>, because Clauster reads a file
 it cannot parse as "nothing is trusted".</p>
 <p><strong>Cause:</strong> the <code>~/.claude.json</code> of the user that runs Clauster exists but does not
@@ -2958,7 +2961,8 @@ parentheses names the failure. It gives a line and column for invalid JSON, or s
 <code>it is not UTF-8 text</code>, <code>it is nested too deeply to parse</code>, <code>it holds a value that
 cannot be parsed</code> (an integer of more than 4300 digits), <code>it holds Infinity, NaN or a
 number too large for Clauster to write back</code>, or <code>the top level is not a JSON object</code>. A number such as <code>1e400</code> is valid JSON, but Clauster cannot write it back
-unchanged, so it refuses the file. An empty file also fails. The message never quotes
+unchanged, so it refuses the file. An integer past the same range, such as 1 followed by
+400 zeros, gets the same refusal, because the CLI reads it as <code>Infinity</code>. An empty file also fails. The message never quotes
 the file content.</p>
 <p>Clauster does not write a file that it cannot parse. A write would keep only the keys
 that Clauster sets, and remove your other projects, trust grants and account data. The
@@ -2967,10 +2971,10 @@ file stays byte-identical.</p>
 <ol>
 <li>On the Clauster host, run this command as the user that runs Clauster. If the file
    has a problem, the last line of the output names it. For invalid JSON, that line
-   gives a line and column. For <code>Infinity</code>, <code>NaN</code> or a number such as <code>1e400</code>, it
-   says what the file holds:</li>
+   gives a line and column. For <code>Infinity</code>, <code>NaN</code>, a number such as <code>1e400</code> or an
+   integer of the same size, it says what the file holds:</li>
 </ol>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>python3<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import json, sys; bad = lambda s: sys.exit("it holds Infinity, NaN or a number too large"); d = json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=bad, parse_float=lambda s: bad(s) if abs(float(s)) == float("inf") else float(s)); sys.exit(None if isinstance(d, dict) else "the top level is not a JSON object")'</span><span class="w"> </span>~/.claude.json
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>python3<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import json, sys; bad = lambda s: sys.exit("it holds Infinity, NaN or a number too large"); d = json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=bad, parse_float=lambda s: bad(s) if abs(float(s)) == float("inf") else float(s), parse_int=lambda s: bad(s) if abs(int(s)) &gt;= 2**1024 - 2**970 else int(s)); sys.exit(None if isinstance(d, dict) else "the top level is not a JSON object")'</span><span class="w"> </span>~/.claude.json
 </code></pre></div>
 <ol>
 <li>Repair the file, or restore it from a copy that you trust. If Clauster wrote the

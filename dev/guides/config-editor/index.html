@@ -2433,6 +2433,31 @@ delete and reorder entries, the masked ones included, and add new ones. A masked
 as another one cannot be matched. Then the list must keep its length, and each
 mask must stay in its place. All masks look the same, so to change one masked
 entry of such a list, type the real value of every masked entry in that list.</p>
+<p>A masked value stays bound to the <code>url</code> beside it. Clauster binds each mask to
+the nearest object or list above it that has a <code>url</code> key in it or below it. For
+example, in <code>{"a": {"url": "...", "apiKey": "********"}}</code> the mask of <code>apiKey</code> is
+bound to <code>a</code>. If you change, add or remove a <code>url</code> in that object or list while
+it still holds a mask, the save is refused (<code>422</code>, "a url changed") and the
+file is not changed. Any change to the text counts. This stops the stored value
+from going to a new host. Type each masked value again, then save. The top level
+of the file is not such an object, so an <code>env</code> mask is not bound to a <code>url</code> in
+another key. The marketplace keys keep their own rule, described in
+<a href="#plugins-and-marketplaces">Plugins and marketplaces</a>.</p>
+<p>The rule has these limits:</p>
+<ul>
+<li>Only a key named exactly <code>url</code> counts. A mask is not bound to <code>baseUrl</code>,
+  <code>endpoint</code> or a URL in a list of strings. In <code>env</code>, a mask is not bound to a
+  variable such as <code>ANTHROPIC_BASE_URL</code>, so if you change that variable, the
+  masked <code>ANTHROPIC_AUTH_TOKEN</code> keeps its stored value. Type the token again when
+  you change the URL it is sent to.</li>
+<li>A mask with no <code>url</code> on its own path binds to the nearest object or list above
+  it that holds one. For example, in <code>{"p1": {"apiKey": "********"}, "p2": {"url": "..."}}</code>
+  the mask is bound to the whole object, so a change to the <code>url</code> of <code>p2</code> refuses
+  the save until you type the value of <code>p1</code> again.</li>
+<li>In a list that holds a mask, you can edit or delete an element that has no
+  mask. An edited element counts as a changed <code>url</code> only when its <code>url</code> text is
+  not in the stored list.</li>
+</ul>
 <p>The <a href="https://code.claude.com/docs/en/settings-reference">settings reference</a>
 gives each key a scope. Claude Code reads some keys only from user settings,
 only from user and local settings, only from managed settings, or only from
