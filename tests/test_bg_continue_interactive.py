@@ -1,7 +1,7 @@
 """Continue an ended background agent as an Interactive Session (TASK-590, issue 1958).
 
 ``GET /api/agents`` names the project each job's directory runs in, and the dashboard's
-button sends exactly ``{project, resume_mode: "pty", resume_session_id}`` to
+button sends exactly ``{project, resume_mode: "pty", resume_session_id, permission_mode}`` to
 ``POST /api/instances``. These tests pin the mapping and that the route accepts that
 payload and starts ``--resume <uuid> --fork-session``.
 """
