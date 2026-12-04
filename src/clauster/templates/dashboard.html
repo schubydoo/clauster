@@ -668,6 +668,20 @@
                           title="Resume this ended session — continues the conversation in the background">
                     <span x-text="agentResuming[j.id] ? 'Resuming…' : 'Resume'">Resume</span>
                   </button>
+                  {# Continue an ENDED agent's conversation as a new Interactive Session in the
+                     project its directory runs in (TASK-590, issue 1958): the same start as the
+                     launch popover's Conversation pick (`--resume <uuid> --fork-session`), and
+                     an Interactive Session does not stop after an idle hour. `j.project` is set
+                     by GET /api/agents; without it there is no project to start in. #}
+                  {% if pty_supported %}
+                  <button type="button" class="btn btn-sm btn-outline-primary me-1"
+                          data-test="continue-interactive"
+                          x-show="!agentLive(j) && j.session_id && j.project" x-cloak
+                          :disabled="!!agentContinuing[j.id]" @click="continueAgentInteractive(j)"
+                          title="Start a new Interactive Session from this conversation">
+                    <span x-text="agentContinuing[j.id] ? 'Starting…' : 'Continue as Interactive Session'">Continue as Interactive Session</span>
+                  </button>
+                  {% endif %}
                   <button type="button" class="btn btn-sm" :disabled="!!agentStopping[j.id]" @click="stopAgent(j)"
                           :class="agentLive(j) ? 'btn-outline-danger' : 'btn-outline-secondary'"
                           :title="agentLive(j)

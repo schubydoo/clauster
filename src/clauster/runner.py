@@ -24,7 +24,7 @@ import sys
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1317,6 +1317,37 @@ class SessionRunner:
             name = by_path.get(cwd) if cwd is not None else None
             if name is not None:
                 out.setdefault(name, []).append(session)
+        return out
+
+    def projects_for_cwds(self, cwds: Iterable[Path]) -> dict[Path, str]:
+        """Map each working directory to the one discovered project it runs in (TASK-590).
+
+        A directory runs in a project when it is the project's directory or sits under the
+        project's ``.claude/worktrees``: the places :func:`usage.resolve_session_transcript`
+        reads a conversation from, so the dashboard offers a fork only where the spawn can
+        prove the conversation is the project's. Both sides are resolved through the
+        bounded prober (TASK-602), so a path that does not answer matches nothing. A
+        directory that two project names hold (one folder under two names) maps to
+        neither: the fork gate refuses that collision anyway (fail closed).
+        """
+        wanted = list(dict.fromkeys(cwds))
+        if not wanted:
+            return {}
+        project_paths = {name: p.path for name, p in self._discovered().items()}
+        real = resolve_paths([*project_paths.values(), *wanted])
+        roots = {name: real[path] for name, path in project_paths.items() if path in real}
+        out: dict[Path, str] = {}
+        for cwd in wanted:
+            where = real.get(cwd)
+            if where is None:
+                continue
+            owners = [
+                name
+                for name, root in roots.items()
+                if where == root or where.is_relative_to(root / pointers.WORKTREE_SUBDIR)
+            ]
+            if len(owners) == 1:
+                out[cwd] = owners[0]
         return out
 
     def tracked_sessions_by_instance(self) -> dict[str, list[WorkingSession]]:

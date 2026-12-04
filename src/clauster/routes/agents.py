@@ -47,15 +47,28 @@ _RESUME_TIME_LIMIT = 20.0
 
 
 @router.get("/api/agents")
-async def api_agents() -> list[BackgroundJob]:
+async def api_agents(runner: RunnerDep) -> list[BackgroundJob]:
     """Agent-view background sessions (`claude --bg`), observed read-only.
 
     Sourced from the supervisor's docs-acknowledged on-disk state
     (``jobs/<id>/state.json`` + ``daemon/roster.json``) — no subprocess, no
     daemon protocol. Empty list when agent view is unused. Auth-gated by the
     guard middleware like every other ``/api/*`` route.
+
+    Each job's ``project`` names the discovered project its ``cwd`` runs in
+    (:meth:`~clauster.runner.SessionRunner.projects_for_cwds`), so the dashboard can
+    continue an ended job as an Interactive Session there (TASK-590). The spawn still
+    proves on its own that the conversation belongs to that project.
     """
-    return await asyncio.to_thread(supervisor.list_background_jobs)
+    jobs = await asyncio.to_thread(supervisor.list_background_jobs)
+    # On the event loop, like external_sessions_by_project: the resolves are bounded.
+    owners = runner.projects_for_cwds(job.cwd for job in jobs if job.cwd is not None)
+    return [
+        job.model_copy(update={"project": owners[job.cwd]})
+        if job.cwd is not None and job.cwd in owners
+        else job
+        for job in jobs
+    ]
 
 
 @router.post("/api/agents", status_code=201)
