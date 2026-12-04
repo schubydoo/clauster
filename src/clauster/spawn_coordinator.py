@@ -367,6 +367,8 @@ class SpawnCoordinator:
         ``warnings`` carries non-blocking advisories (the pty no-worktree collision
         warning) so the API can surface them (#778).
         """
+        # A hung folder is refused before the spawn lock, not queued behind it (TASK-610).
+        self._registry._refuse_hung_folder(name)
         async with (
             self._registry._spawn_lock_for(name),
             self._registry._bridge_flock(name),

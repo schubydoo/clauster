@@ -2828,6 +2828,8 @@ class SessionRunner:
         # internal callers and nothing it awaits re-takes this lock. Look the instance up INSIDE
         # the lock (like forget()) so a concurrent forget() can't de-register it between the
         # lookup and the signalling.
+        # A hung folder is refused before the spawn lock, not queued behind it (TASK-610).
+        self._registry._refuse_hung_folder(project_name)
         async with self._spawn_lock_for(project_name), self._bridge_flock(project_name):
             instance = self._instances.get(instance_id)
             if instance is None:
@@ -2983,6 +2985,8 @@ class SessionRunner:
         # repopulate _instances/_procs between the liveness check and the pop() —
         # forgetting must never remove tracking for a just-spawned live process.
         lock_name = project_name or instance_id  # fall back to instance_id if not in registry
+        # A hung folder is refused before the spawn lock, not queued behind it (TASK-610).
+        self._registry._refuse_hung_folder(lock_name)
         async with self._spawn_lock_for(lock_name), self._bridge_flock(lock_name):
             # Refresh the merge base FIRST (#949): forget is the one path that DELETES a
             # row, and it does so by re-saving a filtered map — so the map must start

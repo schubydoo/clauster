@@ -3,9 +3,10 @@
 The per-project bridge lock is keyed by the realpath of the project folder. Nothing bounded
 that walk, so on a hung mount each action held a default-executor thread until the mount
 answered, and then ran. These tests hold ``os.path.realpath`` for one folder on an Event,
-the way a FUSE mount that never answers blocks the syscall. The flock's key and the bounded
-gate both call it, so the same hold reproduces the bug without the gate. Nothing here needs
-a real FUSE mount, so every OS runs it.
+the way a FUSE mount that never answers blocks the syscall. On Linux and macOS the flock's
+key called it unbounded, so the hold reproduces the bug there. Every action also patches
+the spawn or checks the row, so a test without the gate fails on Windows too. Nothing here
+needs a real FUSE mount.
 """
 
 from __future__ import annotations
@@ -31,20 +32,33 @@ RUNNING_ID = "aaaa0000-1111-2222-3333-444444444444"
 STOPPED_ID = "bbbb0000-1111-2222-3333-444444444444"
 
 
-def _hold_realpath(monkeypatch, hung: set[Path]) -> threading.Event:
-    """Make ``os.path.realpath`` block on an Event for each path at or under ``hung``."""
-    release = threading.Event()
-    real = os.path.realpath
-    roots = [os.fspath(path) for path in hung]
+class _Hold:
+    """Make ``os.path.realpath`` block on an Event for each path at or under ``hung``.
 
-    def _held(path, *args, **kwargs):
-        text = os.fspath(path)
-        if any(text == root or text.startswith(root + os.sep) for root in roots):
-            release.wait(timeout=60)  # a test that forgets to release cannot hang CI
-        return real(path, *args, **kwargs)
+    The hold starts at once, or after ``after`` calls on a held path have answered: a
+    folder that answers the first walk and hangs on the next one.
+    """
 
-    monkeypatch.setattr(os.path, "realpath", _held)
-    return release
+    def __init__(self, monkeypatch, hung: set[Path], *, after: int = 0) -> None:
+        self.release = threading.Event()
+        self.answered = 0
+        self._after = after
+        self._roots = [os.fspath(path) for path in hung]
+        self._lock = threading.Lock()
+        real = os.path.realpath
+
+        def _held(path, *args, **kwargs):
+            text = os.fspath(path)
+            if any(text == root or text.startswith(root + os.sep) for root in self._roots):
+                with self._lock:
+                    hang = self.answered >= self._after
+                    if not hang:
+                        self.answered += 1
+                if hang:
+                    self.release.wait(timeout=60)  # a test that forgets cannot hang CI
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os.path, "realpath", _held)
 
 
 def _probe_lanes() -> int:
@@ -76,19 +90,31 @@ def _runner_with_rows(runner_config) -> SessionRunner:
     return runner
 
 
+def _record_spawns(monkeypatch, runner: SessionRunner) -> list[str]:
+    ran: list[str] = []
+
+    async def _spawn_locked(name, **_kwargs):
+        ran.append(name)
+        raise AssertionError("the spawn must not run")
+
+    monkeypatch.setattr(runner._spawner, "_spawn_locked", _spawn_locked)
+    return ran
+
+
+async def _settle(tasks) -> None:
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def test_start_stop_resume_forget_of_a_hung_folder_answer_at_once_and_never_run_late(
     runner_config, projects_root, monkeypatch
 ):
     _fresh_prober(monkeypatch)
+    baseline = await _lanes_settle_at(0)
     runner = _runner_with_rows(runner_config)
-    ran: list[str] = []
-
-    async def _spawn_locked(name, **_kwargs):
-        ran.append(f"spawn {name}")
-        raise AssertionError("the spawn must not run")
-
-    monkeypatch.setattr(runner._spawner, "_spawn_locked", _spawn_locked)
-    release = _hold_realpath(monkeypatch, {projects_root / "alpha"})
+    ran = _record_spawns(monkeypatch, runner)
+    hold = _Hold(monkeypatch, {projects_root / "alpha"})
     actions = {
         "start": runner.spawn_detailed("alpha"),
         "stop": runner.stop(RUNNING_ID),
@@ -96,8 +122,7 @@ async def test_start_stop_resume_forget_of_a_hung_folder_answer_at_once_and_neve
         "forget": runner.forget(STOPPED_ID),
     }
     # Tasks, not awaits: an HTTP request is not cancelled when its client gives up, so an
-    # action that waits for the mount runs once the mount answers. The four share one
-    # per-project lock, so they run one after another.
+    # action that waits for the mount runs once the mount answers.
     tasks = {name: asyncio.create_task(coro) for name, coro in actions.items()}
     started = time.monotonic()
     try:
@@ -109,14 +134,12 @@ async def test_start_stop_resume_forget_of_a_hung_folder_answer_at_once_and_neve
         for name, task in tasks.items():
             assert isinstance(task.exception(), BridgeFolderUnanswered), name
             assert "did not answer" in str(task.exception())
-        assert await _lanes_settle_at(1) == 1, "one probe thread per hung folder"
+        assert await _lanes_settle_at(baseline + 1) == baseline + 1, "one thread per hang"
     finally:
-        release.set()
-        for task in tasks.values():
-            task.cancel()
-        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        hold.release.set()
+        await _settle(tasks.values())
     # The mount answers now. Nothing that was refused runs late.
-    assert await _lanes_settle_at(0) == 0
+    await _lanes_settle_at(baseline)
     await asyncio.sleep(0.05)
     assert ran == []
     running = runner._instances[RUNNING_ID]
@@ -124,35 +147,107 @@ async def test_start_stop_resume_forget_of_a_hung_folder_answer_at_once_and_neve
     assert STOPPED_ID in runner._instances, "the refused forget must not drop the row"
 
 
-async def test_waiting_actions_do_not_use_up_the_default_executor(
-    runner_config, projects_root, monkeypatch
-):
-    # A hung projects_root hangs every project at once. Each project has its own spawn
-    # lock, so before the fix each Start held one default-executor thread in the flock's
-    # realpath until the mount answered. With two workers, the third Start and every other
-    # to_thread in the process then waited too.
+async def test_the_lock_walks_the_folder_once_and_bounded(runner_config, monkeypatch):
+    # The key walk answers, then the folder hangs. The flock uses that walk's result, so
+    # taking the lock touches nothing in the folder. Before, the flock walked it again,
+    # unbounded, in a default-executor thread, and the action ran when the mount answered.
     _fresh_prober(monkeypatch)
     config, claude_json = runner_config
     runner = SessionRunner(config, claude_json=claude_json)
+    hold = _Hold(monkeypatch, {config.projects_root / "alpha"}, after=1)
+    try:
+
+        async def _enter() -> None:
+            async with runner._bridge_flock("alpha"):
+                pass
+
+        await asyncio.wait_for(_enter(), 2 * _HOLD_TIMEOUT)
+        assert hold.answered == 1, "fixture: the key walk answered"
+    finally:
+        hold.release.set()
+
+
+async def test_a_folder_that_hangs_after_the_first_walk_is_still_refused_in_time(
+    runner_config, projects_root, monkeypatch
+):
+    # The walk before the spawn lock answers, and the folder hangs before the lock key is
+    # taken. The key walk is bounded too, so the Start, and the Stop queued behind it, are
+    # refused and do not run when the mount answers.
+    _fresh_prober(monkeypatch)
+    runner = _runner_with_rows(runner_config)
+    ran = _record_spawns(monkeypatch, runner)
+    hold = _Hold(monkeypatch, {projects_root / "alpha"}, after=1)
+    tasks = [
+        asyncio.create_task(runner.spawn_detailed("alpha")),
+        asyncio.create_task(runner.stop(RUNNING_ID)),
+    ]
+    try:
+        _done, pending = await asyncio.wait(tasks, timeout=4 * _HOLD_TIMEOUT)
+        assert not pending, "an action still waits for the hung folder"
+        assert hold.answered == 1, "fixture: the first walk answered"
+        assert all(isinstance(t.exception(), BridgeFolderUnanswered) for t in tasks)
+    finally:
+        hold.release.set()
+        await _settle(tasks)
+    await asyncio.sleep(0.05)
+    assert ran == []
+    assert runner._instances[RUNNING_ID].intentional_stop is False
+
+
+async def test_an_action_queued_behind_one_that_hung_in_the_section_is_refused(
+    runner_config, projects_root, monkeypatch
+):
+    # A Start passed the gate and then hung inside the section (a launch in the folder,
+    # say), so it holds the spawn lock until the mount answers. A Stop that comes later
+    # must not queue on that lock and run late: it is refused before the lock.
+    _fresh_prober(monkeypatch)
+    runner = _runner_with_rows(runner_config)
+    inside, leave = asyncio.Event(), asyncio.Event()
 
     async def _spawn_locked(name, **_kwargs):
-        raise AssertionError("the spawn must not run")
+        inside.set()
+        await leave.wait()  # the hung launch
+        raise AssertionError("not reached in this test")
 
     monkeypatch.setattr(runner._spawner, "_spawn_locked", _spawn_locked)
+    start = asyncio.create_task(runner.spawn_detailed("alpha"))
+    await asyncio.wait_for(inside.wait(), 5)
+    hold = _Hold(monkeypatch, {projects_root / "alpha"})
+    stop = asyncio.create_task(runner.stop(RUNNING_ID))
+    try:
+        _done, pending = await asyncio.wait([stop], timeout=4 * _HOLD_TIMEOUT)
+        assert not pending, "the Stop queued behind the hung Start"
+        assert isinstance(stop.exception(), BridgeFolderUnanswered)
+    finally:
+        hold.release.set()
+        await _settle([start, stop])
+    assert runner._instances[RUNNING_ID].intentional_stop is False
+
+
+async def test_waiting_actions_do_not_use_up_the_default_executor(
+    runner_config, projects_root, monkeypatch
+):
+    # Before the fix each Start held one default-executor thread in the flock's realpath
+    # until the mount answered. Each project has its own spawn lock, so with two workers
+    # the third Start, and every other to_thread in the process, then waited too.
+    _fresh_prober(monkeypatch)
+    baseline = await _lanes_settle_at(0)
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    ran = _record_spawns(monkeypatch, runner)
     loop = asyncio.get_running_loop()
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
     loop.set_default_executor(executor)
     names = ["alpha", "beta", "gamma"]
-    release = _hold_realpath(monkeypatch, {projects_root / name for name in names})
+    hold = _Hold(monkeypatch, {projects_root / name for name in names})
     tasks = [asyncio.create_task(runner.spawn_detailed(name)) for name in names]
     try:
         _done, pending = await asyncio.wait(tasks, timeout=6 * _HOLD_TIMEOUT)
         assert not pending, "a Start still waits for the hung folder"
         assert all(isinstance(t.exception(), BridgeFolderUnanswered) for t in tasks)
-        # The executor is free again: the bounded gate gave its threads back.
         assert await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 1.0) == "free"
-        lanes = await _lanes_settle_at(len(names))
-        assert lanes == len(names), "one probe thread per hung folder, outside the executor"
+        lanes = await _lanes_settle_at(baseline + len(names))
+        assert lanes == baseline + len(names), "one probe thread per hung folder"
         # A second round finds each folder in the stuck record: no wait, no new thread.
         started = time.monotonic()
         for name in names:
@@ -161,37 +256,81 @@ async def test_waiting_actions_do_not_use_up_the_default_executor(
         assert time.monotonic() - started < _HOLD_TIMEOUT / 2
         assert _probe_lanes() == lanes
     finally:
-        release.set()
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-    assert await _lanes_settle_at(0) == 0
+        hold.release.set()
+        await _settle(tasks)
+        executor.shutdown(wait=False)
+    assert ran == []
+
+
+async def test_a_hung_projects_root_costs_one_wait_and_one_thread(
+    runner_config, projects_root, monkeypatch
+):
+    # The gate probes the parent first on the same lane, so a hung projects_root is
+    # recorded once and every project under it is refused at once.
+    _fresh_prober(monkeypatch)
+    baseline = await _lanes_settle_at(0)
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    ran = _record_spawns(monkeypatch, runner)
+    hold = _Hold(monkeypatch, {projects_root})
+    try:
+        started = time.monotonic()
+        for name in ["alpha", "beta", "gamma"]:
+            with pytest.raises(BridgeFolderUnanswered):
+                await runner.spawn_detailed(name)
+        assert time.monotonic() - started < 2 * _HOLD_TIMEOUT
+        assert await _lanes_settle_at(baseline + 1) == baseline + 1
+    finally:
+        hold.release.set()
+    await _lanes_settle_at(baseline)
+    assert ran == []
 
 
 async def test_a_folder_that_answers_again_takes_the_lock_again(runner_config, monkeypatch):
     # The refusal lasts only while the folder hangs: once its probe returns, the stuck
     # record expires and the next action takes the lock as before.
     _fresh_prober(monkeypatch)
+    baseline = await _lanes_settle_at(0)
     config, claude_json = runner_config
     runner = SessionRunner(config, claude_json=claude_json)
-    release = _hold_realpath(monkeypatch, {config.projects_root / "alpha"})
+    hold = _Hold(monkeypatch, {config.projects_root / "alpha"})
     try:
         with pytest.raises(BridgeFolderUnanswered):
             async with runner._bridge_flock("alpha"):
                 raise AssertionError("the lock must not be taken")
     finally:
-        release.set()
-    await _lanes_settle_at(0)
+        hold.release.set()
+    assert await _lanes_settle_at(baseline) == baseline
     entered = False
     async with runner._bridge_flock("alpha"):
         entered = True
     assert entered
 
 
+def test_the_lock_key_is_the_one_other_processes_derive(runner_config):
+    # The flock gets the bounded walk's result as its key. It must name the same lock file
+    # as `atomicio._lock_key`, which a CLI process that predates this change still uses.
+    from clauster import atomicio
+
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    target = (config.projects_root / "alpha").expanduser()
+    assert runner._registry._folder_key("alpha") == atomicio._lock_key(target)
+
+
+def test_a_name_with_a_nul_byte_is_not_a_hang(runner_config):
+    # realpath raises ValueError for it. That is not a hang, so the pre-lock check lets
+    # it through, and the flock reports it as it did before.
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    runner._registry._refuse_hung_folder("ab\x00cd")
+    assert runner._registry._folder_key("ab\x00cd") is None
+
+
 def test_the_lifecycle_routes_answer_409_for_a_hung_folder(runner_config, monkeypatch):
     # The routes map the refusal to 409, never a 500. Spawn, resume and adopt already
     # mapped BridgeFolderUnanswered; stop, restart and forget did not.
-    monkeypatch.setattr(runner_state, "path_answers", lambda _path: False)
+    monkeypatch.setattr(runner_state, "bounded_realpath", lambda _path: None)
     config, _claude_json = runner_config
     runner = _runner_with_rows(runner_config)
     with TestClient(create_app(config, runner=runner)) as client:
@@ -201,6 +340,7 @@ def test_the_lifecycle_routes_answer_409_for_a_hung_folder(runner_config, monkey
             "restart": client.post(f"/api/instances/{RUNNING_ID}/restart"),
             "resume": client.post(f"/api/instances/{STOPPED_ID}/resume"),
             "forget": client.post(f"/api/instances/{STOPPED_ID}/forget"),
+            "adopt": client.post("/api/projects/beta/adopt"),
         }
         for name, response in calls.items():
             assert response.status_code == 409, (name, response.text)
@@ -208,20 +348,23 @@ def test_the_lifecycle_routes_answer_409_for_a_hung_folder(runner_config, monkey
     assert runner._instances[RUNNING_ID].intentional_stop is False
 
 
-def test_path_answers_is_true_for_a_missing_path_and_false_under_a_stuck_one(
+async def test_bounded_realpath_answers_a_missing_path_and_skips_a_stuck_one(
     tmp_path, monkeypatch
 ):
     # A non-strict realpath does not raise on a missing component, so a path that does
     # not exist (the forget fallback keys the lock by an instance id) still answers.
     prober = _fresh_prober(monkeypatch)
-    assert disc.path_answers(tmp_path / "no-such-project") is True
+    baseline = await _lanes_settle_at(0)
+    missing = tmp_path / "no-such-project"
+    assert disc.bounded_realpath(missing) == os.path.realpath(missing)
     hung = tmp_path / "hung"
-    release = _hold_realpath(monkeypatch, {hung})
+    hold = _Hold(monkeypatch, {hung})
     try:
-        assert disc.path_answers(hung) is False
+        assert disc.bounded_realpath(hung) is None
         assert prober.stuck_paths() == [hung]
         started = time.monotonic()
-        assert disc.path_answers(hung / "sub") is False
+        assert disc.bounded_realpath(hung / "sub") is None
         assert time.monotonic() - started < _HOLD_TIMEOUT / 2
     finally:
-        release.set()
+        hold.release.set()
+    assert await _lanes_settle_at(baseline) == baseline

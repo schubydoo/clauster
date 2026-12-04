@@ -196,15 +196,19 @@ def resolve_paths(paths: Iterable[Path]) -> dict[Path, Path]:
     return _PROBER.map(_resolve, paths)
 
 
-def path_answers(path: Path) -> bool:
-    """Return whether ``os.path.realpath(path)`` finished within the bound (TASK-610).
+def bounded_realpath(path: Path) -> str | None:
+    """Return ``os.path.realpath(path)``; ``None`` when it did not answer in time (TASK-610).
 
     The bridge-lifecycle lock is keyed by that realpath, so a Start, Stop or Resume runs
-    this first. It is the same walk the key runs, and a non-strict realpath does not raise
-    on a missing or unreadable component, so ``False`` means only that the path did not
-    answer in time. A path under a folder already found hung answers ``False`` at once.
+    this first and hands the result to the lock, which then walks nothing. A non-strict
+    realpath does not raise on a missing or unreadable component, so ``None`` means only
+    that the walk did not answer in time. It can still raise ``ValueError`` for a path
+    with a NUL byte. A path under a folder already found hung answers ``None`` at once.
+
+    The parent is probed first on the same lane. So a hung ``projects_root`` is recorded
+    once, and every project under it then answers ``None`` with no wait and no thread.
     """
-    return path in _PROBER.map(os.path.realpath, [path])
+    return _PROBER.map(os.path.realpath, [path.parent, path]).get(path)
 
 
 def _dir_state(path: Path) -> tuple[bool, bool]:

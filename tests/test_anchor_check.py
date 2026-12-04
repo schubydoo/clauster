@@ -520,6 +520,9 @@ def _leak_scenarios(monkeypatch):
     yield "anchor-request-failed", failing
     yield "environment-open", plain(_Api(pages=[open_page]))
     yield "list-unknown", plain(_Api(pages=[(200, {"data": [{"id": "cse_B"}]})]))
+    # Error bodies that echo the ids: the reason never takes text from a body.
+    yield "anchor-404-body", plain(_Api(anchor=(404, {"error": {"id": "cse_A", "env": ENV}})))
+    yield "list-500-body", plain(_Api(pages=[(500, {"error": "cse_B in env_x", "token": _TOKEN})]))
     yield "changed", changed
     yield "nothing-cleared", nothing_cleared
 
@@ -539,7 +542,28 @@ def test_no_keep_line_carries_the_token_a_session_id_or_an_environment_id(
         for secret in _SECRETS:
             assert secret not in caplog.text, (name, secret, line)
         names.append(name)
-    assert len(names) == 13
+    assert len(names) == 15
+
+
+@pytest.mark.parametrize(
+    ("api", "pointer_kw", "level"),
+    [
+        (_Api(), {"session_id": ""}, logging.INFO),  # no anchor: a known answer
+        (_Api(anchor=(200, {"status": "active"})), {}, logging.INFO),
+        (_Api(pages=[(200, {"data": [_session("cse_B")]})]), {}, logging.INFO),
+        (_Api(), {"session_id": "session_a b"}, logging.WARNING),  # malformed: a doubt
+        (_Api(anchor=(500, {})), {}, logging.WARNING),
+        (_Api(pages=[(500, {})]), {}, logging.WARNING),
+    ],
+    ids=["no-anchor", "anchor-open", "environment-open", "malformed", "anchor-500", "list-500"],
+)
+def test_a_known_answer_logs_at_info_and_a_doubt_at_warning(
+    tmp_path, caplog, api, pointer_kw, level
+):
+    assert _run(tmp_path, api, **pointer_kw)[0] is False
+    _kept(caplog, tmp_path / "proj")
+    kept = [r for r in caplog.records if r.getMessage().startswith("kept the bridge-pointer")]
+    assert [r.levelno for r in kept] == [level]
 
 
 def test_the_default_transport_timeout_shrinks_to_the_budget_left(monkeypatch):

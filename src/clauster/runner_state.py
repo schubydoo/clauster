@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import subprocess
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -56,7 +57,7 @@ from pathlib import Path
 from . import atomicio
 from .config import ClausterConfig
 from .db.stores import StateStore
-from .discovery import path_answers
+from .discovery import bounded_realpath
 from .models import InstanceStatus, RemoteControlInstance
 
 _log = logging.getLogger("clauster.runner_state")
@@ -337,20 +338,50 @@ class RunnerState:
 
         The lock key is the realpath of the project folder, and nothing bounded that walk:
         on a hung mount each Start, Stop or Resume held a default-executor thread until
-        the mount answered, and then ran (TASK-610). So the walk runs first through
-        discovery's bounded prober. A folder that does not answer raises
-        :class:`~clauster.runner.BridgeFolderUnanswered` (a 409) and takes no lock, on
-        every OS, so the refusal is the same everywhere.
+        the mount answered, and then ran (TASK-610). So the walk runs once, through
+        discovery's bounded prober (:meth:`_folder_key`), and the flock gets its result
+        as the key, so the acquire walks nothing in the project folder. A folder that does
+        not answer raises :class:`~clauster.runner.BridgeFolderUnanswered` (a 409) and
+        takes no lock, on every OS, so the refusal is the same everywhere.
         """
         target = (self._config.projects_root / name).expanduser()
-        if not await asyncio.to_thread(path_answers, target):
+        key = self._folder_key(name)
+        async with self._flock(target, key=key):
+            yield
+
+    def _folder_key(self, name: str) -> str | None:
+        """Return the bridge lock key of project ``name``, walked with a time bound (TASK-610).
+
+        Raises :class:`~clauster.runner.BridgeFolderUnanswered` when the folder does not
+        answer within discovery's probe bound. It runs on the event loop, like the other
+        bounded path checks (TASK-602): a newly hung folder holds the loop for one bound
+        once, and after that it is in the stuck record and costs nothing. So it never
+        waits for a default-executor thread. ``None`` (a name with a NUL byte) leaves the
+        key to :func:`atomicio.cross_process_lock`, which treats it as before.
+        """
+        target = (self._config.projects_root / name).expanduser()
+        try:
+            real = bounded_realpath(target)
+        except ValueError:
+            return None  # not a hang: a malformed path keeps its old outcome
+        if real is None:
             from .runner import BridgeFolderUnanswered  # deferred: runner imports this module
 
             raise BridgeFolderUnanswered(
                 f"the folder of {name!r} did not answer (a hung mount?); try again when it answers"
             )
-        async with self._flock(target):
-            yield
+        return os.path.normcase(real)
+
+    def _refuse_hung_folder(self, name: str) -> None:
+        """Raise BridgeFolderUnanswered now if project ``name``'s folder does not answer.
+
+        The lifecycle callers run this BEFORE they wait for :meth:`_spawn_lock_for`.
+        :meth:`_bridge_flock` checks again under the lock, but an action that passed it
+        and then hung inside the section (a launch in the folder, say) holds the lock
+        until the mount answers. Without this check every later Start, Stop or Resume of
+        the project would wait on the lock and run late (TASK-610).
+        """
+        self._folder_key(name)
 
     @contextlib.asynccontextmanager
     async def _store_flock(self) -> AsyncIterator[None]:
@@ -369,15 +400,16 @@ class RunnerState:
             yield
 
     @contextlib.asynccontextmanager
-    async def _flock(self, target: Path) -> AsyncIterator[None]:
+    async def _flock(self, target: Path, *, key: str | None = None) -> AsyncIterator[None]:
         """Hold :func:`atomicio.cross_process_lock` on ``target``, event-loop-safely.
 
         The shared acquire behind :meth:`_bridge_flock` / :meth:`_store_flock`: the
         blocking ``flock`` is entered/exited in a worker thread, and the lock dir is
         pinned to THIS runner's deployment (``self._lock_dir``) so a later global
-        ``configure_lock_dir`` for a different state dir can't redirect it.
+        ``configure_lock_dir`` for a different state dir can't redirect it. ``key`` is a
+        precomputed ``_lock_key(target)`` (see :meth:`_folder_key`).
         """
-        cm = atomicio.cross_process_lock(target, lock_dir=self._lock_dir)
+        cm = atomicio.cross_process_lock(target, lock_dir=self._lock_dir, key=key)
         acquire = asyncio.ensure_future(asyncio.to_thread(cm.__enter__))
         try:
             await asyncio.shield(acquire)

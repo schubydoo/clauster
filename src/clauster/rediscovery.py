@@ -1858,6 +1858,8 @@ class Rediscovery:
         # loaded. See the module docstring.
         from .runner import AdoptionUnavailable, InstanceStillLive, UnknownProject
 
+        # A hung folder is refused before the spawn lock, not queued behind it (TASK-610).
+        self._registry._refuse_hung_folder(name)
         async with self._registry._spawn_lock_for(name), self._registry._bridge_flock(name):
             if self._get_instance_for_project(name) is not None:
                 raise InstanceStillLive(f"{name!r} is already managed — nothing to adopt")

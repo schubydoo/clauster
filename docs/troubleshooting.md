@@ -513,7 +513,9 @@ The same bound applies to these cases:
   answers. A refused action does not run later, so click it again when the folder
   answers. **Restart** fails with the same 409, or with a 404 `project '<name>' not
   found` when the project already left the list. `clauster stop` exits with 1 and the
-  same message. The dashboard and the other projects keep working.
+  same message. So Clauster cannot stop a bridge in that folder until the folder
+  answers. The dashboard and the other projects keep working. If `projects_root`
+  itself hangs, these actions fail for every project, at once after the first wait.
 - A live standard bridge that Clauster does not manage can run in a folder that does
   not answer. A standard **Start** or **Resume** and an **Adopt** for that project
   then fail with `did not answer (a hung mount?); try again when it answers`.
