@@ -51,6 +51,7 @@ from ..dependencies import (
 )
 from ..engine import ambiguity_hint
 from ..hosted import NO_PROJECT_RESUME_DETAIL, HostedAgentMayBeRunning, HostedSessionError
+from ..hosted_transport import HostedTransportError
 from ..models import InstanceStatus, RemoteControlInstance, WorkingSession
 from ..redact import redact_for_disk
 from ..runner import (
@@ -250,7 +251,7 @@ async def _spawn_hosted(
             permission_mode=cast("PermissionMode", pm),
         )
     except HostedSessionError as exc:
-        # BEFORE `ClaustrumError`, which it subclasses. A `HostedSessionError` from the
+        # BEFORE `HostedTransportError`, which it subclasses. A `HostedSessionError` from the
         # engine is a precondition the caller got wrong, not a daemon fault — and
         # "hosted spawn failed" at 502 reads as the daemon being down, sending the
         # operator to the wrong place. `_resume_hosted` already orders the two this way.
@@ -259,7 +260,7 @@ async def _spawn_hosted(
         # `resume_uuid` (#1392) and `_spawn_session` mints a fresh session each call —
         # so the arm is what keeps the mapping right the day either changes.
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ClaustrumError as exc:
+    except HostedTransportError as exc:
         # Redacted: the daemon's text can echo the spawn's argv, paths or env (TASK-538).
         raise HTTPException(
             status_code=502, detail=redact_for_disk(f"hosted spawn failed: {exc}")
@@ -306,7 +307,7 @@ async def _resume_hosted(
         return await hosted.resume(client, hosted_id, cwd=str(path), claude_binary=binary)
     except HostedSessionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ClaustrumError as exc:
+    except HostedTransportError as exc:
         # Redacted, as the spawn's 502 is (TASK-538).
         raise HTTPException(
             status_code=502, detail=redact_for_disk(f"hosted resume failed: {exc}")

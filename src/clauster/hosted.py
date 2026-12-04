@@ -3,8 +3,9 @@
 clauster's *hosted* channel runs a headless ``claude`` stream-json agent on plain
 pipes through the claustrum daemon — not a ``remote-control`` bridge. This module
 is the channel's engine: it builds the observed claude-ssh spawn argv, drives one
-process via :class:`~clauster.claustrum_client.ClaustrumClient`, routes the
-agent's stdout NDJSON frames, sends user messages, and stops the session.
+process via a :class:`~clauster.hosted_transport.HostedTransport` (the claustrum
+client is its only implementation), routes the agent's stdout NDJSON frames, sends
+user messages, and stops the session. It imports no transport implementation.
 
 Frame routing splits the stdout stream two ways (per
 ``scratch/ccd-remote-protocol-spec.md`` §5–6 + ``scratch/hosted-protocol-empirical.md``):
@@ -49,15 +50,15 @@ from typing import Any, TypeGuard, cast, get_args
 from pydantic import ValidationError
 
 from . import procutil
-from .claustrum_client import (
-    ClaustrumClient,
-    ClaustrumError,
-    DaemonUnreachable,
-    ProcessStream,
-    _Subscriber,
-)
 from .config import INHERIT_PERMISSION_MODE, PermissionMode
 from .hosted_events import GapRangeEvent, HostedEvent, ReattachedEvent, StdinFrame
+from .hosted_transport import (
+    HostedTransport,
+    HostedTransportError,
+    TransportStream,
+    TransportUnreachable,
+    _Subscriber,
+)
 from .models import (
     InstanceStatus,
     RemoteControlInstance,
@@ -124,7 +125,7 @@ _ORPHAN_DETAIL = "still running, but Clauster could not reattach it"
 _ORPHAN_EXITED_DETAIL = "the agent exited after Clauster could not reattach it; session lost"
 
 
-class HostedSessionError(ClaustrumError):
+class HostedSessionError(HostedTransportError):
     """Raised when a hosted-session operation is invalid for the current state."""
 
 
@@ -138,7 +139,7 @@ class HostedAgentMayBeRunning(HostedSessionError):
 
 # Returns a connected daemon client (the routes pass ``ClaustrumDaemon.ensure``). Only an
 # ERROR row needs one, to end its agent before Stop, Kill or Forget acts on the row.
-DaemonConnect = Callable[[], Awaitable[ClaustrumClient]]
+DaemonConnect = Callable[[], Awaitable[HostedTransport]]
 
 
 def _refused_uuid_shape(value: Any) -> str:
@@ -317,7 +318,7 @@ class _LostRow:
     successful retry tells to reconnect (:meth:`HostedSession.notify_replaced`).
     """
 
-    client: ClaustrumClient
+    client: HostedTransport
     requests: tuple[_ControlRequest, ...] = ()
     event_seq: int = 0
     retired: HostedSession | None = None
@@ -326,7 +327,7 @@ class _LostRow:
 class HostedSession:
     """One headless stream-json ``claude`` session driven over the claustrum daemon.
 
-    Construct with a connected :class:`ClaustrumClient`, a client-chosen
+    Construct with a connected :class:`HostedTransport`, a client-chosen
     ``process_id`` (a ULID — claustrum's spawn contract is client-keyed), and the
     resolved ``claude`` binary; then :meth:`start` to spawn and begin pumping the
     stream. Read live events via :meth:`subscribe`, drive the conversation with
@@ -336,7 +337,7 @@ class HostedSession:
 
     def __init__(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         process_id: str,
         claude_binary: str,
         *,
@@ -405,7 +406,7 @@ class HostedSession:
         # Latched at the start of stop() so a concurrent respond_control fails closed
         # rather than writing a control_response into a session being killed.
         self._stopping = False
-        self._stream: ProcessStream | None = None
+        self._stream: TransportStream | None = None
         self._source: asyncio.Queue[Mapping[str, Any]] | None = None
         self._pump_task: asyncio.Task[None] | None = None
 
@@ -415,7 +416,7 @@ class HostedSession:
         return self._process_id
 
     @property
-    def client(self) -> ClaustrumClient:
+    def client(self) -> HostedTransport:
         """The daemon connection this session currently runs over."""
         return self._client
 
@@ -586,7 +587,7 @@ class HostedSession:
         self._pump_task = asyncio.create_task(self._pump(backlog))
         return result
 
-    async def rebind(self, client: ClaustrumClient) -> dict[str, Any]:
+    async def rebind(self, client: HostedTransport) -> dict[str, Any]:
         """Continue this running session over a new daemon connection (TASK-518).
 
         The daemon ended the old connection, but the agent kept running under it
@@ -595,7 +596,7 @@ class HostedSession:
         parked permission prompts stay, so an open view goes on streaming and a prompt
         that waited through the drop can still be answered.
 
-        The :class:`ProcessStream` stays too, adopted by the new client, and the
+        The :class:`TransportStream` stays too, adopted by the new client, and the
         reattach asks from the stream's own ``last_seq``. The stream holds any partial
         line of the frame at that seq, so the replay completes the line instead of
         losing its head. Events the old connection delivered but the pump had not
@@ -637,7 +638,7 @@ class HostedSession:
             result = await client.reattach(self._process_id, from_seq)
         except BaseException as exc:
             self._drop_subscription()
-            cause = str(exc) if isinstance(exc, ClaustrumError) else type(exc).__name__
+            cause = str(exc) if isinstance(exc, HostedTransportError) else type(exc).__name__
             self._latch_lost(redact_for_disk(f"{_REATTACH_FAILED_PREFIX}: {cause}"))
             raise
         if not result.get("found"):
@@ -763,7 +764,7 @@ class HostedSession:
         """
         if self.status != "running":
             # Guard before consuming the parked request: a crashed/stopped session
-            # would make the stdin write raise ClaustrumError (which the API doesn't
+            # would make the stdin write raise HostedTransportError (which the API doesn't
             # map), and the request would be consumed with no control_response sent.
             raise HostedSessionError(f"cannot respond on a {self.status} hosted session")
         if self._stopping:
@@ -871,7 +872,7 @@ class HostedSession:
                         )
                     except TimeoutError:
                         pass
-        except ClaustrumError as exc:  # daemon loss during stop (CL-4b)
+        except HostedTransportError as exc:  # daemon loss during stop (CL-4b)
             self.status = InstanceStatus.ERROR
             # The agent may still run: the row says why, as _fail_closed's does.
             self.error_detail = detail = redact_for_disk(f"stop failed: {exc}")
@@ -1135,7 +1136,7 @@ class HostedSession:
                     )
         except asyncio.CancelledError:
             raise
-        except ClaustrumError as exc:  # daemon loss mid-pump (CL-4b)
+        except HostedTransportError as exc:  # daemon loss mid-pump (CL-4b)
             # A daemon-side failure surfaced through the reader or a stdin write; report it,
             # don't swallow. An RpcError comes from a healthy daemon whose agent still runs,
             # so this path ends the agent too; on a lost connection that kill just fails.
@@ -1203,7 +1204,7 @@ class HostedSession:
             try:
                 await self._client.kill(self._process_id, signal="KILL")
                 self.end_lost()
-            except ClaustrumError as kill_exc:
+            except HostedTransportError as kill_exc:
                 logger.warning(
                     "hosted: could not end agent %s after pump failure: %s",
                     self._process_id,
@@ -1399,7 +1400,7 @@ class HostedSession:
             self._pump_task.cancel()
             try:
                 await self._pump_task
-            except (asyncio.CancelledError, ClaustrumError):
+            except (asyncio.CancelledError, HostedTransportError):
                 pass
             except Exception as exc:
                 logger.exception(
@@ -1516,7 +1517,7 @@ class HostedManager:
 
     async def spawn(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         *,
         project: str,
         label: str,
@@ -1528,7 +1529,7 @@ class HostedManager:
         """Start a hosted session and register its dashboard instance.
 
         ``client`` is the connected daemon client (the caller sources it from
-        ``app.state.claustrum_daemon``). Propagates :class:`ClaustrumError` if the
+        ``app.state.claustrum_daemon``). Propagates :class:`HostedTransportError` if the
         spawn RPC fails — the caller maps it to an HTTP error and nothing is
         registered.
         """
@@ -1546,7 +1547,7 @@ class HostedManager:
 
     async def _spawn_session(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         *,
         project: str,
         label: str,
@@ -1653,7 +1654,7 @@ class HostedManager:
         if task.cancelled():
             return
         exc = task.exception()  # retrieved, so a cancelled caller leaves no warning
-        if exc is not None and not isinstance(exc, ClaustrumError):
+        if exc is not None and not isinstance(exc, HostedTransportError):
             # The class name only: the message can quote the answer.
             logger.error("hosted: answering a parked prompt failed (%s)", type(exc).__name__)
 
@@ -1694,7 +1695,7 @@ class HostedManager:
 
     async def resume(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         hosted_id: str,
         *,
         cwd: str,
@@ -1709,7 +1710,7 @@ class HostedManager:
         is unknown, still running, has no captured uuid to resume from, has a captured
         uuid that :func:`build_hosted_argv` refuses as malformed (#1392), or has no
         ``project`` to respawn into — the last of which is what a record that degraded on
-        ``project`` leaves behind (#1381). A :class:`ClaustrumError` from the spawn
+        ``project`` leaves behind (#1381). A :class:`HostedTransportError` from the spawn
         propagates (the caller maps it).
 
         Serialized per id (see :meth:`_lock_for`): two concurrent resume(id) can't
@@ -1724,7 +1725,7 @@ class HostedManager:
 
     async def _resume_locked(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         hosted_id: str,
         *,
         cwd: str,
@@ -1810,7 +1811,7 @@ class HostedManager:
         return self._synced(instance)
 
     @staticmethod
-    async def _end_error_agent(client: ClaustrumClient, hosted_id: str, *, action: str) -> None:
+    async def _end_error_agent(client: HostedTransport, hosted_id: str, *, action: str) -> None:
         """End an ERROR row's agent through the daemon before Resume spawns (TASK-461).
 
         An ERROR row can still own a live agent: the pump's kill failed, a stop lost
@@ -1836,7 +1837,7 @@ class HostedManager:
         """
         try:
             await client.kill(hosted_id, signal="KILL")
-        except ClaustrumError as exc:
+        except HostedTransportError as exc:
             raise HostedAgentMayBeRunning(
                 redact_for_disk(
                     f"cannot {action}: the old agent may still be running, and the daemon "
@@ -1866,7 +1867,7 @@ class HostedManager:
             )
         try:
             client = await connect()
-        except (ClaustrumError, OSError) as exc:
+        except (HostedTransportError, OSError) as exc:
             raise HostedAgentMayBeRunning(
                 redact_for_disk(
                     f"cannot {action}: the agent may still be running, and the claustrum "
@@ -2007,7 +2008,7 @@ class HostedManager:
                 )
             await self._end_error_row_agent(key, connect=connect, action="forget")
             # Detach the terminal session like resume() retires a dead row — drops the
-            # client-side ProcessStream subscriber deterministically instead of leaking it.
+            # client-side TransportStream subscriber deterministically instead of leaking it.
             if session is not None:
                 await session.detach()
             self._sessions.pop(key, None)
@@ -2073,7 +2074,7 @@ class HostedManager:
 
     async def reattach_all(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         *,
         history_for: Callable[[RemoteControlInstance], list[dict[str, Any]]] | None = None,
     ) -> list[RemoteControlInstance]:
@@ -2092,7 +2093,7 @@ class HostedManager:
 
     async def on_connected(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         *,
         history_for: Callable[[RemoteControlInstance], list[dict[str, Any]]] | None,
     ) -> None:
@@ -2120,7 +2121,7 @@ class HostedManager:
 
     async def _retry_lost_rows(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         *,
         history_for: Callable[[RemoteControlInstance], list[dict[str, Any]]] | None,
     ) -> None:
@@ -2188,7 +2189,7 @@ class HostedManager:
 
     async def _reattach_all_locked(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         *,
         history_for: Callable[[RemoteControlInstance], list[dict[str, Any]]] | None = None,
     ) -> list[RemoteControlInstance]:
@@ -2259,7 +2260,7 @@ class HostedManager:
 
     async def _restore_record(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         process_id: str,
         fields: dict,
         *,
@@ -2295,7 +2296,7 @@ class HostedManager:
 
     async def _reattach_row(
         self,
-        client: ClaustrumClient,
+        client: HostedTransport,
         process_id: str,
         instance: RemoteControlInstance,
         *,
@@ -2357,15 +2358,15 @@ class HostedManager:
             # Reuse the cursor `_instance_from_record` already coerced rather than
             # re-deriving it from the raw record: a bare `int()` here raised
             # ValueError/TypeError/OverflowError on a junk persisted value, which is
-            # not a ClaustrumError, so it escaped the handler below AND the lifespan's
+            # not a HostedTransportError, so it escaped the handler below AND the lifespan's
             # (app.py) — a junk cursor failed the whole app boot. One coercion site.
             result = await session.reattach(instance.daemon_last_seq, history_loader=loader)
-        except ClaustrumError as exc:
+        except HostedTransportError as exc:
             detail = redact_for_disk(f"reattach failed: {exc}")
             logger.warning(
                 "hosted: reattach of %s failed: %s", process_id, redact_for_disk(str(exc))
             )
-            if client.lost or isinstance(exc, DaemonUnreachable):
+            if client.lost or isinstance(exc, TransportUnreachable):
                 # The connection dropped during the pass (a write can fail before the
                 # reader sees the EOF), or the request timed out on a slow daemon that
                 # still owns the agent: either way it may well still run. Probe for it,
@@ -2570,7 +2571,7 @@ class HostedManager:
             start_ticks=instance.agent_start_ticks,
         )
 
-    async def rebind_all(self, client: ClaustrumClient) -> None:
+    async def rebind_all(self, client: HostedTransport) -> None:
         """Reattach every running session over a new daemon connection (TASK-518).
 
         The daemon manager calls this after it replaced a connection the daemon ended.
@@ -2618,13 +2619,15 @@ class HostedManager:
                     # Any fault, not only a daemon error: one bad session must not leave
                     # the rest of the loop on the dead client (reattach_all's rule).
                     # rebind() has already latched ERROR on this session.
-                    cause = str(exc) if isinstance(exc, ClaustrumError) else type(exc).__name__
+                    cause = (
+                        str(exc) if isinstance(exc, HostedTransportError) else type(exc).__name__
+                    )
                     reason = redact_for_disk(f"{_REATTACH_FAILED_PREFIX}: {cause}")
                     logger.warning(
                         "hosted: rebind of %s failed: %s",
                         key,
                         reason,
-                        exc_info=not isinstance(exc, ClaustrumError),
+                        exc_info=not isinstance(exc, HostedTransportError),
                     )
                     killed = False
                     # Not during shutdown: the agent would otherwise survive the restart.
@@ -2632,7 +2635,7 @@ class HostedManager:
                         try:
                             await client.kill(key, signal="KILL")
                             killed = True
-                        except ClaustrumError as kill_exc:
+                        except HostedTransportError as kill_exc:
                             logger.warning(
                                 "hosted: could not end agent %s after a failed reattach: %s",
                                 key,
@@ -2707,7 +2710,7 @@ class HostedManager:
             await self._persist()
 
     @staticmethod
-    def _lost_row(client: ClaustrumClient, session: HostedSession) -> _LostRow:
+    def _lost_row(client: HostedTransport, session: HostedSession) -> _LostRow:
         """Build the retry entry of a retired ``session`` lost on ``client`` (TASK-526)."""
         return _LostRow(client, session.lost_requests, session.event_seq, session)
 
@@ -2931,7 +2934,7 @@ class HostedManager:
         Total over the record map (#1343). :func:`_coerce_seq` made one field total;
         every *other* persisted field still reached the model unguarded, so a junk
         ``project``/``label``/``permission_mode``/``agent_pid``/… raised
-        ``ValidationError`` — which is not a :class:`ClaustrumError`, so it escaped
+        ``ValidationError`` — which is not a :class:`HostedTransportError`, so it escaped
         both :meth:`reattach_all`'s per-session handler and the lifespan's in
         ``app.py``: one corrupt record failed the whole app boot. Such a record now
         degrades to :meth:`_degraded_row` and is logged at WARNING — visibly, not

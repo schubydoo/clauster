@@ -33,7 +33,7 @@ from . import (
     usage,
 )
 from .auth import LoginThrottle
-from .claustrum_client import ClaustrumClient, ClaustrumError
+from .claustrum_client import ClaustrumClient
 from .claustrum_daemon import ClaustrumDaemon
 from .clone_jobs import CloneJobManager
 from .config import ClausterConfig
@@ -43,6 +43,7 @@ from .discovery import (
 )
 from .engine import ClausterEngine
 from .hosted import HostedManager
+from .hosted_transport import HostedTransportError
 from .models import (
     RemoteControlInstance,
 )
@@ -523,7 +524,7 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
                 # without a live client (nothing to reattach through).
                 if daemon.client is not None:
                     await app.state.hosted.reattach_all(daemon.client, history_for=_hosted_history)
-            except ClaustrumError as exc:
+            except HostedTransportError as exc:  # a ClaustrumError or a hosted-engine refusal
                 # Fail-closed: the daemon's health carries the error and hosted
                 # spawns are refused, but bridges (and startup) are unaffected.
                 logger.warning("claustrum daemon unavailable at startup: %s", exc)

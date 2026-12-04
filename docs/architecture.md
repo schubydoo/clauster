@@ -51,6 +51,7 @@ Key modules under `src/clauster/`:
 | `claustrum_client.py` | Async unix-socket NDJSON JSON-RPC client for the claustrum daemon (hosted live-view channel; experimental). |
 | `claustrum_daemon.py` | Connect-or-spawn lifecycle + auth-token management + health for the per-deployment claustrum daemon (experimental). |
 | `hosted.py` | Hosted-channel session engine — `HostedSession` (stream-json spawn, stdout control-plane routing, redaction + ring buffer + fan-out, fail-closed permission parking) and `HostedManager` (registry, separate from the bridge runner). Has a live-view + permissions UI and reattaches across restarts; experimental. |
+| `hosted_transport.py` | The transport contract between `hosted.py` and the process host of an agent: `HostedTransport` (spawn, stdin, kill, reattach, stream, adopt-stream, lost-connection signal), `TransportStream`, and the transport error base. `claustrum_client.py` is its only implementation, and `hosted.py` imports no transport implementation. |
 | `hosted_state.py` | Legacy `hosted_state.json` store for hosted sessions, keyed by `claustrum_process_id` — now an import source only (hosted-session records live in `clauster.db`, letting a Clauster restart reattach them). |
 | `hooks/resume_recap.py` | The `SessionStart` hook that recaps the prior conversation into a restarted bridge. |
 
