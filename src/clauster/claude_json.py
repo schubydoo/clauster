@@ -143,6 +143,22 @@ def _parse_float(text: str) -> float:
     return value
 
 
+def _parse_int(text: str) -> int:
+    """``parse_int`` hook: refuse an integer literal past the double range (400 digits, say).
+
+    Python keeps it exact, but the CLI's ``JSON.parse`` reads it as ``Infinity`` and its next
+    save of the file writes ``null`` in its place (TASK-583). ``parse_float`` never sees such a
+    literal, because it has no fraction or exponent. A literal over Python's 4300-digit limit
+    still raises ``ValueError`` from ``int()``, which the reader's generic arm reports.
+    """
+    value = int(text)
+    try:
+        float(value)
+    except OverflowError:
+        raise _NonFiniteNumber from None
+    return value
+
+
 def _read_claude_json(claude_json: Path) -> tuple[str | None, dict]:
     """Return ``(raw_text, parsed_dict)`` for ``claude_json``.
 
@@ -152,7 +168,8 @@ def _read_claude_json(claude_json: Path) -> tuple[str | None, dict]:
     undecodable bytes, malformed or truncated JSON, a >4300-digit int literal, an
     ``Infinity``/``NaN`` literal (Python's parser accepts it, JSON and the CLI do not), a
     number past the double range such as ``1e400`` (valid JSON, but Python reads it as
-    ``inf`` and no JSON writer can write it back as it was), nesting too deep for the
+    ``inf`` and no JSON writer can write it back as it was) or an integer literal past it
+    (the CLI reads it as ``Infinity`` and saves ``null``), nesting too deep for the
     parser, or a valid-JSON non-object root. A read error
     (``PermissionError``) propagates unchanged. Either way the caller writes nothing.
     """
@@ -168,7 +185,12 @@ def _read_claude_json(claude_json: Path) -> tuple[str | None, dict]:
     # caller touched, and skip the backup: every other project, trust grant and account
     # key was lost (#1600).
     try:
-        data = json.loads(raw, parse_constant=_refuse_constant, parse_float=_parse_float)
+        data = json.loads(
+            raw,
+            parse_constant=_refuse_constant,
+            parse_float=_parse_float,
+            parse_int=_parse_int,
+        )
     except _NonFiniteNumber as exc:
         reason = "it holds Infinity, NaN or a number too large for Clauster to write back"
         raise ClaudeJsonUnparseable(claude_json, reason) from exc

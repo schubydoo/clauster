@@ -88,6 +88,10 @@ UNPARSEABLE = [
     # Valid JSON, but float() reads it as inf, and the old render wrote it back as the bare
     # word Infinity: a trust write broke the file for the CLI.
     pytest.param(b'{"n": 1e400, "m": -2.5E+999}', id="past-double-range"),
+    # An integer literal past the double range: Python keeps it exact, but the CLI reads it as
+    # Infinity and saves null in its place (TASK-583).
+    pytest.param(b'{"n": 1' + b"0" * 400 + b"}", id="int-past-double-range"),
+    pytest.param(b'{"n": [-1' + b"0" * 400 + b"]}", id="negative-int-past-double-range"),
 ]
 
 

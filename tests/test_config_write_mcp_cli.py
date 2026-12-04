@@ -1964,9 +1964,10 @@ def test_route_server_edit_with_masked_value_keeps_stored_and_skips_cli(
 
 # --- TASK-583: no `claude mcp` spawn over a ~/.claude.json the CLI would rewrite ---------
 
-# Each literal is one the reader refuses: Python reads it as a float that JSON cannot hold,
-# and the real CLI saved such a value back as `null` (seen in the 1.6 sandbox for `1e400`).
-_UNWRITABLE_NUMBERS = ["1e400", "-1e400", "Infinity", "NaN"]
+# Each literal is one the reader refuses: a number the CLI's JSON.parse reads as Infinity or
+# NaN, and the real CLI saved such a value back as `null` (seen in the 1.6 sandbox for `1e400`).
+# The 400-digit integer is exact in Python but past the double range in JavaScript.
+_UNWRITABLE_NUMBERS = ["1e400", "-1e400", "Infinity", "NaN", "1" + "0" * 400]
 
 _SCOPE_BODIES = {
     "user": {"scope": "user", "confirm": cw.USER_SCOPE_TOKEN},

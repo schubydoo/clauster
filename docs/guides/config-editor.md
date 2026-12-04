@@ -523,7 +523,7 @@ mask must stay in its place. All masks look the same, so to change one masked
 entry of such a list, type the real value of every masked entry in that list.
 
 A masked value stays bound to the `url` beside it. Clauster binds each mask to
-the nearest object or list above it that holds a `url` key, at any depth. For
+the nearest object or list above it that has a `url` key in it or below it. For
 example, in `{"a": {"url": "...", "apiKey": "********"}}` the mask of `apiKey` is
 bound to `a`. If you change, add or remove a `url` in that object or list while
 it still holds a mask, the save is refused (`422`, "a url changed") and the
