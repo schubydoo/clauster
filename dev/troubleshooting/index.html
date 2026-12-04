@@ -3032,12 +3032,30 @@ that answers but always takes more than 1 second stays hidden.</p>
 <li>While a folder does not answer, the ghost-environment reaper refuses to run. A fork
   of a conversation is refused for a project whose transcript directory that folder
   can share.</li>
-<li>A bridge that runs in the folder shows its sessions as external until the folder
-  answers.</li>
+<li>The warning can name the folder of a running session, inside or outside
+  <code>projects_root</code>. Clauster leaves that session out of the dashboard counts until
+  the folder answers. It does not show the session as external, does not offer to
+  adopt it, and does not take it as a reason to remove a stopped card.</li>
+<li>On Linux and macOS, if the project folder itself does not answer, <strong>Start</strong>,
+  <strong>Stop</strong>, <strong>Resume</strong>, <strong>Adopt</strong> and <strong>Forget</strong> for that project do not finish
+  until the folder answers. The dashboard and the other projects keep working.</li>
+<li>A live standard bridge that Clauster does not manage can run in a folder that does
+  not answer. A standard <strong>Start</strong> or <strong>Resume</strong> and an <strong>Adopt</strong> for that project
+  then fail with <code>did not answer (a hung mount?); try again when it answers</code>.
+  Clauster does not start a second bridge beside the live one. On Linux and macOS,
+  the previous item applies instead when the project folder hung before the action
+  started.</li>
+<li>Each folder that does not answer can hold all of Clauster, <code>/healthz</code> included, for
+  up to 1 second the first time Clauster meets it. Two session folders under the
+  same hung mount count as two folders. If many folders hang at the same time,
+  Clauster can pause for that many seconds once.</li>
+<li>If <code>projects_root</code> hangs, the <code>config</code> row of <code>clauster doctor</code> and of the
+  dashboard checks fails with <code>invalid config:</code> and the message <code>projects_root did
+  not answer within 1.0s (a hung mount?)</code>. A config load and a config write fail
+  with the same message. So if <code>projects_root</code> hangs when Clauster starts, Clauster
+  does not start. Under the <code>install-service</code> unit, systemd starts it again after
+  5 seconds.</li>
 </ul>
-<p>This protects the project list only. If a session runs in the folder that hangs,
-Clauster can still wait on that folder when it checks the session, and the dashboard
-can then stop answering until the folder answers.</p>
 <p><strong>Fix:</strong></p>
 <ol>
 <li>On the Clauster host, run <code>ls</code> on the folder as the user that runs Clauster. If

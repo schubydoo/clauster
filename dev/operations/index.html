@@ -1978,7 +1978,7 @@ again.</p>
 <tr>
 <td><code>config</code></td>
 <td><code>clauster.yml</code> loads and passes the fail-closed validators.</td>
-<td><strong>FAIL</strong> if missing/invalid.</td>
+<td><strong>FAIL</strong> if missing/invalid. <strong>FAIL</strong> <code>projects_root did not answer within 1.0s (a hung mount?)</code> if the <code>projects_root</code> check takes more than 1 second.</td>
 </tr>
 <tr>
 <td><code>claude</code></td>
@@ -1993,7 +1993,7 @@ again.</p>
 <tr>
 <td><code>projects_root</code></td>
 <td><code>projects_root</code> exists and is a directory.</td>
-<td><strong>FAIL</strong> if not.</td>
+<td><strong>FAIL</strong> if not, or if the check takes more than 1 second (a hung mount).</td>
 </tr>
 <tr>
 <td><code>state_dir</code></td>
@@ -2013,12 +2013,12 @@ again.</p>
 <tr>
 <td><code>workspace-trust</code></td>
 <td>How many discovered projects are trusted (reports <code>N/M discovered projects trusted</code>). Per-repo since Claude Code 2.1.232 — a git repo needs its own grant, so a <code>projects_root</code> grant no longer covers nested repos.</td>
-<td><strong>WARN</strong> if any discovered project is untrusted — advisory, recoverable from the UI (Trust &amp; start, or Trust all).</td>
+<td><strong>WARN</strong> if any discovered project is untrusted — advisory, recoverable from the UI (Trust &amp; start, or Trust all). <strong>WARN</strong> <code>projects not scanned: …</code> if <code>projects_root</code> cannot be listed.</td>
 </tr>
 <tr>
 <td><code>bundle-env</code></td>
 <td>(Linux) whether a running bridge, background agent or the claustrum daemon still has an older standalone binary's runtime environment (<code>_PYI_*</code> variables, or a <code>_MEI…</code> directory in <code>LD_LIBRARY_PATH</code>). It reads <code>/proc</code> for processes of the same user only, and it names only the process and its pid, never a value.</td>
-<td><strong>WARN</strong> naming each such process: restart it (see <a href="../troubleshooting/#in-a-session-node-fails-with-glibc_238-not-found-or-clauster-cannot-load-libpython">troubleshooting</a>). <strong>WARN</strong> naming each process whose environment could not be read (another user's process, a read error, or an empty environment), because an unread process is not a clean one: <code>N clean, M could not be read: …</code>, or <code>check not completed: …</code> when none could be read. A process that exited during the check is left out. <strong>WARN</strong> <code>could not check: &lt;error type&gt;</code> if the probe itself failed. Never FAIL. On macOS and Windows the row says that it was not checked.</td>
+<td><strong>WARN</strong> naming each such process: restart it (see <a href="../troubleshooting/#in-a-session-node-fails-with-glibc_238-not-found-or-clauster-cannot-load-libpython">troubleshooting</a>). <strong>WARN</strong> naming each process whose environment could not be read (another user's process, a read error, or an empty environment), because an unread process is not a clean one: <code>N clean, M could not be read: …</code>, or <code>check not completed: …</code> when none could be read. A process that exited during the check is left out. <strong>WARN</strong> <code>could not check: &lt;error type&gt;</code> if the probe itself failed. Never FAIL. On macOS and Windows the row says that it was not checked. <strong>WARN</strong> <code>not checked: the projects were not scanned</code> when the <code>workspace-trust</code> scan failed.</td>
 </tr>
 <tr>
 <td><code>version</code></td>
