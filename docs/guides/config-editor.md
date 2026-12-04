@@ -544,14 +544,14 @@ it, then save. A save that removes the whole `env` object removes the URL too.
 Clauster compares these `env` names without case, because Windows reads
 environment names that way. Other `env` masks are not bound to the URL.
 
-The rule compares one settings file only. If the URL and the credential are in
-files of two different scopes, a change of the URL keeps the credential in the
-other file. If no gateway credential is set at all, Claude Code sends the
+The `ANTHROPIC_BASE_URL` rule compares one settings file only. If the URL and
+the credential are in files of two different scopes, a change of the URL keeps
+the credential in the other file. If no gateway credential is set at all, Claude Code sends the
 claude.ai login token of the host to the URL. No mask is involved, so Clauster
 does not refuse that save. Set the URL only to a host that you trust with that
 login.
 
-The rule has these limits:
+The `url` rule has these limits:
 
 - Only a key named exactly `url` counts. A mask is not bound to `baseUrl`,
   `endpoint` or a URL in a list of strings. In `env`, only
