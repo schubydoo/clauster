@@ -155,10 +155,11 @@ def _cross_process_lock_file(
     LATER ``configure_lock_dir`` for a different state dir in the same process can't
     silently redirect its lock files away from the ones external processes use.
 
-    ``key`` is ``_lock_key(target)`` computed by the caller, which then skips the realpath
-    walk here. The bridge lifecycle passes it, because it walks the project folder with a
-    time bound first (TASK-610). It must equal ``_lock_key(target)``, or another process
-    locks a different file.
+    ``key`` names the lock file in place of ``_lock_key(target)``, and the realpath walk
+    here is skipped. The bridge lifecycle passes it (TASK-610): ``_lock_key(target)``
+    computed after a bounded walk of the project folder, or an instance-id key that names
+    no folder. A key for a file must equal ``_lock_key(target)``, or another process locks
+    a different file.
     """
     if lock_dir is None:
         with _LOCK_DIR_LOCK:
@@ -178,7 +179,7 @@ def cross_process_lock(target: Path, *, lock_dir: Path | None = None, key: str |
     without a lock artifact appearing beside the target. ``lock_dir`` pins that
     directory per-caller instead (see :func:`_cross_process_lock_file`) — deployment-
     bound callers pass their own so a later global reconfigure can't redirect them.
-    ``key`` passes a precomputed ``_lock_key(target)`` (see
+    ``key`` names the lock file in place of ``_lock_key(target)`` (see
     :func:`_cross_process_lock_file`), so the acquire touches only the lock dir, never
     ``target``. Layered UNDER the caller's :func:`inproc_path_lock` (always acquired
     inproc-first, cross-process-second, in that order everywhere) so the two never

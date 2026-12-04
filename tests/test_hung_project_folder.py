@@ -101,6 +101,19 @@ def _record_spawns(monkeypatch, runner: SessionRunner) -> list[str]:
     return ran
 
 
+def _record_lock_keys(monkeypatch) -> list[str | None]:
+    """Record the ``key`` of each cross-process lock the runner takes, in order."""
+    keys: list[str | None] = []
+    real = runner_state.atomicio.cross_process_lock
+
+    def _record(target, *, lock_dir=None, key=None):
+        keys.append(key)
+        return real(target, lock_dir=lock_dir, key=key)
+
+    monkeypatch.setattr(runner_state.atomicio, "cross_process_lock", _record)
+    return keys
+
+
 async def _settle(tasks) -> None:
     for task in tasks:
         task.cancel()
@@ -342,6 +355,56 @@ async def test_a_request_name_is_validated_before_any_walk(runner_config, monkey
     with pytest.raises(UnknownProject, match="invalid project name"):
         await runner.trust_project(name)  # the resolver's own check still guards trust
     assert walked == []
+
+
+@pytest.mark.parametrize(
+    ("segment", "instance_id"), [("%2E%2E", ".."), ("..%5C..", "..\\.."), ("deadbeef", "deadbeef")]
+)
+def test_forget_of_an_unknown_id_walks_no_folder_and_answers_404(
+    runner_config, monkeypatch, segment, instance_id
+):
+    # With no record that names a project, forget locks by the id from the URL. That id
+    # names no folder. A ``..`` must not walk outside projects_root on the event loop, and
+    # a hung projects_root must not turn the 404 for an unknown id into a 409.
+    walked: list[Path] = []
+
+    def _hung(path):
+        walked.append(path)
+        return None
+
+    monkeypatch.setattr(runner_state, "bounded_realpath", _hung)
+    keys = _record_lock_keys(monkeypatch)
+    config, _claude_json = runner_config
+    runner = _runner_with_rows(runner_config)
+    with TestClient(create_app(config, runner=runner)) as client:
+        response = client.post(f"/api/instances/{segment}/forget")
+    assert response.status_code == 404, response.text
+    assert repr(instance_id) in response.json()["detail"]  # the decoded id reached forget
+    assert walked == []
+    # It still takes the cross-process lock. The store lock passes no key, so skip it.
+    assert [key for key in keys if key is not None] == [f"instance-id:{instance_id}"]
+
+
+async def test_forget_of_a_known_project_takes_that_project_s_lock(runner_config, monkeypatch):
+    # A record that names a project locks the project folder's key, so a forget still
+    # excludes a stop, resume or spawn of that project in another process.
+    keys = _record_lock_keys(monkeypatch)
+    config, _claude_json = runner_config
+    runner = _runner_with_rows(runner_config)
+    await runner.forget(STOPPED_ID)
+    assert STOPPED_ID not in runner._instances
+    assert keys[0] == os.path.normcase(os.path.realpath(config.projects_root / "alpha"))
+
+
+async def test_a_bare_id_forget_locks_by_the_id_and_never_by_a_folder(runner_config, monkeypatch):
+    # Two processes that forget the same id lock the same file. The key is not a path, so
+    # it can never equal the key of a project folder.
+    keys = _record_lock_keys(monkeypatch)
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    async with runner._registry._instance_flock(".."):
+        pass
+    assert keys == ["instance-id:.."]
 
 
 def test_the_lifecycle_routes_answer_409_for_a_hung_folder(runner_config, monkeypatch):

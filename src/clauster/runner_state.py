@@ -328,9 +328,9 @@ class RunnerState:
         project directory so both processes derive the same lock file. Ordering is
         ALWAYS inproc-first, cross-process-second (the atomicio convention), so the
         two layers can't deadlock; the blocking ``flock`` is entered/exited in a
-        worker thread so a contended lock never stalls the event loop. ``name`` may
-        be a bare instance id on the :meth:`SessionRunner.forget` fallback path (record
-        with no resolvable project) — the derived path need not exist, it is only a key.
+        worker thread so a contended lock never stalls the event loop. The
+        :meth:`SessionRunner.forget` fallback (a record with no resolvable project) names
+        no folder, so it takes :meth:`_instance_flock` instead.
 
         On Windows (no ``fcntl``) the flock layer yields without locking — behavior
         there is unchanged (in-process serialization only), exactly like the config
@@ -357,8 +357,11 @@ class RunnerState:
         bounded path checks (TASK-602): a newly hung folder holds the loop for at most two
         bounds once (the parent, then the folder), and after that it is in the stuck record
         and costs nothing. So it never waits for a default-executor thread. The callers that
-        take a name from a request (spawn, adopt) validate it first, so this never walks a
-        path outside projects_root. ``None`` (a name with a NUL byte) leaves the key to
+        take a name from a request (spawn, adopt) validate it first, and forget's bare-id
+        fallback never comes here (see :meth:`_instance_flock`). Stop, resume and forget
+        pass a project name from a stored record, which is not validated again: only a
+        hand-edited record can name a path outside projects_root, and that walk is still
+        bounded. ``None`` (a name with a NUL byte) leaves the key to
         :func:`atomicio.cross_process_lock`, which treats it as before.
         """
         target = (self._config.projects_root / name).expanduser()
@@ -386,6 +389,21 @@ class RunnerState:
         self._folder_key(name)
 
     @contextlib.asynccontextmanager
+    async def _instance_flock(self, instance_id: str) -> AsyncIterator[None]:
+        """Hold the cross-process lock of a forget whose record names no project (TASK-610).
+
+        :meth:`SessionRunner.forget` locks by the bare instance id when it finds no project
+        for it. That id comes from the URL, and it names no folder. So the key is the id
+        itself, and the acquire walks nothing: an id such as ``..`` never reads a folder
+        outside projects_root, and a hung projects_root cannot turn an unknown id into a
+        409. Two processes that forget the same id still lock the same file. The key is not
+        a path, so it never equals a project's key.
+        """
+        key = f"instance-id:{instance_id}"
+        async with self._flock((self._config.state_dir / "instance-id").expanduser(), key=key):
+            yield
+
+    @contextlib.asynccontextmanager
     async def _store_flock(self) -> AsyncIterator[None]:
         """Hold the STORE-WIDE cross-process lock for a read-merge-replace save (#949).
 
@@ -405,11 +423,12 @@ class RunnerState:
     async def _flock(self, target: Path, *, key: str | None = None) -> AsyncIterator[None]:
         """Hold :func:`atomicio.cross_process_lock` on ``target``, event-loop-safely.
 
-        The shared acquire behind :meth:`_bridge_flock` / :meth:`_store_flock`: the
-        blocking ``flock`` is entered/exited in a worker thread, and the lock dir is
-        pinned to THIS runner's deployment (``self._lock_dir``) so a later global
-        ``configure_lock_dir`` for a different state dir can't redirect it. ``key`` is a
-        precomputed ``_lock_key(target)`` (see :meth:`_folder_key`).
+        The shared acquire behind :meth:`_bridge_flock`, :meth:`_instance_flock` and
+        :meth:`_store_flock`: the blocking ``flock`` is entered/exited in a worker thread,
+        and the lock dir is pinned to THIS runner's deployment (``self._lock_dir``) so a
+        later global ``configure_lock_dir`` for a different state dir can't redirect it.
+        ``key`` names the lock file in place of ``_lock_key(target)`` (see
+        :meth:`_folder_key` and :meth:`_instance_flock`).
         """
         cm = atomicio.cross_process_lock(target, lock_dir=self._lock_dir, key=key)
         acquire = asyncio.ensure_future(asyncio.to_thread(cm.__enter__))
