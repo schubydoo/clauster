@@ -192,6 +192,9 @@ packages = ["src/clauster"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# Every async fixture here is function-scoped, so "function" keeps today's event loops.
+# Setting it silences pytest-asyncio's "unset" deprecation warning (one per xdist worker).
+asyncio_default_fixture_loop_scope = "function"
 # Coverage runs by default (pytest-cov is in the dev extra, which the test env needs
 # anyway). Gate at 96%; the suite sits at ~97%. The ~52 uncovered lines are
 # intentional: best-effort backup OSError swallows (state/trust), poll-loop
