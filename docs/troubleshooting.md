@@ -399,6 +399,9 @@ or restore it from a backup, then try again.
 ```
 
 A config-write save of an MCP server to user or local scope fails with the same text.
+At any scope, a save or remove of an MCP server that runs the `claude mcp` CLI fails
+with it too, and so does a reset of the project MCP choices. The CLI saves the whole
+`~/.claude.json` again at every scope, and it writes a number such as `1e400` as `null`.
 A start without Trust fails with `directory not trusted`, because Clauster reads a file
 it cannot parse as "nothing is trusted".
 
@@ -408,7 +411,8 @@ parentheses names the failure. It gives a line and column for invalid JSON, or s
 `it is not UTF-8 text`, `it is nested too deeply to parse`, `it holds a value that
 cannot be parsed` (an integer of more than 4300 digits), `it holds Infinity, NaN or a
 number too large for Clauster to write back`, or `the top level is not a JSON object`. A number such as `1e400` is valid JSON, but Clauster cannot write it back
-unchanged, so it refuses the file. An empty file also fails. The message never quotes
+unchanged, so it refuses the file. An integer past the same range, such as 1 followed by
+400 zeros, gets the same refusal, because the CLI reads it as `Infinity`. An empty file also fails. The message never quotes
 the file content.
 
 Clauster does not write a file that it cannot parse. A write would keep only the keys
@@ -419,11 +423,11 @@ file stays byte-identical.
 
 1. On the Clauster host, run this command as the user that runs Clauster. If the file
    has a problem, the last line of the output names it. For invalid JSON, that line
-   gives a line and column. For `Infinity`, `NaN` or a number such as `1e400`, it
-   says what the file holds:
+   gives a line and column. For `Infinity`, `NaN`, a number such as `1e400` or an
+   integer of the same size, it says what the file holds:
 
    ```sh
-   python3 -c 'import json, sys; bad = lambda s: sys.exit("it holds Infinity, NaN or a number too large"); d = json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=bad, parse_float=lambda s: bad(s) if abs(float(s)) == float("inf") else float(s)); sys.exit(None if isinstance(d, dict) else "the top level is not a JSON object")' ~/.claude.json
+   python3 -c 'import json, sys; bad = lambda s: sys.exit("it holds Infinity, NaN or a number too large"); d = json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=bad, parse_float=lambda s: bad(s) if abs(float(s)) == float("inf") else float(s), parse_int=lambda s: bad(s) if abs(int(s)) >= 2**1024 - 2**970 else int(s)); sys.exit(None if isinstance(d, dict) else "the top level is not a JSON object")' ~/.claude.json
    ```
 
 2. Repair the file, or restore it from a copy that you trust. If Clauster wrote the

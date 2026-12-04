@@ -101,10 +101,12 @@ class ClaudeJsonUnparseable(ValueError):
 
 
 class ClaudeJsonNotFinite(ValueError):
-    """An update would write ``Infinity`` or ``NaN`` to ``~/.claude.json``; nothing was written.
+    """An update would write a number ``~/.claude.json`` cannot keep; nothing was written.
 
-    JSON has no such numbers: ``json.dumps`` writes them as bare words, and the next read of
-    the file, by Clauster or by Claude Code, would refuse it whole (TASK-484). Raised before
+    That is ``Infinity``, ``NaN`` or an int past the double range. JSON has no ``Infinity`` or
+    ``NaN``: ``json.dumps`` writes them as bare words, and the next read of the file, by
+    Clauster or by Claude Code, would refuse it whole (TASK-484). Such an int renders, but
+    the CLI reads it as ``Infinity`` and the reader refuses it (TASK-583). Raised before
     the backup and the replace, so the file stays byte-identical. Only the caller's ``mutate``
     can add such a number, because :func:`_read_claude_json` refuses a file that already
     holds one (or a number it would read as one). The message names the path, never a value.
@@ -114,7 +116,7 @@ class ClaudeJsonNotFinite(ValueError):
         """Build the operator-facing message from ``path``."""
         super().__init__(
             f"Clauster did not change {path}: the update holds a number that JSON cannot "
-            "store (Infinity or NaN)."
+            "store (Infinity, NaN or a number past the double-precision range)."
         )
 
 
@@ -143,6 +145,22 @@ def _parse_float(text: str) -> float:
     return value
 
 
+def _parse_int(text: str) -> int:
+    """``parse_int`` hook: refuse an integer literal past the double range (400 digits, say).
+
+    Python keeps it exact, but the CLI's ``JSON.parse`` reads it as ``Infinity`` and its next
+    save of the file writes ``null`` in its place (TASK-583). ``parse_float`` never sees such a
+    literal, because it has no fraction or exponent. A literal over Python's 4300-digit limit
+    still raises ``ValueError`` from ``int()``, which the reader's generic arm reports.
+    """
+    value = int(text)
+    try:
+        float(value)
+    except OverflowError:
+        raise _NonFiniteNumber from None
+    return value
+
+
 def _read_claude_json(claude_json: Path) -> tuple[str | None, dict]:
     """Return ``(raw_text, parsed_dict)`` for ``claude_json``.
 
@@ -152,7 +170,8 @@ def _read_claude_json(claude_json: Path) -> tuple[str | None, dict]:
     undecodable bytes, malformed or truncated JSON, a >4300-digit int literal, an
     ``Infinity``/``NaN`` literal (Python's parser accepts it, JSON and the CLI do not), a
     number past the double range such as ``1e400`` (valid JSON, but Python reads it as
-    ``inf`` and no JSON writer can write it back as it was), nesting too deep for the
+    ``inf`` and no JSON writer can write it back as it was) or an integer literal past it
+    (the CLI reads it as ``Infinity`` and saves ``null``), nesting too deep for the
     parser, or a valid-JSON non-object root. A read error
     (``PermissionError``) propagates unchanged. Either way the caller writes nothing.
     """
@@ -168,7 +187,12 @@ def _read_claude_json(claude_json: Path) -> tuple[str | None, dict]:
     # caller touched, and skip the backup: every other project, trust grant and account
     # key was lost (#1600).
     try:
-        data = json.loads(raw, parse_constant=_refuse_constant, parse_float=_parse_float)
+        data = json.loads(
+            raw,
+            parse_constant=_refuse_constant,
+            parse_float=_parse_float,
+            parse_int=_parse_int,
+        )
     except _NonFiniteNumber as exc:
         reason = "it holds Infinity, NaN or a number too large for Clauster to write back"
         raise ClaudeJsonUnparseable(claude_json, reason) from exc
@@ -200,7 +224,31 @@ def _atomic_write_claude_json(claude_json: Path, raw: str | None, data: dict) ->
         if not str(exc).startswith("Out of range float values"):
             raise
         raise ClaudeJsonNotFinite(claude_json) from exc
+    # allow_nan sees only floats. An int past the double range renders, but the reader (and
+    # the CLI's JSON.parse) would then refuse the file on every later write.
+    if _holds_int_past_double_range(data):
+        raise ClaudeJsonNotFinite(claude_json)
     _atomic_write_json(claude_json, raw, data, lambda _d: text)
+
+
+def _holds_int_past_double_range(data: object) -> bool:
+    """Return whether ``data`` holds an int that ``float()`` cannot hold, at any depth.
+
+    Iterative, so a deep document the reader accepted cannot overflow the stack here.
+    """
+    stack = [data]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, int):
+            try:
+                float(item)
+            except OverflowError:
+                return True
+    return False
 
 
 def update_claude_json(claude_json: Path, mutate: Callable[[dict], object]) -> bool:

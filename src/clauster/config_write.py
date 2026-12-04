@@ -1322,13 +1322,33 @@ def update_claude_json_or_invalid(claude_json: Path, apply: Callable[[dict], obj
     exists but is not a JSON object is left unchanged and surfaces as
     :class:`InvalidCandidateError` (→ 422), the same error :func:`read_nested_subtree`
     raises for it, instead of escaping the routes' ``ConfigWriteError`` guard as a 500. An
-    update that would write ``Infinity`` or ``NaN`` (:class:`ClaudeJsonNotFinite`) is the
+    update that would write ``Infinity``, ``NaN`` or an int past the double range
+    (:class:`ClaudeJsonNotFinite`) is the
     same 422, with the file unchanged, as :func:`render_json` gives the other config files.
     """
     try:
         update_claude_json(claude_json, apply)
     except (ClaudeJsonUnparseable, ClaudeJsonNotFinite) as exc:
         raise InvalidCandidateError(str(exc)) from exc
+
+
+def require_claude_json_parseable(claude_json: Path) -> None:
+    """Refuse (422) a ``claude`` CLI run while ``claude_json`` exists but Clauster refuses it.
+
+    The CLI saves the whole ``~/.claude.json`` again, whatever scope its verb targets, and
+    it saves a number that it cannot hold (``1e400``, ``Infinity``, ``NaN``) as ``null``, so
+    that value is lost (TASK-583). Clauster's own writers refuse such a file
+    (:func:`update_claude_json_or_invalid`). This runs the same read before a spawn and
+    writes nothing, so the file stays byte-identical. A missing file passes. A path that is
+    not a readable file (:data:`UNREADABLE_PATH_ERRORS`) raises a plain
+    :class:`ConfigWriteError` (→ 400) naming only the basename, as :func:`read_config_bytes`
+    does. The check and the spawn are two steps: a change made to the file between them is
+    not seen.
+    """
+    try:
+        update_claude_json_or_invalid(claude_json, lambda _data: False)
+    except UNREADABLE_PATH_ERRORS:
+        raise ConfigWriteError(f"cannot read {claude_json.name}: it is unreadable") from None
 
 
 def write_subtree(claude_json: Path, subtree_key: str, mutate: Callable[[Any], Any]) -> None:

@@ -281,9 +281,14 @@ A one-time `.bak` is taken before the first modification.
 
 The writer changes `~/.claude.json` only when the file is missing or parses as a JSON
 object that holds no `Infinity`, `NaN` or number too large for a double-precision
-float (such as `1e400`). If the file exists but does not parse, or holds such a number,
-every write stops with an error and the file stays byte-identical. A write that would
-add such a number stops the same way, so Clauster never writes one.
+float (such as `1e400`, or an integer with 400 digits). If the file exists but does not
+parse, or holds such a number, every write stops with an error and the file stays
+byte-identical. A write that would add such a number stops the same way, so Clauster
+never writes one. The `claude mcp` CLI saves the whole file again and writes such a
+number as `null`. So before a config-write runs that CLI, Clauster reads the file the
+same way and stops with the same refusal. This check and the CLI run are two steps, and
+the CLI takes no lock. A change that another program makes to the file between them is
+not seen.
 Clauster does not replace a file that it cannot read with only the keys it sets. See [Troubleshooting](troubleshooting.md#claudejson-exists-but-is-not-a-valid-json-object)
 for the repair.
 
