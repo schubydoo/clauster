@@ -2281,6 +2281,12 @@ without the ceiling are refused until you pick an explicit mode. The reasons are
 <td>SHA-256 hash of an inbound API bearer token from <code>clauster hash-token</code>. Enables <code>Authorization: Bearer &lt;token&gt;</code> auth for headless/API clients. Only the hash is stored; the raw token is shown once.</td>
 </tr>
 <tr>
+<td><code>trusted_proxies</code></td>
+<td>list[str]</td>
+<td><code>[]</code></td>
+<td>Proxy peers whose <code>X-Forwarded-For</code> header Clauster reads, as IPs or CIDRs, validated at load. Only when the TCP peer is in this list does Clauster take the client IP from that header: the right-most entry that is not itself in this list. The login throttle then locks that client on its own (an IPv6 client by its /64), and its failures still count toward the global backoff. The server log shows it as <code>&lt;client&gt; via &lt;peer&gt;</code>. It does not depend on <code>reverse_proxy</code>, and it never authenticates anyone: every <code>reverse_proxy.trusted_ips</code> check still uses the TCP peer. Caveat: anything that can connect to Clauster from a listed address (every local process, if you list <code>127.0.0.1</code>) can forge the header. It can then dodge its own per-client lock (the global backoff still applies), lock out another client by naming its IP, and put any IP in the log. List only proxies that are the sole route to Clauster and that append the address they see.</td>
+</tr>
+<tr>
 <td><code>allow_unauthenticated_network</code></td>
 <td>bool</td>
 <td><code>false</code></td>

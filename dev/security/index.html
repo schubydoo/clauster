@@ -1970,14 +1970,20 @@ timing oracle.</p>
 <p>Failed logins are rate-limited in two layers, returning <strong><code>429</code> with a
 <code>Retry-After</code></strong> when blocked:</p>
 <ul>
-<li><strong>Per-key</strong> — a distinguishable client (its peer IP, or a reverse-proxy-asserted
-  user) is locked after 5 failures within 5 minutes.</li>
-<li><strong>Global backoff</strong> — behind a trusted reverse proxy that asserts <em>no</em> user,
-  every login shares the proxy's socket IP, so a per-IP lock would lock <strong>everyone</strong>
+<li><strong>Per-key</strong> — a distinguishable client (its peer IP, a reverse-proxy-asserted
+  user, or the client IP that an <code>auth.trusted_proxies</code> peer reports) is locked
+  after 5 failures within 5 minutes. Anything that connects from a listed proxy
+  address can forge that client IP, see
+  <a href="../networking/#client-ip-from-x-forwarded-for">Client IP from <code>X-Forwarded-For</code></a>.</li>
+<li><strong>Global backoff</strong> — behind a trusted proxy that asserts <em>no</em> user and reports
+  no usable client IP, every login shares the proxy's socket IP, so a per-IP lock
+  would lock <strong>everyone</strong>
   out (one attacker DoS-ing all users). In that shared-IP case the per-key lock is
   skipped; instead, once failures across all clients cross a ceiling, attempts must
   wait an exponentially-growing interval (capped). A flood degrades to a delay, not
-  a blanket lockout a legitimate user can never get past.</li>
+  a blanket lockout a legitimate user can never get past. A client IP from an
+  <code>auth.trusted_proxies</code> peer gets both layers: its own per-key lock, and its
+  failures count toward this ceiling. A direct client never meets this ceiling.</li>
 </ul>
 <div class="admonition warning">
 <p class="admonition-title">In-process only — not an account-security boundary</p>

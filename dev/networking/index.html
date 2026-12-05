@@ -869,6 +869,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Behind a reverse proxy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#client-ip-from-x-forwarded-for" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Client IP from X-Forwarded-For
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1568,6 +1585,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Behind a reverse proxy">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#client-ip-from-x-forwarded-for" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Client IP from X-Forwarded-For
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1866,23 +1900,67 @@ came from a <code>trusted_ips</code> peer <strong>and</strong> that the HMAC is 
 hash is required.</p>
 <p>When a trusted proxy terminates TLS and reports <code>X-Forwarded-Proto=https</code>,
 <code>cookie_secure: auto</code> correctly marks the session cookie <code>Secure</code>.</p>
+<h3 id="client-ip-from-x-forwarded-for">Client IP from <code>X-Forwarded-For</code><a class="headerlink" href="#client-ip-from-x-forwarded-for" title="Permanent link">&para;</a></h3>
+<p>Behind a proxy, every request has the proxy as its TCP peer. The login throttle
+and the server log then see only the proxy IP. To give them the real client IP,
+list the proxy in <code>auth.trusted_proxies</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">auth</span><span class="p">:</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">trusted_proxies</span><span class="p">:</span>
+<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10.0.0.2</span><span class="w">                </span><span class="c1"># the proxy's peer IP, as clauster sees it</span>
+</code></pre></div>
+<p>Each entry is an IP or a CIDR. Clauster checks each entry when it loads the
+configuration, and a malformed entry stops the load. The key does not need
+<code>reverse_proxy</code>, and it works with <code>auth.enabled: false</code> too.</p>
+<p>Clauster reads <code>X-Forwarded-For</code> only when the TCP peer is in this list. It
+takes the right-most entry that is not itself in the list, because each proxy
+appends the address that it saw. Then:</p>
+<ul>
+<li>The login throttle locks each client separately. An IPv6 client is locked by
+  its /64, because one host usually holds the whole /64. Each failure also
+  counts toward the shared global backoff, so a client that changes its address
+  on each attempt still meets that limit. Without this key, a peer in
+  <code>reverse_proxy.trusted_ips</code> gets only the shared global backoff.</li>
+<li>The server log shows the client as <code>&lt;client&gt; via &lt;proxy-ip:port&gt;</code>. This
+  applies to the HTTP access lines and the WebSocket handshake lines. The 500
+  line for an unexpected server error still shows only the proxy.</li>
+</ul>
+<p>Clauster uses the proxy IP with the shared global backoff in three cases: the
+header is missing, it names only listed proxies, or the walk from the right
+reaches an entry that is not a bare IP before it finds a client (for example
+<code>unknown</code>, an IP with a port, or an IPv6 address with a <code>%zone</code>).</p>
+<p>The key never authenticates anyone. <code>request.client</code> stays the TCP peer, and
+every <code>reverse_proxy.trusted_ips</code> check and the <code>X-Forwarded-Proto</code> decision
+still use the TCP peer. A forged <code>X-Forwarded-For</code> from a peer that is not in
+the list changes nothing.</p>
+<div class="admonition warning">
+<p class="admonition-title">Only list a proxy that is the sole route to clauster</p>
+<p>Anything that can connect to clauster from a listed address can send its
+own <code>X-Forwarded-For</code>. If you list <code>127.0.0.1</code>, that is every process on
+the host. A forger can try passwords under a new key each time (only the
+global backoff then limits it), lock out another client by naming that
+client's IP, and put any IP in the log. List
+only proxies that are the sole route to clauster and that append the
+address they see. Do not list a wide range such as <code>0.0.0.0/0</code>. If a CDN or
+a second proxy is in front, list every hop. An unlisted hop becomes the
+"client", and every user behind it shares one lock.</p>
+</div>
 <h2 id="trusted-header-forward-auth-mode">Trusted-header (forward-auth) mode<a class="headerlink" href="#trusted-header-forward-auth-mode" title="Permanent link">&para;</a></h2>
 <p>The HMAC recipe above is the higher-assurance default. Many SSO proxies, though
 — Authelia, authentik, Caddy <code>forward_auth</code>, Traefik, oauth2-proxy — authenticate
 the user and forward a <code>Remote-User</code> header but <strong>do not sign a per-request HMAC</strong>.
 For those, set <code>reverse_proxy.require_hmac: false</code>: a request from a <code>trusted_ips</code>
 peer carrying <code>user_header</code> then authenticates on the header alone — no HMAC needed.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0.0.0</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="nt">auth</span><span class="p">:</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">  </span><span class="nt">allowed_origins</span><span class="p">:</span>
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://clauster.example.com</span>
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span><span class="nt">reverse_proxy</span><span class="p">:</span>
-<a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="w">    </span><span class="nt">require_hmac</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span><span class="w">         </span><span class="c1"># forward-auth: trust user_header from a trusted peer</span>
-<a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a><span class="w">    </span><span class="nt">user_header</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Remote-User</span>
-<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a><span class="w">    </span><span class="nt">trusted_ips</span><span class="p">:</span>
-<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10.0.0.2</span><span class="w">                </span><span class="c1"># the proxy's peer IP — REQUIRED in this mode</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0.0.0</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="nt">auth</span><span class="p">:</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span><span class="nt">allowed_origins</span><span class="p">:</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://clauster.example.com</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">  </span><span class="nt">reverse_proxy</span><span class="p">:</span>
+<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="w">    </span><span class="nt">require_hmac</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span><span class="w">         </span><span class="c1"># forward-auth: trust user_header from a trusted peer</span>
+<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="w">    </span><span class="nt">user_header</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Remote-User</span>
+<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">    </span><span class="nt">trusted_ips</span><span class="p">:</span>
+<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10.0.0.2</span><span class="w">                </span><span class="c1"># the proxy's peer IP — REQUIRED in this mode</span>
 </code></pre></div>
 <div class="admonition danger">
 <p class="admonition-title">The header is only as trustworthy as the proxy</p>
@@ -1908,8 +1986,9 @@ under the two conditions below.</p>
 <p><code>trusted_ips</code> is <strong>mandatory whenever <code>reverse_proxy.enabled</code></strong> (both the HMAC and
 the header-only <code>forward_auth</code> modes) — clauster refuses to start without it.
 The login rate-limiter never keys on the bare header: a forged-username flood from
-a trusted IP collapses to the shared-IP global backoff, so it can't mint a fresh
-per-user login budget.</p>
+a trusted IP collapses to the shared-IP global backoff (or, when the peer is also
+in <code>auth.trusted_proxies</code> and reports a usable client IP, to that client's own
+lock plus the global backoff), so it can't mint a fresh per-user login budget.</p>
 <div class="admonition warning">
 <p class="admonition-title">Proxy identity is admission, not access control</p>
 <p>Clauster reads <code>user_header</code> only to authenticate the request. The identity
@@ -1923,49 +2002,49 @@ switch for the whole host, not as per-user access control.</p>
 <h3 id="recipe-caddy-forward_auth-authelia">Recipe — Caddy <code>forward_auth</code> + Authelia<a class="headerlink" href="#recipe-caddy-forward_auth-authelia" title="Permanent link">&para;</a></h3>
 <p>Caddy delegates each request to Authelia, then forwards Authelia's <code>Remote-User</code>
 to clauster. Clauster trusts it because Caddy is the only <code>trusted_ips</code> peer.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>clauster.example.com<span class="w"> </span><span class="p">{</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">    </span><span class="c1"># Defence-in-depth: strip any client-supplied identity headers before</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">    </span><span class="c1"># forward_auth runs, so only Authelia's values reach clauster.</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="k">request_header</span><span class="w"> </span>-Remote-User
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">    </span><span class="k">request_header</span><span class="w"> </span>-Remote-Groups
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">    </span><span class="k">request_header</span><span class="w"> </span>-Remote-Email
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">    </span><span class="k">forward_auth</span><span class="w"> </span>authelia:9091<span class="w"> </span><span class="p">{</span>
-<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="w">        </span><span class="k">uri</span><span class="w"> </span>/api/verify?rd=https://auth.example.com
-<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a><span class="w">        </span><span class="c1"># Authelia returns the authenticated user in Remote-User; copy_headers</span>
-<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="w">        </span><span class="c1"># writes it onto the upstream request, so clauster sees Authelia's value.</span>
-<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="w">        </span>copy_headers<span class="w"> </span>Remote-User<span class="w"> </span>Remote-Groups<span class="w"> </span>Remote-Email
-<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="w">    </span><span class="p">}</span>
-<a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="w">    </span><span class="k">reverse_proxy</span><span class="w"> </span>clauster:7621
-<a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>clauster.example.com<span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">    </span><span class="c1"># Defence-in-depth: strip any client-supplied identity headers before</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">    </span><span class="c1"># forward_auth runs, so only Authelia's values reach clauster.</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">    </span><span class="k">request_header</span><span class="w"> </span>-Remote-User
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">    </span><span class="k">request_header</span><span class="w"> </span>-Remote-Groups
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">    </span><span class="k">request_header</span><span class="w"> </span>-Remote-Email
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">    </span><span class="k">forward_auth</span><span class="w"> </span>authelia:9091<span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">        </span><span class="k">uri</span><span class="w"> </span>/api/verify?rd=https://auth.example.com
+<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">        </span><span class="c1"># Authelia returns the authenticated user in Remote-User; copy_headers</span>
+<a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="w">        </span><span class="c1"># writes it onto the upstream request, so clauster sees Authelia's value.</span>
+<a id="__codelineno-7-11" name="__codelineno-7-11" href="#__codelineno-7-11"></a><span class="w">        </span>copy_headers<span class="w"> </span>Remote-User<span class="w"> </span>Remote-Groups<span class="w"> </span>Remote-Email
+<a id="__codelineno-7-12" name="__codelineno-7-12" href="#__codelineno-7-12"></a><span class="w">    </span><span class="p">}</span>
+<a id="__codelineno-7-13" name="__codelineno-7-13" href="#__codelineno-7-13"></a><span class="w">    </span><span class="k">reverse_proxy</span><span class="w"> </span>clauster:7621
+<a id="__codelineno-7-14" name="__codelineno-7-14" href="#__codelineno-7-14"></a><span class="p">}</span>
 </code></pre></div>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="c1"># clauster.yml</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="nt">auth</span><span class="p">:</span>
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span><span class="nt">allowed_origins</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"https://clauster.example.com"</span><span class="p p-Indicator">]</span>
-<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">  </span><span class="nt">reverse_proxy</span><span class="p">:</span>
-<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="w">    </span><span class="nt">require_hmac</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
-<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="w">    </span><span class="nt">user_header</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Remote-User</span>
-<a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a><span class="w">    </span><span class="nt">trusted_ips</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"10.0.0.2"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># Caddy's peer IP as seen by clauster</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1"># clauster.yml</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="nt">auth</span><span class="p">:</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">  </span><span class="nt">allowed_origins</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"https://clauster.example.com"</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">  </span><span class="nt">reverse_proxy</span><span class="p">:</span>
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="w">    </span><span class="nt">require_hmac</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a><span class="w">    </span><span class="nt">user_header</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Remote-User</span>
+<a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="w">    </span><span class="nt">trusted_ips</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"10.0.0.2"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># Caddy's peer IP as seen by clauster</span>
 </code></pre></div>
 <h3 id="recipe-oauth2-proxy-header-injection">Recipe — oauth2-proxy (header injection)<a class="headerlink" href="#recipe-oauth2-proxy-header-injection" title="Permanent link">&para;</a></h3>
 <p>oauth2-proxy authenticates against your OIDC/OAuth provider and injects the user
 into a configurable header. Point clauster's <code>user_header</code> at it.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1"># oauth2-proxy.cfg</span>
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="na">upstreams</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">["http://clauster:7621/"]</span>
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="na">set_xauthrequest</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">true</span><span class="w">                 </span><span class="c1"># emit X-Auth-Request-User upstream</span>
-<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="na">pass_user_headers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">true</span>
-<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="c1"># oauth2-proxy strips inbound X-Auth-Request-* from the client by default.</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># oauth2-proxy.cfg</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="na">upstreams</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">["http://clauster:7621/"]</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="na">set_xauthrequest</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">true</span><span class="w">                 </span><span class="c1"># emit X-Auth-Request-User upstream</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="na">pass_user_headers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">true</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="c1"># oauth2-proxy strips inbound X-Auth-Request-* from the client by default.</span>
 </code></pre></div>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="c1"># clauster.yml</span>
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="nt">auth</span><span class="p">:</span>
-<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span><span class="nt">allowed_origins</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"https://clauster.example.com"</span><span class="p p-Indicator">]</span>
-<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span><span class="nt">reverse_proxy</span><span class="p">:</span>
-<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">    </span><span class="nt">require_hmac</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
-<a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="w">    </span><span class="nt">user_header</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">X-Auth-Request-User</span>
-<a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="w">    </span><span class="nt">trusted_ips</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"10.0.0.3"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># oauth2-proxy's peer IP</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="c1"># clauster.yml</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="nt">auth</span><span class="p">:</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">  </span><span class="nt">allowed_origins</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"https://clauster.example.com"</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span><span class="nt">reverse_proxy</span><span class="p">:</span>
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">    </span><span class="nt">require_hmac</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">    </span><span class="nt">user_header</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">X-Auth-Request-User</span>
+<a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a><span class="w">    </span><span class="nt">trusted_ips</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"10.0.0.3"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># oauth2-proxy's peer IP</span>
 </code></pre></div>
 <p>Traefik (<code>forwardAuth</code> middleware) and authentik (outpost) follow the same shape:
 authenticate at the proxy, forward an authenticated user header, list the proxy's

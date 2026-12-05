@@ -1960,7 +1960,8 @@ and enforced fail-closed in two ways:</p>
 <code>enabled</code> master switch), <code>host</code>/<code>port</code>, <code>projects_root</code>, the <code>projects</code> map,
 <code>config_write.*</code> / <code>login_shepherd.*</code> (RCE / account-auth surface), the secret
 URL lists (<code>webhooks.urls</code>, <code>notifications.urls</code>), auth trust lists
-(<code>auth.allowed_origins</code>, <code>auth.reverse_proxy.trusted_ips</code>), and the binary
+(<code>auth.allowed_origins</code>, <code>auth.reverse_proxy.trusted_ips</code>,
+<code>auth.trusted_proxies</code>), and the binary
 paths (<code>claude.binary</code>/<code>claustrum.binary</code>).</p>
 <p>If you can't find a field in the editor, that is by design, not a gap. Edit
 <code>clauster.yml</code> on the host (or use the CLI) instead. That same host access also
