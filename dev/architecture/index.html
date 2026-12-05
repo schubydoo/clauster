@@ -1747,11 +1747,19 @@ Tabler UI from <code>templates/</code> (with <code>jinja2-fragments</code>) and 
 </tr>
 <tr>
 <td><code>hosted_transport.py</code></td>
-<td>The transport contract between <code>hosted.py</code> and the process host of an agent: <code>HostedTransport</code> (spawn, stdin, kill, reattach, stream, adopt-stream, lost-connection signal), <code>TransportStream</code>, and the transport error base. <code>claustrum_client.py</code> is its only implementation, and <code>hosted.py</code> imports no transport implementation.</td>
+<td>The transport contract between <code>hosted.py</code> and the process host of an agent: <code>HostedTransport</code> (spawn, stdin, kill, reattach, stream, adopt-stream, lost-connection signal), <code>TransportStream</code>, and the transport error base. <code>claustrum_client.py</code> and <code>keeper_transport.py</code> implement it, and <code>hosted.py</code> imports no transport implementation.</td>
+</tr>
+<tr>
+<td><code>hosted_channel.py</code></td>
+<td>Picks the hosted transport from <code>hosted.transport</code> and serves only that kind, so a session of the other kind is refused rather than reattached.</td>
+</tr>
+<tr>
+<td><code>keeper_transport.py</code></td>
+<td>The hosted transport over the stream keeper (POSIX): tails the stdout log from a byte offset, writes turns to the stdin FIFO, and reattaches after a Clauster restart. Selected with <code>hosted.transport: stream-keeper</code>.</td>
 </tr>
 <tr>
 <td><code>stream_keeper.py</code></td>
-<td>POSIX sidecar that will replace the claustrum daemon as the process host of a hosted agent: it runs the agent detached, takes its stdin from a FIFO, and appends its stdout to size-capped log segments named by byte offset. No transport uses it yet.</td>
+<td>POSIX sidecar that holds a hosted agent's pipes for <code>keeper_transport.py</code>: it runs the agent detached, takes its stdin from a FIFO, and appends its stdout to size-capped log segments named by byte offset.</td>
 </tr>
 <tr>
 <td><code>hosted_state.py</code></td>

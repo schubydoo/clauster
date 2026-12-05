@@ -1136,6 +1136,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#hosted-hosted-channel-transport-hostedconfig" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        hosted — hosted channel transport (HostedConfig)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#claustrum-hosted-live-view-channel-claustrumconfig" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1886,6 +1897,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#hosted-hosted-channel-transport-hostedconfig" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        hosted — hosted channel transport (HostedConfig)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#claustrum-hosted-live-view-channel-claustrumconfig" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2015,7 +2037,7 @@ Changing settings from the browser is covered in
 
 <p>Nested sections: <code>claude</code>, <code>instance_defaults</code>, <code>projects</code>, <code>auth</code>, <code>api</code>, <code>ui</code>,
 <code>logs</code>, <code>clone</code>, <code>reaper</code>, <code>usage</code>, <code>metrics</code>, <code>observability</code>, <code>notifications</code>,
-<code>webhooks</code>, <code>claustrum</code>, <code>tls</code> — each documented below (<code>auth.reverse_proxy</code> is
+<code>webhooks</code>, <code>hosted</code>, <code>claustrum</code>, <code>tls</code> — each documented below (<code>auth.reverse_proxy</code> is
 nested under <code>auth</code>).</p>
 <h2 id="claude-binary-bridge-spawn-claudeconfig"><code>claude</code> — binary &amp; bridge spawn (<code>ClaudeConfig</code>)<a class="headerlink" href="#claude-binary-bridge-spawn-claudeconfig" title="Permanent link">&para;</a></h2>
 <!-- BEGIN GEN: claude -->
@@ -2523,7 +2545,7 @@ path.</p>
 <td><code>stderr_log_max_size_mb</code></td>
 <td>int</td>
 <td><code>1</code></td>
-<td>Size cap of a running standard bridge's <code>.stderr.log</code> (its stdout and stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of lines and adds a note. Applies only to a file that starts with the Clauster header line.</td>
+<td>Size cap of a running standard bridge's <code>.stderr.log</code> (its stdout and stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of lines and adds a note. Applies only to a file that starts with the Clauster header line. With <code>hosted.transport: stream-keeper</code>, it is also the size of the output that each stream keeper keeps for its agent, in two log segments.</td>
 </tr>
 <tr>
 <td><code>redact_session_url</code></td>
@@ -3118,6 +3140,58 @@ starter session.</p>
 reuse the bridge shape — see <a href="../../public-api/#lifecycle-webhooks">Public API → Lifecycle webhooks</a>
 for each body. Sensitive fields are redacted and credential-bearing values (the
 clone URL, the raw session id, the permission-prompt body) are never sent.</p>
+<h2 id="hosted-hosted-channel-transport-hostedconfig"><code>hosted</code> — hosted channel transport (<code>HostedConfig</code>)<a class="headerlink" href="#hosted-hosted-channel-transport-hostedconfig" title="Permanent link">&para;</a></h2>
+<p>The <code>hosted</code> section selects the transport that runs hosted sessions (Direct
+Sessions). A hosted session is a headless <code>claude</code> that you watch and drive in the
+browser. The default, <code>claustrum</code>, uses the claustrum daemon in the next section.
+<code>stream-keeper</code> runs each agent under a Clauster stream keeper instead. A stream
+keeper is a detached helper process that holds the agent's pipes and writes its
+output to files, so the agent keeps running when Clauster restarts. Clauster then
+reads the files again and continues the live view.</p>
+<p>The stream keeper needs Linux or macOS. It needs no extra binary and no daemon. Each
+agent gets a directory under <code>&lt;state_dir&gt;/stream-keeper/</code> (mode <code>0700</code>, files <code>0600</code>).
+The output logs in it use the <code>logs.stderr_log_max_size_mb</code> size cap. Output is
+redacted before it reaches the browser, but the files on disk hold the agent's output
+as it wrote it.</p>
+<!-- BEGIN GEN: hosted -->
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>transport</code></td>
+<td><code>claustrum</code> | <code>stream-keeper</code></td>
+<td><code>claustrum</code></td>
+<td>The transport that runs hosted (Direct Session) agents. <code>claustrum</code> (default) uses the claustrum daemon, and the hosted channel is on only when <code>claustrum.enabled</code> is true. <code>stream-keeper</code> runs each agent under a Clauster stream keeper, a detached helper process that holds the agent's pipes and keeps its output in files under <code>&lt;state_dir&gt;/stream-keeper/</code>. It turns the hosted channel on without claustrum and ignores the <code>claustrum</code> section. <code>stream-keeper</code> needs Linux or macOS: on Windows, hosted sessions are refused and <code>clauster doctor</code> reports a failure. Clauster uses one transport at a time. After a change, a session still running under the other transport shows as an error and is not reattached. To end its agent, select that transport again. If the hosted channel is off (<code>claustrum</code> with <code>claustrum.enabled</code> false), Clauster shows no hosted sessions, and a stream keeper agent runs on until you select <code>stream-keeper</code> again. Restart Clauster for a change to take effect.</td>
+</tr>
+</tbody>
+</table>
+<!-- END GEN: hosted -->
+
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">hosted</span><span class="p">:</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">transport</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">stream-keeper</span>
+</code></pre></div>
+<div class="admonition warning">
+<p class="admonition-title">One transport at a time</p>
+<p>Clauster uses only the selected transport. After you change <code>hosted.transport</code>
+and restart Clauster, a session that was still running under the other transport
+shows as an error row and is not reattached. Clauster refuses Stop, Kill, Forget
+and Resume of that row, because its agent can still run. To end it, select that
+transport again and restart Clauster. A session of the other transport that you
+ended with Stop or Kill can still resume: its conversation continues under the
+selected transport. A session of the other transport that crashed also shows as
+an error row until you select its transport again. If the hosted channel is off
+(<code>claustrum</code> with <code>claustrum.enabled: false</code>), Clauster shows no hosted sessions,
+and a stream keeper agent runs on until you select <code>stream-keeper</code> again. On Windows, <code>stream-keeper</code> refuses every hosted session, and
+<code>clauster doctor</code> reports a <code>hosted-transport</code> failure. Clauster does not fall
+back to claustrum.</p>
+</div>
 <h2 id="claustrum-hosted-live-view-channel-claustrumconfig"><code>claustrum</code> — hosted live-view channel (<code>ClaustrumConfig</code>)<a class="headerlink" href="#claustrum-hosted-live-view-channel-claustrumconfig" title="Permanent link">&para;</a></h2>
 <p><strong>Experimental / in development.</strong> Off by default. When <code>enabled</code>, Clauster
 connect-or-spawns a single <code>claustrum</code> daemon per deployment (the maintainer's Go
@@ -3188,9 +3262,9 @@ whether it is installed; <code>clauster deps uninstall claustrum</code> removes 
 </table>
 <!-- END GEN: claustrum -->
 
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nt">claustrum</span><span class="p">:</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">claustrum</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">claustrum</span><span class="p">:</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">binary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">claustrum</span>
 </code></pre></div>
 <h2 id="tls-native-https-termination-tlsconfig"><code>tls</code> — native HTTPS termination (<code>TlsConfig</code>)<a class="headerlink" href="#tls-native-https-termination-tlsconfig" title="Permanent link">&para;</a></h2>
 <p>Unset by default — Clauster serves plain HTTP and you terminate TLS upstream (a
@@ -3237,10 +3311,10 @@ Notifications on a LAN IP — without a proxy.</p>
 </table>
 <!-- END GEN: tls -->
 
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0.0.0</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="nt">tls</span><span class="p">:</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">cert_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/clauster/tls/fullchain.pem</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span><span class="nt">key_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/clauster/tls/privkey.pem</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nt">host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0.0.0</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="nt">tls</span><span class="p">:</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span><span class="nt">cert_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/clauster/tls/fullchain.pem</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span><span class="nt">key_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/clauster/tls/privkey.pem</span>
 </code></pre></div>
 <div class="admonition danger">
 <p class="admonition-title">Fail-closed cert handling</p>

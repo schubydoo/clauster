@@ -611,6 +611,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#direct-sessions-on-the-stream-keeper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Direct Sessions on the stream keeper
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1504,6 +1515,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#direct-sessions-on-the-stream-keeper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Direct Sessions on the stream keeper
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1556,6 +1578,10 @@ defined in the <a href="../glossary/">Glossary</a>.</p>
 <li><strong>claustrum daemon (optional)</strong> — a separate helper daemon, present only
   when <code>claustrum.enabled</code> is set, that runs Direct Sessions: <code>claude</code>
   processes Clauster drives itself and renders in the dashboard.</li>
+<li><strong>Stream keeper (optional)</strong> — the other way to run Direct Sessions, selected
+  with <code>hosted.transport: stream-keeper</code> (Linux and macOS). Clauster starts one
+  detached stream keeper per Direct Session. The keeper holds the pipes of its
+  <code>claude</code> process and writes its output to files. No claustrum daemon runs.</li>
 </ul>
 <h2 id="runtime-topology">Runtime topology<a class="headerlink" href="#runtime-topology" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
@@ -1572,6 +1598,7 @@ defined in the <a href="../glossary/">Glossary</a>.</p>
             I["Interactive Session bridge&lt;br/&gt;claude --remote-control&lt;br/&gt;(single session)"]
         end
         D["claustrum daemon&lt;br/&gt;(optional)"]
+        SK["stream keeper&lt;br/&gt;(optional)"]
         H["Direct Session&lt;br/&gt;claude, stream-json"]
     end
     CLOUD["Claude's cloud&lt;br/&gt;(Anthropic)"]
@@ -1582,6 +1609,8 @@ defined in the <a href="../glossary/">Glossary</a>.</p>
     K --&gt;|"owns the PTY of"| I
     C --&gt;|"JSON-RPC over&lt;br/&gt;local IPC"| D
     D --&gt;|"runs"| H
+    C --&gt;|"spawns, reads its&lt;br/&gt;files, writes a FIFO"| SK
+    SK --&gt;|"runs"| H
     S --&gt; CLOUD
     I --&gt; CLOUD
     H --&gt;|"API only —&lt;br/&gt;not attachable"| CLOUD
@@ -1609,7 +1638,9 @@ secrets redacted — see
 asks the claustrum daemon (over local IPC — a unix socket on Linux/macOS, a
 named pipe on Windows) to run <code>claude</code> on its
 pipes, then renders the streamed conversation in its own panel — including
-tool-permission prompts you approve or deny there.</p>
+tool-permission prompts you approve or deny there. With
+<code>hosted.transport: stream-keeper</code>, Clauster starts a stream keeper for the
+session instead, and no daemon takes part. The panel is the same.</p>
 <div class="admonition note">
 <p class="admonition-title">Direct Sessions are local-only</p>
 <p>A bridge is cloud-visible: attachable from <code>claude.ai/code</code> and the mobile
@@ -1638,6 +1669,10 @@ design.</p>
 <tr>
 <td><code>claustrum/</code></td>
 <td>The claustrum daemon's socket and auth token.</td>
+</tr>
+<tr>
+<td><code>stream-keeper/</code></td>
+<td>One directory per Direct Session on the stream keeper: the keeper's record (<code>keeper.json</code>), the stdin FIFO, and the <code>claude</code> output logs. The logs hold the output as <code>claude</code> wrote it, without redaction. Clauster does not delete these directories yet.</td>
 </tr>
 <tr>
 <td><code>backups/</code></td>
@@ -1674,7 +1709,7 @@ restarting Clauster does not take your sessions down:</p>
 </tr>
 <tr>
 <td>Direct Session</td>
-<td>The claustrum daemon keeps running (it outlives Clauster) and, by default, keeps its <code>claude</code> children alive too; Clauster reconnects and reattaches the sessions recorded in <code>clauster.db</code>. The live view is restored too — see below.</td>
+<td>The claustrum daemon keeps running (it outlives Clauster) and, by default, keeps its <code>claude</code> children alive too; Clauster reconnects and reattaches the sessions recorded in <code>clauster.db</code>. The live view is restored too — see below. On the stream keeper, each keeper and its <code>claude</code> keep running, and Clauster reads their files again.</td>
 </tr>
 <tr>
 <td>The database</td>
@@ -1795,6 +1830,34 @@ background and does not delay the new session. If Clauster could not reach the
 daemon when it started, it does not retry by itself. The next new Direct Session
 connects, and that first connection also reattaches the sessions recorded in
 <code>clauster.db</code>, the same as a normal start.</p>
+<h3 id="direct-sessions-on-the-stream-keeper">Direct Sessions on the stream keeper<a class="headerlink" href="#direct-sessions-on-the-stream-keeper" title="Permanent link">&para;</a></h3>
+<p>With <code>hosted.transport: stream-keeper</code>, there is no connection to drop. Each
+Direct Session has its own stream keeper, a detached process that holds the
+pipes of its <code>claude</code> process. The keeper writes the output of <code>claude</code> to log
+files in <code>&lt;state_dir&gt;/stream-keeper/&lt;id&gt;/</code>, and Clauster reads them from a byte
+position. Clauster writes each message to a FIFO (a named pipe) in the same
+directory.</p>
+<p>When Clauster restarts, it reads each file again from the last position that it
+saved, so the output written while Clauster was down is replayed. Open
+permission prompts come back as they do on claustrum. If the logs no longer hold
+the bytes after the saved position, because the size cap
+(<code>logs.stderr_log_max_size_mb</code>) removed them, the view shows the
+<code>· output lost (N frames) ·</code> marker. On the stream keeper, N counts bytes, not
+frames. If a keeper stopped while its <code>claude</code> was still running, Clauster ends
+that <code>claude</code> and marks the session ended. A stderr line that <code>claude</code> wrote
+while Clauster was down is not shown again.</p>
+<p>Clauster uses one transport at a time. After you change <code>hosted.transport</code>, a
+Direct Session that was still running under the other transport shows the red
+<code>Error</code> badge with <code>not reattached: this session's agent runs under ...</code>.
+Clauster refuses Stop, Kill, Forget and Resume of that card, because its agent
+can still run. To end the agent, select that transport again and restart
+Clauster. A Direct Session of the other transport that you ended with Stop or
+Kill can still resume: the conversation continues under the selected transport.
+A session of the other transport that crashed also shows the error, because
+Clauster cannot prove that its agent ended. Select its transport again to end or
+resume it. The stream
+keeper needs Linux or macOS. On Windows, <code>stream-keeper</code> refuses every Direct
+Session, and <code>clauster doctor</code> reports a <code>hosted-transport</code> failure.</p>
 <div class="admonition warning">
 <p class="admonition-title">systemd can undo all of this</p>
 <p>The survival table assumes nothing reaps the child processes. Under a
