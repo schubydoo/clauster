@@ -12,8 +12,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -456,7 +458,7 @@ def test_the_app_prunes_at_startup_with_the_logs_age(write_config, tmp_path, dea
     ],
 )
 def test_retention_runs_only_with_an_age_and_the_keeper_in_use(
-    write_config, tmp_path, monkeypatch, hosted, age, runs
+    write_config, tmp_path, monkeypatch, request, hosted, age, runs
 ):
     calls: list[Path] = []
     monkeypatch.setattr(
@@ -465,7 +467,11 @@ def test_retention_runs_only_with_an_age_and_the_keeper_in_use(
     # No claustrum daemon starts in this test: its connect-or-spawn does nothing.
     monkeypatch.setattr("clauster.app.ClaustrumDaemon.ensure", _no_daemon)
     state = tmp_path / "state"
-    hosted = hosted.format(sock=tmp_path / "c.sock")  # under the AF_UNIX path limit
+    # A short mkdtemp folder, not tmp_path: macOS tmp_path alone can pass the 104-byte
+    # AF_UNIX limit, and the claustrum config refuses a socket path over it.
+    sock_dir = Path(tempfile.mkdtemp(prefix="kr-"))
+    request.addfinalizer(lambda: shutil.rmtree(sock_dir, ignore_errors=True))
+    hosted = hosted.format(sock=sock_dir / "c.sock")
     config = load_config(
         write_config(f"state_dir: {state}\n{hosted}logs:\n  retention_max_age_days: {age}\n")
     )
