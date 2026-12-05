@@ -846,7 +846,9 @@ class LogsConfig(BaseModel):
         description="Size cap of a running standard bridge's `.stderr.log` (its stdout and "
         "stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so "
         "on each poll Clauster cuts a larger file back to its first 64 KiB of lines and "
-        "adds a note. Applies only to a file that starts with the Clauster header line.",
+        "adds a note. Applies only to a file that starts with the Clauster header line. "
+        "With `hosted.transport: stream-keeper`, it is also the size of the output that "
+        "each stream keeper keeps for its agent, in two log segments.",
     )
     redact_session_url: bool = Field(
         default=False,
@@ -1329,6 +1331,40 @@ class WebhooksConfig(BaseModel):
         return event in _WEBHOOK_DEFAULT_ON_EVENTS
 
 
+#: The values of ``hosted.transport`` (TASK-611.4). They are the transport kinds that
+#: :mod:`clauster.hosted_transport` records on each hosted row.
+HostedTransportName = Literal["claustrum", "stream-keeper"]
+
+
+class HostedConfig(BaseModel):
+    """Which transport runs the hosted (Direct Session) channel (TASK-611.4).
+
+    ``claustrum`` (the default) keeps the claustrum daemon, which ``claustrum.enabled``
+    turns on. ``stream-keeper`` runs each hosted agent under a Clauster stream keeper and
+    turns the hosted channel on without claustrum. Only one transport is in use at a
+    time: a session that ran under the other one is shown as an error row that is not
+    reattached.
+    """
+
+    transport: HostedTransportName = Field(
+        default="claustrum",
+        description="The transport that runs hosted (Direct Session) agents. `claustrum` "
+        "(default) uses the claustrum daemon, and the hosted channel is on only when "
+        "`claustrum.enabled` is true. `stream-keeper` runs each agent under a Clauster "
+        "stream keeper, a detached helper process that holds the agent's pipes and keeps "
+        "its output in files under `<state_dir>/stream-keeper/`. It turns the hosted "
+        "channel on without claustrum and ignores the `claustrum` section. "
+        "`stream-keeper` needs Linux or macOS: on Windows, hosted sessions are refused "
+        "and `clauster doctor` reports a failure. Clauster uses one transport at a "
+        "time. After a change, a session still running under the other transport shows "
+        "as an error and is not reattached. To end its agent, select that transport "
+        "again. If the hosted channel is off (`claustrum` with `claustrum.enabled` "
+        "false), Clauster shows no hosted sessions, and a stream keeper agent runs on "
+        "until you select `stream-keeper` again. "
+        "Restart Clauster for a change to take effect.",
+    )
+
+
 class ClaustrumConfig(BaseModel):
     """Settings for the optional claustrum hosted live-view channel (CL-2).
 
@@ -1584,6 +1620,7 @@ class ClausterConfig(BaseModel):
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     webhooks: WebhooksConfig = Field(default_factory=WebhooksConfig)
+    hosted: HostedConfig = Field(default_factory=HostedConfig)
     claustrum: ClaustrumConfig = Field(default_factory=ClaustrumConfig)
     tls: TlsConfig | None = Field(
         default=None,
@@ -1613,6 +1650,26 @@ class ClausterConfig(BaseModel):
         https; the server bring-up tests ``config.tls`` directly rather than this.
         """
         return self.tls is not None
+
+    @property
+    def uses_claustrum(self) -> bool:
+        """Whether the claustrum daemon runs the hosted channel (TASK-611.4).
+
+        True only when ``hosted.transport`` is ``claustrum`` and ``claustrum.enabled`` is
+        set. With the stream keeper selected, the ``claustrum`` section is ignored.
+        """
+        return self.hosted.transport == "claustrum" and self.claustrum.enabled
+
+    @property
+    def hosted_enabled(self) -> bool:
+        """Whether the hosted (Direct Session) channel is on (TASK-611.4).
+
+        It is on when the stream keeper is selected, or when claustrum is in use
+        (:attr:`uses_claustrum`). The stream keeper on Windows still counts as on: the
+        dashboard offers the channel and a spawn answers with the reason it cannot run,
+        rather than the choice silently disappearing.
+        """
+        return self.hosted.transport == "stream-keeper" or self.uses_claustrum
 
     def allows_bypass(self, project_name: str) -> bool:
         """Whether the config hard-ceiling permits bypassPermissions for this project."""

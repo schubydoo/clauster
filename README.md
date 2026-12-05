@@ -276,7 +276,8 @@ additive-only — old configs always validate against newer versions.
 | `claude.resume_recap` | `false` | recap the prior transcript into a restarted bridge |
 | `claude.launch_mode` | `standard` | `pty` = native true-resume on Resume (POSIX pty, or Windows ConPTY with the `pty` extra); default for new bridges only — a bridge keeps the mode it launched with |
 | `reaper.ui_enabled` | `false` | expose the ghost-environment reaper in the dashboard |
-| `claustrum.enabled` | `false` | enable the hosted live-view channel (connect-or-spawn the `claustrum` daemon) |
+| `hosted.transport` | `claustrum` | what runs hosted (browser) sessions: `claustrum`, or `stream-keeper`, which turns the hosted channel on with no claustrum binary (Linux and macOS only) |
+| `claustrum.enabled` | `false` | enable the hosted live-view channel on the `claustrum` daemon (connect-or-spawn it). Ignored when `hosted.transport` is `stream-keeper` |
 | `usage.mode` | `cost` | per-project badge contents: `cost` (≈USD + tokens) · `tokens` (count only) · `off` (hide + skip the usage fetch). `usage.show_cost: false` is a deprecated alias for `off` |
 | `logs.redact_session_url` | `false` | redact the session URL on disk too, not just over WS |
 | `logs.bridge_log_max_size_mb` / `logs.keep_rotated` | `10` / `5` | rotate a running bridge's debug log at this size (MB) and keep this many copies |

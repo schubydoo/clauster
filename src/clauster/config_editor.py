@@ -159,6 +159,10 @@ EXCLUDED_FIELDS: dict[str, str] = {
     # binary-path — what executes; a browser-set binary is an RCE surface.
     "claude.binary": "binary-path: what executes; a browser-set binary = RCE",
     "claustrum.binary": "binary-path: what executes (daemon binary); RCE surface",
+    # restart-only — changes what runs hosted agents; a live session of the old transport
+    # then shows as an error row, so it is a deliberate file edit plus a restart.
+    "hosted.transport": "restart-only: switches the hosted transport; live sessions of the "
+    "other one are not reattached",
     # list-or-dict — not addressable as a single scalar editor field (some also security).
     "claude.path_append": "list-or-dict: list; also influences tool resolution (supply-chain)",
     "claude.node_from_nvm": "supply-chain: toggles whether an nvm-resolved node/npx bin dir "

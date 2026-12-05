@@ -142,7 +142,7 @@
   const METRICS_ENABLED = {{ metrics_enabled | tojson }};  // metrics.enabled — live CPU/mem/disk line
   const METRICS_SHOW_DISK = {{ metrics_show_disk | tojson }};  // metrics.show_disk — disk-rate part
   const METRICS_POLL_MS = {{ metrics_poll_ms | tojson }};  // metrics.poll_seconds × 1000
-  const CLAUSTRUM_ENABLED = {{ claustrum_enabled | tojson }};  // claustrum.enabled — hosted live-view channel
+  const HOSTED_ENABLED = {{ hosted_enabled | tojson }};  // a hosted transport is on (stream keeper or claustrum)
   const JSON_HEADERS = Object.freeze({ "Content-Type": "application/json" });
   const CONFIG_MASK = "********";  // config-write redaction sentinel; leave in place to keep the stored value
   // New-subagent frontmatter scaffold (#958 Part 5). Deliberately omits `name:` — the
@@ -908,11 +908,12 @@
           { id: "desktop", label: "In claude.ai / Desktop", sub: "connect from your phone or the Claude app" },
           { id: "detached", label: "Background", sub: "runs in the background — check back later" },
         ];
-        // Hosted ("browser") needs claustrum; offering it on a default install pre-selects
+        // Hosted ("browser") needs a hosted transport (the stream keeper or claustrum,
+        // TASK-611.4); offering it on a default install pre-selects
         // a fail-closed mode (#345). Surface it — badged experimental — only when the
         // channel is actually enabled, and APPEND it (#686): the safe Desktop default stays
         // the first/primary option rather than being displaced by the experimental channel.
-        if (CLAUSTRUM_ENABLED) {
+        if (HOSTED_ENABLED) {
           modes.push({ id: "browser", label: "Here in the browser",
                        sub: "watch it work live, approve tools inline", badge: "experimental" });
         }
@@ -968,11 +969,11 @@
           } else { this.toast(this._hostedFailMsg(this._errDetail(res, b)), "error"); }
         } catch (e) { this.toast(this._hostedFailMsg(), "error"); }
       },
-      // Hosted runs need claustrum; a fail-closed launch otherwise dead-ends with a bare
+      // Hosted runs need a hosted transport; a fail-closed launch otherwise dead-ends with a bare
       // error. Point the user at the precondition rather than just reporting failure (#345).
       _hostedFailMsg(detail) {
         const base = "couldn't run in the browser";
-        if (!CLAUSTRUM_ENABLED) return base + " — needs claustrum enabled (see docs)";
+        if (!HOSTED_ENABLED) return base + " — needs the hosted channel enabled (see docs)";
         return detail ? base + " — " + detail : base;
       },
       async _launchDetached(name, prompt, cloud, perm) {
@@ -5621,8 +5622,8 @@
           // warning that Resume restarts a running session. The server withdraws it itself.
           if (oRes.ok) this._absorbOrphaned(await oRes.json());
           // Hosted sessions live in a separate registry (HostedManager); only poll
-          // them when the claustrum channel is configured.
-          if (CLAUSTRUM_ENABLED) {
+          // them when a hosted transport is on.
+          if (HOSTED_ENABLED) {
             const hRes = await fetch(ROOT + "/api/hosted");
             if (this._authExpired(hRes)) return;
             if (hRes.ok) { this.hosted = await hRes.json(); this._reopenRecoveredHosted(); }

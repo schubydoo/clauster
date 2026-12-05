@@ -35,6 +35,7 @@ from clauster.config import (
     CloneConfig,
     ConfigWriteConfig,
     DbConfig,
+    HostedConfig,
     InstanceDefaults,
     LoginShepherdConfig,
     LogsConfig,
@@ -79,6 +80,7 @@ SECTIONS: list[tuple[str, type[BaseModel]]] = [
     ("observability", ObservabilityConfig),
     ("notifications", NotificationsConfig),
     ("webhooks", WebhooksConfig),
+    ("hosted", HostedConfig),
     ("claustrum", ClaustrumConfig),
     ("tls", TlsConfig),
 ]

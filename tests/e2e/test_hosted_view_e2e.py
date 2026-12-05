@@ -5,8 +5,9 @@ open panel then kept that sentence for as long as it stayed open, so after a pol
 the row somewhere Resume is not offered it still said "Use Resume above" beside a row
 with no Resume button. The banner is now built from the row on every render.
 
-The server runs with claustrum enabled and no daemon, so ``/ws/hosted/<id>`` closes every
-socket as unknown and the panel reaches its ended state through the real ``onclose`` path.
+The server runs the hosted channel on the stream keeper with claustrum not installed
+(TASK-611.4). No session runs, so ``/ws/hosted/<id>`` closes every socket as unknown and the
+panel reaches its ended state through the real ``onclose`` path.
 The snapshot rows are real ``RemoteControlInstance`` dumps (the same shape
 ``/api/hosted`` serves), assigned to ``hosted`` with the poll stubbed out, which is what
 ``refresh()`` does with the response. Stream frames go through ``_renderHostedEvent``,
@@ -16,6 +17,7 @@ the handler the socket's ``onmessage`` calls.
 from __future__ import annotations
 
 import json
+import urllib.request
 import uuid
 from typing import TYPE_CHECKING
 
@@ -82,6 +84,10 @@ def test_hosted_ended_banner_rereads_the_latest_snapshot(
     browser: AgentBrowser, hosted_server: str
 ) -> None:
     """The banner names Resume exactly when the row renders it, across every poll."""
+    # TASK-611.4: the server runs the hosted channel on the stream keeper. With claustrum in
+    # use, /healthz would carry its `claustrum` block (and here a failed daemon start).
+    with urllib.request.urlopen(hosted_server + "/healthz", timeout=5) as resp:  # noqa: S310
+        assert "claustrum" not in json.loads(resp.read())
     browser.goto(hosted_server)
     browser.expect_visible('[data-project="alpha"]')
     # The 4s poll would replace `hosted` with the server's (empty) list; stub it so only

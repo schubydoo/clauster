@@ -118,7 +118,7 @@ async def healthz(
         "claude_login_expires_at": login.expires_at_ms,
         "instances_running": runner.running_count(),
     }
-    if config.claustrum.enabled:
+    if config.uses_claustrum:  # not with the stream keeper selected (TASK-611.4)
         result["claustrum"] = (
             await claustrum_daemon.probe()
             if claustrum_daemon is not None
@@ -163,7 +163,7 @@ async def prometheus_metrics(
         if inst.status in (InstanceStatus.RUNNING, InstanceStatus.STARTING)
     )
     claustrum_up: bool | None = None
-    if config.claustrum.enabled:
+    if config.uses_claustrum:
         claustrum_up = claustrum_daemon is not None and bool(
             claustrum_daemon.status().get("running")
         )

@@ -85,9 +85,10 @@ async def _dashboard_context(config: ClausterConfig, engine: ClausterEngine) -> 
         "metrics_enabled": config.metrics.enabled,
         "metrics_show_disk": config.metrics.show_disk,
         "metrics_poll_ms": int(config.metrics.poll_seconds * 1000),
-        # Hosted channel (CL-4c): the live-view panel only renders when the
-        # claustrum daemon is configured; otherwise there's nothing to host.
-        "claustrum_enabled": config.claustrum.enabled,
+        # Hosted channel (CL-4c): the live-view panel and the launch picker's browser
+        # mode only render when a hosted transport is on: the stream keeper, or the
+        # claustrum daemon (TASK-611.4). Otherwise there's nothing to host.
+        "hosted_enabled": config.hosted_enabled,
         # Live pty-screen view (#534): the per-bridge "Live terminal" button only
         # renders when the (default-off) tap is enabled; it streams /ws/pty-screen.
         "pty_screen_enabled": config.claude.pty_screen_enabled,

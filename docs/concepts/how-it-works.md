@@ -27,6 +27,10 @@ defined in the [Glossary](glossary.md).
 - **claustrum daemon (optional)** — a separate helper daemon, present only
   when `claustrum.enabled` is set, that runs Direct Sessions: `claude`
   processes Clauster drives itself and renders in the dashboard.
+- **Stream keeper (optional)** — the other way to run Direct Sessions, selected
+  with `hosted.transport: stream-keeper` (Linux and macOS). Clauster starts one
+  detached stream keeper per Direct Session. The keeper holds the pipes of its
+  `claude` process and writes its output to files. No claustrum daemon runs.
 
 ## Runtime topology
 
@@ -45,6 +49,7 @@ flowchart LR
             I["Interactive Session bridge<br/>claude --remote-control<br/>(single session)"]
         end
         D["claustrum daemon<br/>(optional)"]
+        SK["stream keeper<br/>(optional)"]
         H["Direct Session<br/>claude, stream-json"]
     end
     CLOUD["Claude's cloud<br/>(Anthropic)"]
@@ -55,6 +60,8 @@ flowchart LR
     K -->|"owns the PTY of"| I
     C -->|"JSON-RPC over<br/>local IPC"| D
     D -->|"runs"| H
+    C -->|"spawns, reads its<br/>files, writes a FIFO"| SK
+    SK -->|"runs"| H
     S --> CLOUD
     I --> CLOUD
     H -->|"API only —<br/>not attachable"| CLOUD
@@ -88,7 +95,9 @@ Choosing **Here in the browser** instead starts a **Direct Session**: Clauster
 asks the claustrum daemon (over local IPC — a unix socket on Linux/macOS, a
 named pipe on Windows) to run `claude` on its
 pipes, then renders the streamed conversation in its own panel — including
-tool-permission prompts you approve or deny there.
+tool-permission prompts you approve or deny there. With
+`hosted.transport: stream-keeper`, Clauster starts a stream keeper for the
+session instead, and no daemon takes part. The panel is the same.
 
 !!! note "Direct Sessions are local-only"
     A bridge is cloud-visible: attachable from `claude.ai/code` and the mobile
@@ -105,6 +114,7 @@ Everything Clauster persists sits under `state_dir` (default `~/.clauster`):
 | `clauster.db` | The SQLite database: bridge and Direct Session records, and the session-event history. Migrated automatically (and fail-closed) on startup. |
 | `logs/` | Per-spawn bridge debug logs, `<label>-<timestamp>-<seq>.log`, plus their stderr/keeper siblings. Rotation and retention are configurable. |
 | `claustrum/` | The claustrum daemon's socket and auth token. |
+| `stream-keeper/` | One directory per Direct Session on the stream keeper: the keeper's record (`keeper.json`), the stdin FIFO, and the `claude` output logs. The logs hold the output as `claude` wrote it, without redaction. Clauster does not delete these directories yet. |
 | `backups/` | Automatic pre-migration snapshots of `clauster.db`. |
 
 For bridges, environment ids, session URLs and running/stopped status are
@@ -125,7 +135,7 @@ restarting Clauster does not take your sessions down:
 | --- | --- |
 | Server Mode bridge | Keeps running; Clauster re-derives its status and the dashboard reattaches. |
 | Interactive Session bridge | Keeps running — the PTY keeper, not Clauster, owns its terminal, and the keeper outlives the restart. |
-| Direct Session | The claustrum daemon keeps running (it outlives Clauster) and, by default, keeps its `claude` children alive too; Clauster reconnects and reattaches the sessions recorded in `clauster.db`. The live view is restored too — see below. |
+| Direct Session | The claustrum daemon keeps running (it outlives Clauster) and, by default, keeps its `claude` children alive too; Clauster reconnects and reattaches the sessions recorded in `clauster.db`. The live view is restored too — see below. On the stream keeper, each keeper and its `claude` keep running, and Clauster reads their files again. |
 | The database | `clauster.db` is stable across restarts; schema migrations run automatically on startup. |
 
 Restarting a *bridge* is a different question: a Server Mode bridge comes back
@@ -253,6 +263,38 @@ background and does not delay the new session. If Clauster could not reach the
 daemon when it started, it does not retry by itself. The next new Direct Session
 connects, and that first connection also reattaches the sessions recorded in
 `clauster.db`, the same as a normal start.
+
+### Direct Sessions on the stream keeper
+
+With `hosted.transport: stream-keeper`, there is no connection to drop. Each
+Direct Session has its own stream keeper, a detached process that holds the
+pipes of its `claude` process. The keeper writes the output of `claude` to log
+files in `<state_dir>/stream-keeper/<id>/`, and Clauster reads them from a byte
+position. Clauster writes each message to a FIFO (a named pipe) in the same
+directory.
+
+When Clauster restarts, it reads each file again from the last position that it
+saved, so the output written while Clauster was down is replayed. Open
+permission prompts come back as they do on claustrum. If the logs no longer hold
+the bytes after the saved position, because the size cap
+(`logs.stderr_log_max_size_mb`) removed them, the view shows the
+`· output lost (N frames) ·` marker. On the stream keeper, N counts bytes, not
+frames. If a keeper stopped while its `claude` was still running, Clauster ends
+that `claude` and marks the session ended. A stderr line that `claude` wrote
+while Clauster was down is not shown again.
+
+Clauster uses one transport at a time. After you change `hosted.transport`, a
+Direct Session that was still running under the other transport shows the red
+`Error` badge with `not reattached: this session's agent runs under ...`.
+Clauster refuses Stop, Kill, Forget and Resume of that card, because its agent
+can still run. To end the agent, select that transport again and restart
+Clauster. A Direct Session of the other transport that you ended with Stop or
+Kill can still resume: the conversation continues under the selected transport.
+A session of the other transport that crashed also shows the error, because
+Clauster cannot prove that its agent ended. Select its transport again to end or
+resume it. The stream
+keeper needs Linux or macOS. On Windows, `stream-keeper` refuses every Direct
+Session, and `clauster doctor` reports a `hosted-transport` failure.
 
 !!! warning "systemd can undo all of this"
     The survival table assumes nothing reaps the child processes. Under a

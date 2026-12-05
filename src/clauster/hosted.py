@@ -142,9 +142,11 @@ class HostedAgentMayBeRunning(HostedSessionError):
     """
 
 
-# Returns a connected daemon client (the routes pass ``ClaustrumDaemon.ensure``). Only an
-# ERROR row needs one, to end its agent before Stop, Kill or Forget acts on the row.
-DaemonConnect = Callable[[], Awaitable[HostedTransport]]
+# Returns a transport of the given kind (the routes pass ``HostedChannel.connect``). Only
+# an ERROR row needs one, to end its agent before Stop, Kill or Forget acts on the row. The
+# manager asks for the kind the row recorded, so the kill never goes over another kind of
+# transport, whose process ids mean nothing for this agent (TASK-611.4).
+DaemonConnect = Callable[[str], Awaitable[HostedTransport]]
 
 
 def _refused_uuid_shape(value: Any) -> str:
@@ -1770,6 +1772,17 @@ class HostedManager:
             # guard is the defence-in-depth half, for a caller that is not that route.
             raise HostedSessionError(NO_PROJECT_RESUME_DETAIL)
         if old.status == InstanceStatus.ERROR:
+            if _kind_of(old) != client.kind:
+                # The kill below goes by process id over ``client``. Another kind of
+                # transport does not know this id, so it would end nothing, and the
+                # resumed agent would run beside the old one (TASK-611.4).
+                name = _TRANSPORT_NAMES.get(
+                    _kind_of(old), "a transport this Clauster does not know"
+                )
+                raise HostedAgentMayBeRunning(
+                    f"cannot resume: the old agent may still be running under {name}, which "
+                    "Clauster does not use now; select that transport again to end it"
+                )
             await self._end_error_agent(client, hosted_id, action="resume")
             await self._kill_agent_by_pid(old)  # an agent the connected daemon lost
             self._drop_stored_prompts(hosted_id)  # also if the spawn below fails
@@ -1859,27 +1872,41 @@ class HostedManager:
         The same kill-first path as Resume (:meth:`_end_error_agent`): an ERROR row can
         still own a live agent, and a Stop or Forget that only drops the row leaves that
         agent running with no row to see it. A row in any other state is left alone. With
-        no ``connect``, or a daemon it cannot reach, the action is refused with
+        no ``connect``, or a transport it cannot reach, the action is refused with
         :class:`HostedAgentMayBeRunning` (fail closed), and the row stays as it was. The
         caller holds the row's per-id lock.
+
+        ``connect`` is asked for the transport kind the row recorded (TASK-611.4). A
+        transport of another kind is refused too: a kill by id over it would answer
+        success and signal nothing, and the row would go while its agent runs on.
         """
         instance = self._instances.get(key)
         if instance is None or self._synced(instance).status != InstanceStatus.ERROR:
             return
+        kind = _kind_of(instance)
+        name = _TRANSPORT_NAMES.get(kind, "a transport this Clauster does not know")
         if connect is None:
             raise HostedAgentMayBeRunning(
                 f"cannot {action}: the agent may still be running, and no claustrum daemon "
                 "is connected to end it"
+                if kind == CLAUSTRUM_KIND
+                else f"cannot {action}: the agent may still be running, and {name} is not "
+                "in use to end it"
             )
         try:
-            client = await connect()
+            client = await connect(kind)
         except (HostedTransportError, OSError) as exc:
             raise HostedAgentMayBeRunning(
                 redact_for_disk(
-                    f"cannot {action}: the agent may still be running, and the claustrum "
-                    f"daemon cannot be reached to end it ({exc})"
+                    f"cannot {action}: the agent may still be running, and {name} "
+                    f"cannot be reached to end it ({exc})"
                 )
             ) from exc
+        if client.kind != kind:
+            raise HostedAgentMayBeRunning(
+                f"cannot {action}: the agent may still be running under {name}, and the "
+                "transport in use is another one"
+            )
         await self._end_error_agent(client, key, action=action)
         await self._kill_agent_by_pid(instance)
         self._drop_stored_prompts(key)
@@ -3182,7 +3209,8 @@ def _other_transport_detail(instance: RemoteControlInstance) -> str:
     name = _TRANSPORT_NAMES.get(_kind_of(instance), "a transport this Clauster does not know")
     return (
         f"not reattached: this session's agent runs under {name}, which Clauster did not "
-        "use for this restore; Resume or Forget ends that agent"
+        "use for this restore; select that transport again (hosted.transport) to reattach "
+        "or end it"
     )
 
 

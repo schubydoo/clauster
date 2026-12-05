@@ -133,6 +133,7 @@ component_management:
         - src/clauster/hosted_transport.py
         - src/clauster/stream_keeper.py # TASK-611.2 — the keeper that holds a hosted agent's pipes
         - src/clauster/keeper_transport.py # TASK-611.3 — the hosted transport over the keeper
+        - src/clauster/hosted_channel.py # TASK-611.4 — picks the transport hosted.transport names
         - src/clauster/claustrum_client.py
         - src/clauster/claustrum_daemon.py
     - component_id: web

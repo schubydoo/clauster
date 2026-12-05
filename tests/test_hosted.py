@@ -1380,10 +1380,15 @@ async def _manager(fake_factory):
             await mgr.aclose()
 
 
-def _connect_to(client):
-    """The ``connect`` a route passes to stop, kill_orphan and forget, over ``client``."""
+def _connect_to(client, asked=None):
+    """The ``connect`` a route passes to stop, kill_orphan and forget, over ``client``.
 
-    async def _connect():
+    ``asked`` collects the transport kinds the manager asks for (TASK-611.4).
+    """
+
+    async def _connect(kind):
+        if asked is not None:
+            asked.append(kind)
         return client
 
     return _connect
@@ -5932,13 +5937,13 @@ async def test_kill_and_forget_of_an_error_row_refuse_visibly_when_the_kill_fail
             connect = None
         elif why == "unreachable":
 
-            async def connect():
+            async def connect(_kind):
                 raise DaemonUnreachable(f"claustrum daemon not connected {secret}")
 
         elif why == "oserror":
             # ensure() prepares the state dir and reads the token file first.
 
-            async def connect():
+            async def connect(_kind):
                 raise PermissionError(f"token file not readable {secret}")
 
         else:

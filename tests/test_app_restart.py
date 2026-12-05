@@ -728,7 +728,8 @@ def test_restart_hosted_stop_refused_because_the_agent_may_run_is_409(
         r = client.post(f"/api/instances/{_HID}/restart")
     assert r.status_code == 409
     assert "may still be running" in r.json()["detail"]
-    assert seen == [daemon.ensure]  # a fresh connection, not the cached client
+    # The channel's connect (TASK-611.4), which reaches the daemon through ensure().
+    assert seen == [app.state.hosted_channel.connect]
     assert manager.resumed == []
 
 

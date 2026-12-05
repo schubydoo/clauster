@@ -45,7 +45,9 @@ from .discovery import (
 )
 from .engine import ClausterEngine
 from .hosted import HostedManager
-from .hosted_transport import HostedTransportError
+from .hosted_channel import HostedChannel
+from .hosted_transport import STREAM_KEEPER_KIND, HostedTransportError
+from .keeper_transport import KeeperTransport
 from .models import (
     RemoteControlInstance,
 )
@@ -458,6 +460,34 @@ class _ForwardedClientLogMiddleware:
 _HOSTED_HISTORY_MAX_BYTES = 4 * 1024 * 1024
 
 
+def _build_hosted_channel(config: ClausterConfig, app: FastAPI) -> HostedChannel:
+    """Build the app's hosted channel and, when selected, its one stream keeper transport.
+
+    One :class:`KeeperTransport` per state root (TASK-611.4): its write order and its single
+    follower per agent hold only within one instance. On Windows the constructor refuses;
+    the channel then keeps the reason, and a hosted spawn answers 503 with it (fail closed,
+    no fallback to claustrum). The claustrum daemon manager is read from ``app.state`` at
+    call time, because the lifespan publishes it later.
+    """
+    keeper: KeeperTransport | None = None
+    keeper_error: str | None = None
+    if config.hosted.transport == STREAM_KEEPER_KIND:
+        try:
+            keeper = KeeperTransport(
+                Path(config.state_dir).expanduser() / "stream-keeper",
+                max_log_bytes=config.logs.stderr_log_max_size_mb * 1024 * 1024,
+            )
+        except HostedTransportError as exc:
+            keeper_error = str(exc)
+            logger.error("hosted channel unavailable: %s", keeper_error)
+    return HostedChannel(
+        selected=config.hosted.transport,
+        keeper=keeper,
+        keeper_error=keeper_error,
+        daemon=lambda: getattr(app.state, "claustrum_daemon", None),
+    )
+
+
 def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> FastAPI:
     """Build and wire the FastAPI app (routes, middleware, static, bridge poll loop)."""
     runner = runner or SessionRunner(config)
@@ -547,7 +577,16 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
         bundle_task = (
             asyncio.create_task(bundle_guard.run()) if bundle_guard.root is not None else None
         )
-        if config.claustrum.enabled:
+        keeper = app.state.hosted_channel.keeper
+        if keeper is not None:
+            # TASK-611.4: the stream keeper runs the hosted channel. Its agents ran on while
+            # Clauster was down; reattach replays what they wrote meanwhile. A row that ran
+            # under claustrum stays a visible error row (TASK-611.3).
+            try:
+                await app.state.hosted.reattach_all(keeper, history_for=_hosted_history)
+            except HostedTransportError as exc:  # a hosted-engine refusal; bridges go on
+                logger.warning("hosted sessions not restored at startup: %s", exc)
+        elif config.uses_claustrum:
             daemon = ClaustrumDaemon(config)
             app.state.claustrum_daemon = daemon
             # TASK-518: when the daemon ends our connection, the daemon manager
@@ -574,7 +613,11 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
         finally:
             if bundle_task is not None:
                 bundle_task.cancel()
-            await app.state.hosted.aclose()  # detach (not stop); sessions survive the restart
+            try:
+                await app.state.hosted.aclose()  # detach (not stop); sessions survive the restart
+            finally:
+                if keeper is not None:
+                    await keeper.aclose()  # after the detach; the keepers and agents run on
             # Login shepherd (#839): reap any in-flight `claude auth login` subprocess so an
             # abandoned (or mid-flow-at-shutdown) login can't outlive the app. `cancel()` is a
             # safe no-op when nothing is active; it's sync and can block on terminate/kill
@@ -620,7 +663,8 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
     # Publish the engine for the typed get_engine accessor that moved route modules
     # use (#1156); a handler inside create_app closed over it directly.
     app.state.engine = engine
-    app.state.claustrum_daemon = None  # set by lifespan when claustrum.enabled
+    app.state.claustrum_daemon = None  # set by lifespan when claustrum runs hosted sessions
+    app.state.hosted_channel = _build_hosted_channel(config, app)
     # #1663: records the frozen binary's unpacked files now, while the unpack is whole;
     # the lifespan re-stamps them and `/healthz` reads its missing-file count.
     app.state.bundle_guard = frozen_bundle.BundleGuard(frozen_bundle.unpack_dir())

@@ -25,6 +25,7 @@ from clauster.app import create_app
 from clauster.claustrum_client import ClaustrumClient, ClaustrumError
 from clauster.config import CEILING_GATED_MODES, PERMISSION_MODES, ClausterConfig, load_config
 from clauster.hosted import HostedAgentMayBeRunning, HostedManager, HostedSessionError
+from clauster.hosted_transport import HostedTransportError
 from clauster.models import InstanceStatus, RemoteControlInstance
 
 _HID = "hid-1"
@@ -553,10 +554,10 @@ def test_dashboard_hides_hosted_panel_when_disabled(write_config, projects_root)
     app = _app(write_config)  # claustrum disabled by default
     with TestClient(app) as client:
         body = client.get("/").text
-    assert "const CLAUSTRUM_ENABLED = false" in body
-    # The claustrum-gated hosted-session row (and its inline permission controls)
-    # is never rendered when the channel is off; the row macro is only expanded
-    # inside the `{% if claustrum_enabled %}` blocks of the unified Active list.
+    assert "const HOSTED_ENABLED = false" in body
+    # The gated hosted-session row (and its inline permission controls) is never
+    # rendered when the channel is off; the row macro is only expanded inside the
+    # `{% if hosted_enabled %}` blocks of the unified Active list.
     assert "respondHosted(h.claustrum_process_id" not in body
 
 
@@ -570,11 +571,45 @@ def test_dashboard_shows_hosted_panel_when_enabled(write_config, projects_root, 
     app.state.hosted = _StubManager()
     with TestClient(app) as client:
         body = client.get("/").text
-    assert "const CLAUSTRUM_ENABLED = true" in body
+    assert "const HOSTED_ENABLED = true" in body
     assert "Here in the browser" in body  # the browser launch mode
     assert "_launchHosted" in body and "startHosted" in body  # hosted launch JS
     assert "respondHosted(h.claustrum_process_id" in body  # gated hosted-row controls
     assert ':class="hostedStatusDot(h.status)"' in body  # the hosted row wires the status-dot
+
+
+def test_dashboard_offers_hosted_with_the_keeper_and_no_claustrum(
+    write_config, projects_root, monkeypatch
+):
+    # TASK-611.4 AC 3: the stream keeper turns the hosted channel on by itself. The
+    # claustrum section is absent (claustrum not installed or enabled), and nothing may
+    # build a daemon manager for it.
+    class _NoDaemon:
+        def __init__(self, *_args, **_kwargs):
+            raise AssertionError("the claustrum daemon must not start with the keeper")
+
+    monkeypatch.setattr(app_module, "ClaustrumDaemon", _NoDaemon)
+    config = load_config(write_config("hosted:\n  transport: stream-keeper\n"))
+    assert config.hosted_enabled and not config.uses_claustrum
+    app = create_app(config)
+    with TestClient(app) as client:
+        body = client.get("/").text
+        health = client.get("/healthz").json()
+    assert "const HOSTED_ENABLED = true" in body
+    assert "Here in the browser" in body  # the browser launch mode
+    assert "respondHosted(h.claustrum_process_id" in body  # the hosted rows render
+    assert app.state.claustrum_daemon is None
+    assert "claustrum" not in health  # no claustrum block while it is not in use
+
+
+def test_dashboard_keeps_hosted_off_with_claustrum_selected_but_disabled(
+    write_config, projects_root
+):
+    # The negative half of the gate: selecting claustrum does not turn the channel on.
+    config = load_config(write_config("hosted:\n  transport: claustrum\n"))
+    assert not config.hosted_enabled
+    with TestClient(create_app(config)) as client:
+        assert "const HOSTED_ENABLED = false" in client.get("/").text
 
 
 def test_hosted_resume_gate_says_the_same_thing_in_all_five_places(
@@ -1053,6 +1088,7 @@ def test_delete_hosted_whose_session_a_reconnect_retired_meanwhile_is_409(write_
 @pytest.mark.parametrize("op", ["delete", "forget"])
 def test_hosted_stop_and_forget_pass_the_daemon_ensure_as_connect(write_config, op):
     # TASK-539: an ERROR row's agent is ended over a fresh connection, not the cached one.
+    # TASK-611.4: the route passes the channel's connect, which takes the row's kind.
     manager = _StubManager()
     manager.seed()
     daemon = _ReconnectingDaemon()
@@ -1062,16 +1098,24 @@ def test_hosted_stop_and_forget_pass_the_daemon_ensure_as_connect(write_config, 
             r = client.delete(f"/api/instances/{_HID}")
         else:
             r = client.post(f"/api/instances/{_HID}/forget")
-    assert r.status_code == 200, r.text
-    assert manager.connects == [daemon.ensure]
+        assert r.status_code == 200, r.text
+        assert manager.connects == [app.state.hosted_channel.connect]
+        assert client.portal.call(manager.connects[0], "claustrum") is daemon.fresh
+        assert daemon.ensure_calls == 1  # ensure(), never the cached client
+        # A row of another kind is never served by the claustrum connect (fail closed).
+        with pytest.raises(HostedTransportError, match="hosted.transport is claustrum"):
+            client.portal.call(manager.connects[0], "stream-keeper")
     without = _StubManager()
     without.seed()
-    with TestClient(_app(write_config, manager=without, daemon=None)) as client:
+    app = _app(write_config, manager=without, daemon=None)
+    with TestClient(app) as client:
         if op == "delete":
             client.delete(f"/api/instances/{_HID}")
         else:
             client.post(f"/api/instances/{_HID}/forget")
-    assert without.connects == [None]  # no daemon: the manager refuses an ERROR row itself
+        # No daemon: the connect refuses, and the manager turns that into a refusal.
+        with pytest.raises(HostedTransportError, match="claustrum daemon not connected"):
+            client.portal.call(without.connects[0], "claustrum")
 
 
 @pytest.mark.parametrize("live", [True, False])

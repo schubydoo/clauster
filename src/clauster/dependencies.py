@@ -25,9 +25,9 @@ against that module's globals; a forward reference inside the alias would name a
 type that module never imported. None of :mod:`clauster.config`,
 :mod:`clauster.runner`, :mod:`clauster.hosted`, :mod:`clauster.engine`,
 :mod:`clauster.clone_jobs`, :mod:`clauster.claustrum_daemon`, :mod:`clauster.auth`,
-or :mod:`clauster.login_shepherd` imports :mod:`clauster.app`, so these imports are
-cycle-free, and ``app`` already imports all of them. Do not import
-:mod:`clauster.app` here.
+:mod:`clauster.hosted_channel`, or :mod:`clauster.login_shepherd` imports
+:mod:`clauster.app`, so these imports are cycle-free, and ``app`` already imports all of
+them. Do not import :mod:`clauster.app` here.
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ from .config import ClausterConfig
 from .engine import ClausterEngine
 from .frozen_bundle import BundleGuard
 from .hosted import HostedManager
+from .hosted_channel import HostedChannel
 from .login_shepherd import LoginShepherd
 from .login_status import LoginStatusCache
 from .runner import SessionRunner
@@ -164,13 +165,22 @@ def get_claustrum_daemon(conn: HTTPConnection) -> ClaustrumDaemon | None:
     """Return the ClaustrumDaemon from ``app.state``, or ``None`` when unwired.
 
     ``create_app`` publishes ``None`` at build time and the lifespan swaps in the
-    live daemon only when ``claustrum.enabled``. Unlike :func:`get_runner` this does
+    live daemon only when ``config.uses_claustrum``. Unlike :func:`get_runner` this does
     not fail closed: the hosted spawn/resume path treats a missing daemon (or a
     daemon whose ``client`` is not yet connected) as a 503 with its own message, so
     the accessor hands back the raw ``daemon | None`` and leaves that decision to the
     handler. ``getattr`` guards a harness that never set the attribute at all.
     """
     return getattr(conn.app.state, "claustrum_daemon", None)
+
+
+def get_hosted_channel(conn: HTTPConnection) -> HostedChannel:
+    """Return the HostedChannel stored on ``app.state`` at build time (TASK-611.4).
+
+    ``create_app`` always builds it. It resolves the transport that ``hosted.transport``
+    selects, and refuses any other kind, so a route never picks a transport itself.
+    """
+    return conn.app.state.hosted_channel
 
 
 def get_authenticate(
@@ -305,6 +315,7 @@ CloneTasksDep = Annotated[set[asyncio.Task], Depends(get_clone_tasks)]
 LoginStatusCacheDep = Annotated[LoginStatusCache, Depends(get_login_status_cache)]
 BundleGuardDep = Annotated[BundleGuard, Depends(get_bundle_guard)]
 ClaustrumDaemonDep = Annotated[ClaustrumDaemon | None, Depends(get_claustrum_daemon)]
+HostedChannelDep = Annotated[HostedChannel, Depends(get_hosted_channel)]
 AuthenticateDep = Annotated[
     Callable[[HTTPConnection], Awaitable[tuple[str | None, bool, bool]]],
     Depends(get_authenticate),

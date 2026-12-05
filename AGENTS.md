@@ -85,8 +85,10 @@ Modules under `src/clauster/`, by subsystem:
   spawn, control-plane routing, redact→ring→fan-out, fail-closed permission parking) ·
   `hosted_transport.py` (the transport protocol that `hosted.py` drives; the claustrum
   client and `keeper_transport.py` implement it) · `keeper_transport.py` (the transport
-  over the stream keeper; nothing selects it yet) · `stream_keeper.py` (POSIX sidecar
-  that holds a hosted agent's pipes) · `hosted_state.py`.
+  over the stream keeper; `hosted.transport: stream-keeper` selects it) ·
+  `hosted_channel.py` (picks the selected transport for the routes, fails closed on the
+  other kind) · `stream_keeper.py` (POSIX sidecar that holds a hosted agent's pipes) ·
+  `hosted_state.py`.
 - **Config · trust · auth** — `config.py` · `models.py` · `auth.py` (fails closed) ·
   `trust.py` · `discovery.py` · `provisioning.py` (create + clone) · `config_editor.py`
   (Tier-A allowlist editing) · ⚠️ `config_write.py` + `config_write_mcp.py` — the

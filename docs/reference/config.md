@@ -30,7 +30,7 @@ Changing settings from the browser is covered in
 
 Nested sections: `claude`, `instance_defaults`, `projects`, `auth`, `api`, `ui`,
 `logs`, `clone`, `reaper`, `usage`, `metrics`, `observability`, `notifications`,
-`webhooks`, `claustrum`, `tls` — each documented below (`auth.reverse_proxy` is
+`webhooks`, `hosted`, `claustrum`, `tls` — each documented below (`auth.reverse_proxy` is
 nested under `auth`).
 
 ## `claude` — binary & bridge spawn (`ClaudeConfig`)
@@ -265,7 +265,7 @@ path.
 | --- | --- | --- | --- |
 | `bridge_log_max_size_mb` | int | `10` | Rotation size of a running bridge's debug log, in MB (≥1). When the log `<stem>.log` passes it, Clauster copies it to `<stem>.1.log` and cuts the live log back to its first 256 KiB of lines (the startup lines that name the session) plus a note. Checked on each poll, so the log can pass the size by one poll interval of output. A line the bridge writes during the copy can be lost. With `redact_session_url: true` the private `.raw.log` is rotated, so the copies are verbatim `0600` `<stem>.raw.<n>.log` files. |
 | `keep_rotated` | int | `5` | Number of rotated copies of a bridge debug log to keep (≥0). Copy `.1.log` is the newest. A rotation deletes copies above this number. `0` keeps no copies: a rotation only cuts the live log. |
-| `stderr_log_max_size_mb` | int | `1` | Size cap of a running standard bridge's `.stderr.log` (its stdout and stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of lines and adds a note. Applies only to a file that starts with the Clauster header line. |
+| `stderr_log_max_size_mb` | int | `1` | Size cap of a running standard bridge's `.stderr.log` (its stdout and stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of lines and adds a note. Applies only to a file that starts with the Clauster header line. With `hosted.transport: stream-keeper`, it is also the size of the output that each stream keeper keeps for its agent, in two log segments. |
 | `redact_session_url` | bool | `false` | `false` = hybrid: the bridge debug log is verbatim on disk, redacted only over the WebSocket. `true` also redacts the on-disk bridge debug log — the bridge writes a private `0600` raw copy (which Clauster still parses for readiness + the deep link) and the public log becomes a redacted mirror of it. Scope is the bridge log only: the pty keeper sidecar and `state.json` still record session/environment ids as operational state, protected by `state_dir` permissions. |
 | `strip_ansi_in_stream` | bool | `true` | Strip ANSI escape sequences from the streamed log. Turning this off keeps a line's colour only when that line is provably as redacted with the escapes as without them; otherwise the stripped form is streamed instead, so colour is never kept at the cost of a leak. |
 | `retention_max_age_days` | int | `30` | Delete a spawn's bridge-log set once its newest file is older than this many days (`0` = keep forever). Bounds unbounded disk growth and at-rest retention of session logs (which by default include the session URL). Pruned on each spawn. All three `retention_*` limits skip the files that the `claude` CLI writes in the logs folder: the `bridge-transcript-<id>.jsonl` session transcripts, the debug logs of the bridge's session processes (`<stem>-<session id>.log`, or `<stem>.raw-<session id>.log` with redaction on), their copies, and the `latest` link. Clauster never deletes them, so you manage them yourself (see the operations guide). |
@@ -549,6 +549,47 @@ The extended events carry an `event_type` discriminator instead and do **not**
 reuse the bridge shape — see [Public API → Lifecycle webhooks](../public-api.md#lifecycle-webhooks)
 for each body. Sensitive fields are redacted and credential-bearing values (the
 clone URL, the raw session id, the permission-prompt body) are never sent.
+
+## `hosted` — hosted channel transport (`HostedConfig`)
+
+The `hosted` section selects the transport that runs hosted sessions (Direct
+Sessions). A hosted session is a headless `claude` that you watch and drive in the
+browser. The default, `claustrum`, uses the claustrum daemon in the next section.
+`stream-keeper` runs each agent under a Clauster stream keeper instead. A stream
+keeper is a detached helper process that holds the agent's pipes and writes its
+output to files, so the agent keeps running when Clauster restarts. Clauster then
+reads the files again and continues the live view.
+
+The stream keeper needs Linux or macOS. It needs no extra binary and no daemon. Each
+agent gets a directory under `<state_dir>/stream-keeper/` (mode `0700`, files `0600`).
+The output logs in it use the `logs.stderr_log_max_size_mb` size cap. Output is
+redacted before it reaches the browser, but the files on disk hold the agent's output
+as it wrote it.
+
+<!-- BEGIN GEN: hosted -->
+| Key | Type | Default | Description |
+| --- | --- | --- | --- |
+| `transport` | `claustrum` \| `stream-keeper` | `claustrum` | The transport that runs hosted (Direct Session) agents. `claustrum` (default) uses the claustrum daemon, and the hosted channel is on only when `claustrum.enabled` is true. `stream-keeper` runs each agent under a Clauster stream keeper, a detached helper process that holds the agent's pipes and keeps its output in files under `<state_dir>/stream-keeper/`. It turns the hosted channel on without claustrum and ignores the `claustrum` section. `stream-keeper` needs Linux or macOS: on Windows, hosted sessions are refused and `clauster doctor` reports a failure. Clauster uses one transport at a time. After a change, a session still running under the other transport shows as an error and is not reattached. To end its agent, select that transport again. If the hosted channel is off (`claustrum` with `claustrum.enabled` false), Clauster shows no hosted sessions, and a stream keeper agent runs on until you select `stream-keeper` again. Restart Clauster for a change to take effect. |
+<!-- END GEN: hosted -->
+
+```yaml
+hosted:
+  transport: stream-keeper
+```
+
+!!! warning "One transport at a time"
+    Clauster uses only the selected transport. After you change `hosted.transport`
+    and restart Clauster, a session that was still running under the other transport
+    shows as an error row and is not reattached. Clauster refuses Stop, Kill, Forget
+    and Resume of that row, because its agent can still run. To end it, select that
+    transport again and restart Clauster. A session of the other transport that you
+    ended with Stop or Kill can still resume: its conversation continues under the
+    selected transport. A session of the other transport that crashed also shows as
+    an error row until you select its transport again. If the hosted channel is off
+    (`claustrum` with `claustrum.enabled: false`), Clauster shows no hosted sessions,
+    and a stream keeper agent runs on until you select `stream-keeper` again. On Windows, `stream-keeper` refuses every hosted session, and
+    `clauster doctor` reports a `hosted-transport` failure. Clauster does not fall
+    back to claustrum.
 
 ## `claustrum` — hosted live-view channel (`ClaustrumConfig`)
 
