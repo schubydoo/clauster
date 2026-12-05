@@ -4650,7 +4650,7 @@ def test_popen_keeper_win32_detaches_process(runner_config, monkeypatch, tmp_pat
         pid = 4321
 
     def _fake_popen(cmd, **kwargs):
-        captured.update(kwargs)
+        captured.update(kwargs, cmd=cmd)
         return _FakeProc()
 
     runner = _make_runner(runner_config)
@@ -4658,12 +4658,17 @@ def test_popen_keeper_win32_detaches_process(runner_config, monkeypatch, tmp_pat
     monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, raising=False)
     monkeypatch.setattr(subprocess, "Popen", _fake_popen)
     monkeypatch.setattr(sys, "platform", "win32")
+    project = runner_config[0].projects_root / "alpha"
     runner._popen_keeper(
-        runner_config[0].projects_root / "alpha",
+        project,
         tmp_path / "b.keeper.json",
         ["claude", "--remote-control"],
         state_dir=tmp_path / "state",
     )
+    # The keeper starts in its sidecar's directory, never the project (TASK-616). The
+    # bridge still gets the project through the keeper's `--cwd`.
+    assert captured["cwd"] == str(tmp_path)
+    assert captured["cmd"][captured["cmd"].index("--cwd") + 1] == str(project)
     assert captured["creationflags"] == (0x00000008 | 0x00000200)
     assert "start_new_session" not in captured
     assert captured["stdin"] is subprocess.DEVNULL

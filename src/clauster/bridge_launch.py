@@ -609,11 +609,13 @@ class BridgeLaunch:
     ) -> list[str]:
         """Wrap the bridge argv in a PTY-keeper launcher.
 
-        Source/venv: ``<python> -m clauster.pty_keeper …``. A frozen (PyInstaller)
-        binary can't use ``-m`` — ``sys.executable`` is the clauster binary, whose
-        argparse rejects it — so it re-invokes itself with the hidden
+        Source/venv: ``<python> -P -m clauster.pty_keeper …``. ``-P`` keeps the working
+        directory off the keeper's ``sys.path`` (TASK-616, see :meth:`_popen_keeper`). A
+        frozen (PyInstaller) binary can't use ``-m`` — ``sys.executable`` is the clauster
+        binary, whose argparse rejects it — so it re-invokes itself with the hidden
         :data:`~clauster.procutil.KEEPER_SUBCOMMAND` (routed in
-        :func:`clauster.__main__.main`, mirroring the recap hook).
+        :func:`clauster.__main__.main`, mirroring the recap hook). Its bootloader puts only
+        the bundle on ``sys.path``, never the working directory.
 
         ``--state-dir`` is passed so the keeper can add the managed ``<state_dir>/deps``
         directory to its ``sys.path`` before it builds the pyte screen (#1486). The keeper
@@ -623,7 +625,7 @@ class BridgeLaunch:
         if getattr(sys, "frozen", False):
             launcher = [sys.executable, procutil.KEEPER_SUBCOMMAND]
         else:
-            launcher = [sys.executable, "-m", "clauster.pty_keeper"]
+            launcher = [sys.executable, "-P", "-m", "clauster.pty_keeper"]
         cmd = [
             *launcher,
             "--sidecar",
@@ -657,7 +659,23 @@ class BridgeLaunch:
         ``state_dir`` is threaded to the keeper so a side-installed ``pyte`` loads (#1486).
         Only the bridge goes into a task-limit scope. The keeper stays outside it, so a
         bridge at its limit cannot take the keeper's PTY down with it.
+
+        The keeper's working directory is the sidecar's directory, and only the bridge runs
+        in ``cwd`` (the keeper passes ``--cwd`` to it). ``python -m`` puts the working
+        directory first on ``sys.path``, so with the project as the keeper's working
+        directory a project file such as ``json.py`` ran inside the keeper (TASK-616). The
+        ``-P`` flag keeps it off as well, and a relative ``PYTHONPATH`` entry now resolves in
+        a directory clauster owns.
         """
+        # The keeper no longer starts in the project, so a relative path would resolve
+        # somewhere else. Make each one absolute against this process's directory, which
+        # is also where this process reads the sidecar.
+        cwd = Path(os.path.abspath(cwd))
+        sidecar = Path(os.path.abspath(sidecar))
+        if screen_sidecar is not None:
+            screen_sidecar = Path(os.path.abspath(screen_sidecar))
+        state_dir = Path(os.path.abspath(state_dir))
+        keeper_cwd = str(sidecar.parent)
         bridge_argv = self._scoped_argv(bridge_argv, cwd)
         cmd = self._keeper_launch_cmd(
             sidecar, cwd, bridge_argv, screen_sidecar, state_dir=state_dir
@@ -680,7 +698,7 @@ class BridgeLaunch:
             if sys.platform == "win32":
                 return subprocess.Popen(
                     cmd,
-                    cwd=str(cwd),
+                    cwd=keeper_cwd,
                     stdin=subprocess.DEVNULL,
                     stdout=err_fh,
                     stderr=subprocess.STDOUT,
@@ -691,7 +709,7 @@ class BridgeLaunch:
                 )
             return subprocess.Popen(  # pragma: skip-on-win
                 cmd,
-                cwd=str(cwd),
+                cwd=keeper_cwd,
                 stdin=subprocess.DEVNULL,
                 stdout=err_fh,
                 stderr=subprocess.STDOUT,

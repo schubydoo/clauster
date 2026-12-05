@@ -38,7 +38,8 @@ _BRIDGE_CMDLINE = ("remote-control",)
 _BRIDGE_BINARY_HINT = "claude"
 
 # The `-m` module name identifying a PTY keeper process (it wraps a pty bridge as
-# `python -m clauster.pty_keeper --sidecar P -- <bridge argv>`).
+# `python -P -m clauster.pty_keeper --sidecar P -- <bridge argv>`; keepers started before
+# TASK-616 have no `-P`).
 _KEEPER_MODULE = "clauster.pty_keeper"
 
 # Hidden CLI subcommand a frozen (PyInstaller) binary re-invokes to run the PTY
@@ -322,7 +323,8 @@ def is_hosted_cmdline(cmdline: list[str]) -> bool:
 def is_keeper_cmdline(cmdline: list[str]) -> bool:
     """Whether a command line is a clauster PTY keeper (source or frozen form).
 
-    Source/venv: ``<python> -m clauster.pty_keeper --sidecar P -- <argv>``.
+    Source/venv: ``<python> -P -m clauster.pty_keeper --sidecar P -- <argv>`` (an older
+    keeper has no ``-P``; the gate reads only the token before the module).
     Frozen binary: ``<clauster-exe> __pty-keeper__ --sidecar P -- <argv>`` — under a
     PyInstaller one-file build ``sys.executable`` is the clauster binary, so the ``-m``
     form is impossible (see :data:`KEEPER_SUBCOMMAND`). Both forms must be recognized or
@@ -361,7 +363,7 @@ def _is_launcher_cmdline(cmdline: list[str], *, module: str, subcommand: str) ->
         and "clauster" in os.path.basename(cmdline[0]).lower()
     ):
         return True
-    # Source form: `<python> -m <module> …`.
+    # Source form: `<python> [-P] -m <module> …`.
     if module not in cmdline:
         return False
     idx = cmdline.index(module)
