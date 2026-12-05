@@ -1,11 +1,14 @@
 """Hosted-channel session logic (CL-4 — Stage B interactive hosted sessions).
 
 clauster's *hosted* channel runs a headless ``claude`` stream-json agent on plain
-pipes through the claustrum daemon — not a ``remote-control`` bridge. This module
-is the channel's engine: it builds the observed claude-ssh spawn argv, drives one
-process via a :class:`~clauster.hosted_transport.HostedTransport` (the claustrum
-client is its only implementation), routes the agent's stdout NDJSON frames, sends
-user messages, and stops the session. It imports no transport implementation.
+pipes, through the claustrum daemon or a clauster stream keeper — not a
+``remote-control`` bridge. This module is the channel's engine: it builds the observed
+claude-ssh spawn argv, drives one process via a
+:class:`~clauster.hosted_transport.HostedTransport` (the claustrum client, or the
+stream keeper transport of :mod:`clauster.keeper_transport`), routes the agent's stdout
+NDJSON frames, sends user messages, and stops the session. It imports no transport
+implementation. Each session records its transport's :attr:`~HostedTransport.kind`, and
+a restart reattaches it only over a transport of that kind.
 
 Frame routing splits the stdout stream two ways (per
 ``scratch/ccd-remote-protocol-spec.md`` §5–6 + ``scratch/hosted-protocol-empirical.md``):
@@ -53,6 +56,8 @@ from . import procutil
 from .config import INHERIT_PERMISSION_MODE, PermissionMode
 from .hosted_events import GapRangeEvent, HostedEvent, ReattachedEvent, StdinFrame
 from .hosted_transport import (
+    CLAUSTRUM_KIND,
+    STREAM_KEEPER_KIND,
     HostedTransport,
     HostedTransportError,
     TransportStream,
@@ -1582,6 +1587,7 @@ class HostedManager:
             channel="hosted",
             permission_mode=permission_mode,
             claustrum_process_id=process_id,
+            hosted_transport=client.kind,
             agent_pid=session.agent_pid,
             status=InstanceStatus.RUNNING,
             started_at=datetime.now(UTC),
@@ -2156,6 +2162,8 @@ class HostedManager:
                 ):
                     self._reattach_retry.pop(process_id, None)
                     continue
+                if _kind_of(instance) != client.kind:
+                    continue  # kept for a connection of its own kind (TASK-611.3)
                 if self._reattach_retry.get(process_id) is not lost:
                     # A confirmed kill dropped the entry while this loop waited (a Resume
                     # whose spawn then failed), so its stale prompts must not come back
@@ -2281,6 +2289,17 @@ class HostedManager:
         # not a fix — but the raw-record read is the pattern that produced one.
         if instance.intentional_stop:
             instance.status = InstanceStatus.STOPPED
+            return
+        if _kind_of(instance) != client.kind:
+            # Its process id means nothing to this transport: a reattach would read as "not
+            # found" and could drop a live agent's row (TASK-611.3). The row stays, visibly
+            # not reattached, with its record and the prompts its agent may still wait on.
+            stored = _parked_from_record(process_id, fields.get("parked_requests"))
+            instance.status = InstanceStatus.ERROR
+            instance.error_detail = _other_transport_detail(instance)
+            if stored:
+                self._unrestored[process_id] = stored
+            self._name_unrestored(instance, stored)
             return
         # A row that a failed reconnect retired while the store was not yet restored has a
         # retry entry: its prompts and event numbering carry over here too (review catch).
@@ -2611,6 +2630,9 @@ class HostedManager:
                     or instance is None
                     or session.status != InstanceStatus.RUNNING
                     or session.client is client
+                    # A session on another kind of transport did not lose this connection,
+                    # and the new one cannot reach its agent (TASK-611.3).
+                    or session.client.kind != client.kind
                 ):
                     continue
                 try:
@@ -2925,6 +2947,7 @@ class HostedManager:
             "intentional_stop": instance.intentional_stop,
             "instance_id": instance.instance_id,
             "parked_requests": _parked_record(parked),
+            "transport": instance.hosted_transport,
         }
 
     @staticmethod
@@ -2997,6 +3020,7 @@ class HostedManager:
             channel="hosted",
             permission_mode=_as_permission_mode(mode),
             claustrum_process_id=process_id,
+            hosted_transport=_as_transport(fields.get("transport")),
             claude_session_uuid=_as_session_uuid(session_uuid),
             daemon_last_seq=_coerce_seq(fields.get("daemon_last_seq")),
             hosted_log_path=_as_log_path(fields.get("hosted_log_path")),
@@ -3020,6 +3044,7 @@ class HostedManager:
             channel="hosted",
             permission_mode=fields.get("permission_mode", "default"),
             claustrum_process_id=process_id,
+            hosted_transport=_as_transport(fields.get("transport")),
             # Every evidence field below is coerced by the SAME helper on both paths, so
             # they cannot disagree about the same bytes and leave a degraded row without the
             # CL-8 orphan evidence (or the resume uuid) a healthy one would have kept.
@@ -3137,6 +3162,35 @@ _PERMISSION_MODES = frozenset(get_args(PermissionMode))
 _UNREADABLE_RECORD_DETAIL = (
     "part of this session's saved record was unreadable and was reset to defaults"
 )
+
+
+#: How a row's transport kind is named to the operator. A stored kind outside this map is
+#: named as unknown, so no stored text reaches the row's detail.
+_TRANSPORT_NAMES = {
+    CLAUSTRUM_KIND: "the claustrum daemon",
+    STREAM_KEEPER_KIND: "the clauster stream keeper",
+}
+
+
+def _kind_of(instance: RemoteControlInstance) -> str:
+    """Return the transport kind a hosted row's agent runs on (none stored: claustrum)."""
+    return instance.hosted_transport or CLAUSTRUM_KIND
+
+
+def _other_transport_detail(instance: RemoteControlInstance) -> str:
+    """Say why a row on another transport was not reattached (TASK-611.3)."""
+    name = _TRANSPORT_NAMES.get(_kind_of(instance), "a transport this Clauster does not know")
+    return (
+        f"not reattached: this session's agent runs under {name}, which Clauster did not "
+        "use for this restore; Resume or Forget ends that agent"
+    )
+
+
+def _as_transport(value: Any) -> str | None:
+    """Return a persisted transport kind, or ``None`` (a claustrum row) for anything else."""
+    if isinstance(value, str) and 0 < len(value) <= 32:
+        return value
+    return None
 
 
 def _as_started_at(value: Any) -> datetime | None:

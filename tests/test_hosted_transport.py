@@ -78,6 +78,8 @@ class _MemoryStream:
 class _MemoryTransport:
     """A HostedTransport over in-memory streams: records stdin and signals."""
 
+    kind = "memory"
+
     def __init__(self, *, reattach_result: dict[str, Any] | None = None) -> None:
         self.streams: dict[str, _MemoryStream] = {}
         self.stdin_data: dict[str, bytes] = {}

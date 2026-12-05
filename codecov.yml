@@ -132,6 +132,7 @@ component_management:
         - src/clauster/hosted_state.py
         - src/clauster/hosted_transport.py
         - src/clauster/stream_keeper.py # TASK-611.2 — the keeper that holds a hosted agent's pipes
+        - src/clauster/keeper_transport.py # TASK-611.3 — the hosted transport over the keeper
         - src/clauster/claustrum_client.py
         - src/clauster/claustrum_daemon.py
     - component_id: web
@@ -231,6 +232,7 @@ component_management:
         - src/clauster/db/migrations/versions/0013_hosted_session_agent_boot_id.py # #1401 — per-boot hosted agent id
         - src/clauster/db/migrations/versions/0014_instance_sandbox_mode.py # #1101 — bridge sandbox choice
         - src/clauster/db/migrations/versions/0015_hosted_session_parked_requests.py # TASK-537 — parked prompts
+        - src/clauster/db/migrations/versions/0016_hosted_session_transport.py # TASK-611.3 — neutral key + transport
     - component_id: config_write
       name: config-write (settings.json / .mcp.json)
       # The config_write feature cluster (#687 / #690 / #732 / #738) — capability-gated

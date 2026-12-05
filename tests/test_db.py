@@ -256,7 +256,7 @@ def test_hosted_parked_requests_round_trip_and_stay_absent_when_none(persistence
     # A SQL NULL, not the JSON text "null" (none_as_null), so an IS NULL query finds it.
     with persistence._engine.connect() as conn:
         nulls = conn.execute(
-            text("SELECT claustrum_process_id FROM hosted_sessions WHERE parked_requests IS NULL")
+            text("SELECT process_id FROM hosted_sessions WHERE parked_requests IS NULL")
         ).scalars()
         assert set(nulls) == {"pid-none", "pid-legacy"}
 
@@ -1089,6 +1089,63 @@ def test_hosted_parked_requests_migration_adds_and_drops_nullable_column(tmp_pat
             assert conn.execute(
                 text("SELECT claustrum_process_id, project FROM hosted_sessions")
             ).all() == [("pid-old", "alpha")]
+    finally:
+        engine.dispose()
+
+
+def test_hosted_transport_migration_renames_the_key_and_keeps_a_1_6_row(tmp_path):
+    # 0016 renames the key to the transport-neutral process_id and adds a nullable
+    # transport column (TASK-611.3). A row a 1.6 build wrote keeps its id, reads back with
+    # no transport, and the engine reads that as the claustrum daemon, the only transport
+    # 1.6 had. The downgrade drops the column and restores the old key name.
+    from alembic import command
+    from sqlalchemy.orm import sessionmaker
+
+    from clauster import hosted
+    from clauster.db.stores import HostedStateStore as SqlHostedStateStore
+    from clauster.hosted import HostedManager
+
+    engine = create_db_engine(tmp_path)
+    try:
+        with engine.connect() as conn:
+            cfg = Config(str(bootstrap._ALEMBIC_INI))
+            cfg.set_main_option("script_location", str(bootstrap._MIGRATIONS_DIR))
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "2c6e8a4f1d93")  # 0015, the schema 1.6 shipped
+            conn.execute(
+                text(
+                    "INSERT INTO hosted_sessions (claustrum_process_id, project, label, "
+                    "daemon_last_seq, created_at, updated_at) VALUES ('pid-old', 'alpha', "
+                    "'Alpha', 42, '2026-01-01', '2026-01-01')"
+                )
+            )
+            command.upgrade(cfg, "7b3d5e9a2c41")
+            columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info(hosted_sessions)")).all()
+            }
+            assert {"process_id", "transport"} <= columns
+            assert "claustrum_process_id" not in columns
+
+            store = SqlHostedStateStore(sessionmaker(bind=conn))
+            loaded = store.load()
+            assert loaded == {
+                "pid-old": {"project": "alpha", "label": "Alpha", "daemon_last_seq": 42}
+            }
+            row = HostedManager._instance_from_record("pid-old", loaded["pid-old"])
+            assert row.hosted_transport is None
+            assert hosted._kind_of(row) == "claustrum"
+            # A keeper row round-trips its transport kind.
+            store.save({**loaded, "pid-new": {"project": "beta", "transport": "stream-keeper"}})
+            assert store.load()["pid-new"] == {"project": "beta", "transport": "stream-keeper"}
+
+            command.downgrade(cfg, "2c6e8a4f1d93")  # pinned by id, not "-1"
+            columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info(hosted_sessions)")).all()
+            }
+            assert "transport" not in columns and "process_id" not in columns
+            assert conn.execute(
+                text("SELECT claustrum_process_id, project FROM hosted_sessions ORDER BY 1")
+            ).all() == [("pid-new", "beta"), ("pid-old", "alpha")]
     finally:
         engine.dispose()
 

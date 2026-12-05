@@ -11,7 +11,7 @@ the DB-backed stores round-trip the same ``dict[str, dict]`` the callers already
   re-derive (``state.json`` ``instances`` map). Keyed by ``instance_id``; N rows
   per project since #777.
 * :class:`HostedSession` — a hosted-channel session keyed by its
-  ``claustrum_process_id`` (``hosted_state.json`` ``sessions`` map).
+  ``process_id`` (``hosted_state.json`` ``sessions`` map).
 * :class:`SessionEvent` — the append-only session lifecycle / event history (#363):
   one row per ``spawned`` / ``ready`` / ``ended`` / ``crashed`` transition, with a
   terminal-row cost/token snapshot. Survives a restart, so a per-project "last used
@@ -174,16 +174,21 @@ class Instance(Base, TimestampMixin):
 class HostedSession(Base, TimestampMixin):
     """A Direct Session (hosted-channel) record — the ``hosted_state.json`` ``sessions`` row.
 
-    Keyed by the client-chosen ``claustrum_process_id``. Holds only what a clauster
-    restart can't re-derive: the metadata to rebuild the dashboard row plus the
-    best-effort ``daemon_last_seq`` reattach cursor. All columns are nullable —
+    Keyed by the client-chosen ``process_id`` (named ``claustrum_process_id`` until
+    TASK-611.3, when a second transport came). Holds only what a clauster restart can't
+    re-derive: the metadata to rebuild the dashboard row, the transport the agent runs on,
+    plus the best-effort ``daemon_last_seq`` reattach cursor. All columns are nullable —
     the JSON store dropped absent fields, and the store layer preserves that
     "absent stays absent" round-trip.
     """
 
     __tablename__ = "hosted_sessions"
 
-    claustrum_process_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    process_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    # The kind of transport the agent runs on (``hosted_transport.CLAUSTRUM_KIND`` or
+    # ``STREAM_KEEPER_KIND``, TASK-611.3). NULL for a row an older build wrote: those ran on
+    # claustrum, the only transport there was.
+    transport: Mapped[str | None] = mapped_column(String(32), nullable=True)
     project: Mapped[str | None] = mapped_column(String(255), nullable=True)
     label: Mapped[str | None] = mapped_column(String(255), nullable=True)
     permission_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
