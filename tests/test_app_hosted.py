@@ -1146,7 +1146,7 @@ def test_spawn_hosted_daemon_error_is_502(write_config, projects_root, monkeypat
 def test_spawn_hosted_session_error_is_409_not_a_daemon_502(
     write_config, projects_root, monkeypatch
 ):
-    # `HostedSessionError` subclasses `ClaustrumError`, so without its own arm above the
+    # `HostedSessionError` subclasses `HostedTransportError`, so without its own arm above the
     # 502 one it would render as "hosted spawn failed" — which reads as the daemon being
     # down and sends the operator to the wrong place. `build_hosted_argv` raising on a
     # refused resume session id (#1392) is a second way `start()` can produce this class.

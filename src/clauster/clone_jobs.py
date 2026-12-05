@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from .claustrum_client import _Subscriber
+from .hosted_transport import _Subscriber
 from .redact import redact_for_disk
 
 JobStatus = Literal["running", "done", "error", "cancelled"]

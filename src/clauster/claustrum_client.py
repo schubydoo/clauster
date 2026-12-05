@@ -40,11 +40,16 @@ import json
 import logging
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .hosted_events import DaemonStreamEvent
+from .hosted_transport import (
+    HostedTransportError,
+    TransportStream,
+    TransportUnreachable,
+    _Subscriber,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,11 +77,11 @@ _AUTH_ERROR_CODE = -32001
 _KEEPALIVE_SECONDS = 90.0
 
 
-class ClaustrumError(Exception):
+class ClaustrumError(HostedTransportError):
     """Base class for every claustrum-client failure."""
 
 
-class DaemonUnreachable(ClaustrumError):
+class DaemonUnreachable(ClaustrumError, TransportUnreachable):
     """The daemon socket could not be dialed, or the connection dropped."""
 
 
@@ -92,38 +97,6 @@ class RpcError(ClaustrumError):
         super().__init__(f"claustrum rpc error {code}: {message}")
         self.code = code
         self.message = message
-
-
-@dataclass
-class _Subscriber:
-    """One watcher's bounded queue plus a never-block overflow accumulator.
-
-    The socket reader must never stall on a slow viewer, so a full queue drops
-    the event and counts it; the next event the queue *can* take is preceded by
-    an overflow marker carrying the dropped count, so gaps are honest. The marker
-    ``type`` is parameterized (``overflow_type``) because consumers distinguish
-    the channels: the claustrum client uses ``"overflow"`` and the hosted channel
-    uses ``"gap"``.
-    """
-
-    queue: asyncio.Queue[Mapping[str, Any]]
-    dropped: int = 0
-    overflow_type: str = "overflow"
-
-    def offer(self, event: Mapping[str, Any]) -> None:
-        """Enqueue ``event`` for this watcher, never blocking the caller."""
-        if self.dropped:
-            marker = {"type": self.overflow_type, "dropped": self.dropped}
-            try:
-                self.queue.put_nowait(marker)
-            except asyncio.QueueFull:
-                self.dropped += 1
-                return
-            self.dropped = 0
-        try:
-            self.queue.put_nowait(event)
-        except asyncio.QueueFull:
-            self.dropped += 1
 
 
 class ProcessStream:
@@ -317,6 +290,9 @@ async def _open_claustrum_connection(
 class ClaustrumClient:
     """One persistent NDJSON JSON-RPC connection to a claustrum daemon.
 
+    The first implementation of :class:`~clauster.hosted_transport.HostedTransport`:
+    the hosted engine drives agents through it without importing this class.
+
     Construct with the socket path and auth token, then :meth:`connect`; issue
     RPCs (:meth:`ping`, :meth:`spawn`, :meth:`stdin`, :meth:`kill`,
     :meth:`reattach`, …) and read each spawned process's output via
@@ -452,13 +428,19 @@ class ClaustrumClient:
             self._streams[process_id] = stream
         return stream
 
-    def adopt_stream(self, stream: ProcessStream) -> None:
+    def adopt_stream(self, stream: TransportStream) -> None:
         """Route a process's frames on this connection into an existing ``stream``.
 
         For a reattach after a reconnect: the stream keeps its subscribers, its ``seq``
         de-duplication and any partial line it holds, so the replay continues it
         without a lost or doubled byte.
+
+        Only a :class:`ProcessStream` can take daemon frames. A stream that another
+        transport made is refused with :class:`TypeError`, because its cursor does not
+        count daemon frames.
         """
+        if not isinstance(stream, ProcessStream):
+            raise TypeError(f"cannot adopt a {type(stream).__name__} on a claustrum connection")
         self._streams[stream.process_id] = stream
 
     # -- RPC methods -------------------------------------------------------
