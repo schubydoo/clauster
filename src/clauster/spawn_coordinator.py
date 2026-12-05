@@ -410,9 +410,10 @@ class SpawnCoordinator:
     # Extracted from _spawn_locked (#1155) so the gate ordering is legible in one screen:
     # stale-resume → option validation → fork-target ownership → per-mode idempotency → trust gate
     # → claude-side settings → dead-anchor clear (Restart/Resume) → bridge cap → deferred --trust
-    # write → launch. Each helper preserves its gate's logic, ordering and messages exactly;
-    # _gate_stale_resume is the one whose nested guards were inverted into early returns, and
-    # nothing here relaxes or short-circuits a gate.
+    # write (or, without --trust, the Windows legacy-key copy) → launch. Each helper preserves
+    # its gate's logic, ordering and messages exactly; _gate_stale_resume is the one whose
+    # nested guards were inverted into early returns, and nothing here relaxes or
+    # short-circuits a gate.
     #
     # ⚠️ _gate_stale_resume and _enforce_bridge_cap are SYNCHRONOUS BY DESIGN. Each reads
     # loop-owned mutable state (_instances / _row_backed / _persisted) and raises on what
