@@ -2556,7 +2556,8 @@ account-wide while the liveness check is instance-scoped — it sees only this O
 user's sessions and this instance's projects — so an environment outside
 <code>projects_root</code> is unattributable and never reaped. Without that rail, reaping on
 one instance could archive another instance's <em>live</em> environment and tear down
-its running session. See
+its running session. The CLI line and the dashboard panel both say how many
+environments were outside <code>projects_root</code> and not considered. See
 <a href="../reference/cli/#clauster-reap-environments-archive-ghost-environments"><code>clauster reap-environments</code></a>
 for the scope rules, including the shared-<code>projects_root</code> caveat.</p>
 
