@@ -3166,3 +3166,29 @@ def test_stop_relay_reports_a_failed_look_and_keeps_running(
 
     assert writes == []
     assert "could not look for a stop request: pending delete" in capsys.readouterr().err
+
+
+def test_stop_relay_counts_the_gap_from_the_first_key_not_the_tick_start(tmp_path, monkeypatch):
+    from clauster import pty_keeper
+
+    clock = [100.0]
+    monkeypatch.setattr(pty_keeper.time, "monotonic", lambda: clock[0])
+    request = tmp_path / "b.stop"
+    relay = pty_keeper._StopRelay(request)
+    request.write_bytes(b"stop\n")
+    real_unlink = Path.unlink
+
+    def _slow_unlink(self, *args, **kwargs):
+        clock[0] += 0.3  # a slow disk: removing the request takes 0.3 s
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _slow_unlink)
+    stamps: list[float] = []
+    proc = types.SimpleNamespace(write=lambda data: stamps.append(clock[0]) or len(data))
+
+    relay.tick(proc)  # first key, typed after the slow unlink
+    for _ in range(20):
+        clock[0] += 0.05
+        relay.tick(proc)
+    assert len(stamps) == 2
+    assert stamps[1] - stamps[0] >= pty_keeper._STOP_KEY_GAP
