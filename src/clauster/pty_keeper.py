@@ -24,7 +24,9 @@ Discovery is file-based and stop is a signal to the bridge pid, so Clauster
 needs no socket to the keeper: a restarted Clauster re-reads the sidecar and
 stops the bridge with ``SIGINT`` (twice — see :mod:`clauster.runner`). The POSIX
 backend uses ``os.openpty``; Windows runs the same detached-keeper model over a
-ConPTY pseudo-console (pywinpty) — see :func:`_run_keeper_conpty`.
+ConPTY pseudo-console (pywinpty) — see :func:`_run_keeper_conpty`. A Windows runner
+cannot signal a bridge on that pseudo-console, so it writes a stop request file beside
+the sidecar and the keeper types Ctrl-C twice into the console (:class:`_StopRelay`).
 """
 
 from __future__ import annotations
@@ -243,6 +245,27 @@ _HELD_STOP_DELAY = 5.0
 
 #: Seconds a bridge stopped at such a screen gets to exit after SIGTERM before SIGKILL.
 _HELD_STOP_GRACE = 5.0
+
+#: The suffix of the stop request beside a keeper sidecar (TASK-237): ``<stem>.keeper.stop``
+#: next to ``<stem>.keeper.json``. On Windows the runner cannot signal a bridge that runs on
+#: the keeper's ConPTY: ``CTRL_BREAK_EVENT`` reaches only processes on the runner's own
+#: console, so every stop used to end in the force kill and left the cloud session behind. The
+#: runner writes this file instead, and the ConPTY keeper types the stop keys into the console
+#: it owns. File-based, like discovery, so it works for a keeper that a restarted Clauster
+#: reattached to.
+STOP_REQUEST_SUFFIX = ".keeper.stop"
+
+#: The keystroke the keeper types for a stop request: Ctrl-C, which is what a person presses.
+#: claude's flag form takes the first press as "press Ctrl-C again to exit" and exits on the
+#: second, as it does for the two SIGINTs the POSIX runner sends.
+_STOP_KEY = "\x03"
+
+#: Seconds between the two presses. The same beat as the POSIX runner's two SIGINTs.
+_STOP_KEY_GAP = 0.4
+
+#: Seconds between two looks for a stop request. The drain loop turns every 50 ms when idle,
+#: and a stat that often buys nothing over the runner's 5 s grace.
+_STOP_REQUEST_POLL = 0.25
 
 
 def _screen_text(head: bytes | bytearray) -> bytes:
@@ -943,6 +966,57 @@ def _conpty_alive(proc: Any) -> tuple[bool, str | None]:
         return False, f"conpty liveness check failed: {exc}"
 
 
+def stop_request_path(sidecar: Path) -> Path:
+    """Return the stop request file that belongs to the keeper sidecar ``sidecar``."""
+    name = sidecar.name.removesuffix(".keeper.json")
+    return sidecar.with_name(name + STOP_REQUEST_SUFFIX)
+
+
+class _StopRelay:
+    """Type Ctrl-C twice into the ConPTY when the runner asks for a stop (TASK-237).
+
+    The keeper is the only process that can reach a bridge on its ConPTY, so it relays the
+    stop the runner cannot send. :meth:`tick` runs on every turn of the drain loop and never
+    blocks it: the second press waits for a later turn, so the bridge's output keeps draining
+    while it shuts down. A write that fails is reported to ``<sidecar>.log`` and not retried.
+    The runner's grace then ends in its force kill, the same result as before this relay.
+    """
+
+    def __init__(self, request: Path) -> None:
+        """Watch ``request``, after removing one an earlier keeper left (never expected)."""
+        self._request = request
+        self._next_look = 0.0
+        self._presses = 0
+        self._last_press = 0.0
+        try:
+            request.unlink(missing_ok=True)
+        except OSError as exc:
+            _report_keeper_fault(f"could not clear an old stop request: {exc}")
+
+    def tick(self, proc: Any) -> None:
+        """Look for a request, and type the next Ctrl-C that is due."""
+        now = time.monotonic()
+        if self._presses == 0:
+            if now < self._next_look:
+                return
+            self._next_look = now + _STOP_REQUEST_POLL
+            if not self._request.exists():
+                return
+            try:
+                self._request.unlink(missing_ok=True)
+            except OSError as exc:  # the request is read; a leftover file is only clutter
+                _report_keeper_fault(f"could not remove the stop request: {exc}")
+        elif self._presses >= 2 or now - self._last_press < _STOP_KEY_GAP:
+            return
+        self._presses += 1
+        self._last_press = now
+        try:
+            proc.write(_STOP_KEY)
+        except Exception as exc:  # noqa: BLE001 — any pywinpty fault; report it, never raise
+            self._presses = 2  # the console is not writable: a second try fails the same way
+            _report_keeper_fault(f"could not type the stop key into the bridge console: {exc}")
+
+
 def _run_keeper_conpty(
     bridge_argv: list[str],
     sidecar: Path,
@@ -1007,6 +1081,9 @@ def _run_keeper_conpty(
         _write_screen_status(screen_sidecar, 0, screen_error[0], screen_error[1])
 
     dimensions = (SCREEN_ROWS, SCREEN_COLS) if screen is not None else (24, 80)
+    # Before the spawn: the runner sends a stop request only for a bridge pid it read from
+    # the sidecar, so none can arrive before this clears an old one.
+    stop_relay = _StopRelay(stop_request_path(sidecar))
     try:
         proc = pty_process.spawn(
             bridge_argv, cwd=cwd, env=procutil.child_env(), dimensions=dimensions
@@ -1070,6 +1147,7 @@ def _run_keeper_conpty(
                     break  # no buffered output, and the bridge exited or went unobservable
                 time.sleep(0.05)  # alive but idle; yield before re-polling
             drain.tick()
+            stop_relay.tick(proc)
             if not held_stopped and drain.stop_due():
                 # The bridge is at claude's login screen (TASK-533), Settings Error screen
                 # (TASK-554) or "Not logged in" status line (TASK-567): stop it, and keep

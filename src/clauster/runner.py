@@ -38,6 +38,7 @@ from . import (
     pointers,
     poll_loop,
     procutil,
+    pty_keeper,
     pty_screen,
     record_facade,
     redact,
@@ -1953,6 +1954,8 @@ class SessionRunner:
         ".stderr.log",
         ".keeper.json",
         ".keeper.log",
+        # A Windows stop request a dead keeper never consumed (TASK-237) prunes with its set.
+        pty_keeper.STOP_REQUEST_SUFFIX,
         ".screen.json",
         ".log",
     )
@@ -2875,7 +2878,13 @@ class SessionRunner:
                 # The flag-form (pty) bridge's TUI treats the first SIGINT as "press
                 # again to exit"; a second confirms. The subcommand bridge stops on one.
                 twice = instance.resume_mode == "pty"
-                await asyncio.to_thread(self._signal_stop, pid, twice=twice)
+                stop_request: Path | None = None
+                if twice and sys.platform == "win32":
+                    # A pty bridge runs on its keeper's ConPTY, which no signal from here
+                    # reaches, so the keeper types the two presses (TASK-237).
+                    stop_request = await asyncio.to_thread(self._request_keeper_stop, instance)
+                else:
+                    await asyncio.to_thread(self._signal_stop, pid, twice=twice)
                 await self._await_exit(
                     project_name,
                     pid,
@@ -2883,6 +2892,8 @@ class SessionRunner:
                     start_ticks=instance.bridge_start_ticks,
                     boot_id=instance.bridge_boot_id,
                 )
+                if stop_request is not None:
+                    await asyncio.to_thread(self._clear_keeper_stop, stop_request)
             if keeper_pid is not None:  # pragma: skip-on-win
                 await asyncio.to_thread(
                     self._cleanup_keeper,
@@ -3122,6 +3133,47 @@ class SessionRunner:
                         "forget(%s): could not clear bridge-pointer: %s", instance_id, exc
                     )
 
+    def _request_keeper_stop(self, instance: RemoteControlInstance) -> Path | None:
+        """Ask a Windows pty bridge's keeper to stop it; return the request file written.
+
+        The bridge runs on the keeper's ConPTY, and ``CTRL_BREAK_EVENT`` reaches only the
+        processes on the caller's own console, so :meth:`_signal_stop` cannot stop it. The
+        keeper watches a request file beside its sidecar and types Ctrl-C twice into the
+        console it owns (``pty_keeper._StopRelay``, TASK-237). ``None`` when no request was
+        written: the row has no log path to derive the sidecar from, or the write failed.
+        Either is logged, and :meth:`_await_exit` then ends in the force kill, which leaves
+        the cloud session behind, so the warning says that.
+        """
+        log_path = instance.bridge_debug_log_path
+        if log_path is None:
+            _log.warning(
+                "stop of %s: no keeper sidecar is known, so the keeper cannot be asked to "
+                "stop the bridge; it will be force-killed and its cloud session may remain",
+                instance.instance_id,
+            )
+            return None
+        request = pty_keeper.stop_request_path(self._sidecar_path_for(log_path))
+        try:
+            request.write_text("stop\n", encoding="utf-8")
+        except OSError as exc:
+            _log.warning(
+                "stop of %s: could not write the keeper stop request %s (%s); the bridge "
+                "will be force-killed and its cloud session may remain",
+                instance.instance_id,
+                request,
+                exc,
+            )
+            return None
+        return request
+
+    @staticmethod
+    def _clear_keeper_stop(request: Path) -> None:
+        """Remove a stop request the keeper did not consume (it exited or was killed first)."""
+        try:
+            request.unlink(missing_ok=True)
+        except OSError as exc:
+            _log.debug("could not remove the keeper stop request %s: %s", request, exc)
+
     @staticmethod
     def _signal_stop(pid: int, *, twice: bool = False) -> None:
         """Ask a bridge to shut down gracefully.
@@ -3129,6 +3181,7 @@ class SessionRunner:
         SIGINT on POSIX, CTRL_BREAK on Windows (deliverable because the bridge is
         its own process group). When ``twice`` (pty mode), send a second SIGINT
         after a short beat — the flag-form TUI requires a confirming second press.
+        A Windows pty bridge is not signalled here: see :meth:`_request_keeper_stop`.
         """
         sig = signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGINT
         try:

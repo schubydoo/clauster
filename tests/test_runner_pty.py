@@ -2064,6 +2064,140 @@ async def test_stop_cleans_keeper_when_bridge_pid_absent(runner_config, monkeypa
     assert stopped.status is InstanceStatus.STOPPED
 
 
+def _live_pty_instance(log_path: Path | None, *, resume_mode: str = "pty"):
+    """Return a RUNNING bridge row with a live bridge pid and no keeper pid."""
+    from clauster.models import RemoteControlInstance
+
+    return RemoteControlInstance(
+        project="alpha",
+        label="alpha",
+        resume_mode=resume_mode,
+        bridge_pid=4343,
+        bridge_proc_start=100.0,
+        bridge_debug_log_path=log_path,
+        status=InstanceStatus.RUNNING,
+    )
+
+
+def _stub_stop_waits(runner, monkeypatch, seen: list) -> None:
+    """Make ``stop`` see a live bridge, and record the stop request while it waits."""
+    monkeypatch.setattr(procutil, "is_live_bridge", lambda *a, **k: True)
+    signals: list = []
+    monkeypatch.setattr(
+        runner, "_signal_stop", lambda pid, *, twice=False: signals.append((pid, twice))
+    )
+    seen.append(signals)
+
+    async def _await_exit(name, pid, proc_start, *, start_ticks, boot_id):
+        requests = sorted(p.name for p in runner._config.state_dir.rglob("*.keeper.stop"))
+        seen.append(requests)
+
+    monkeypatch.setattr(runner, "_await_exit", _await_exit)
+
+
+async def test_windows_pty_stop_asks_the_keeper_instead_of_signalling(
+    runner_config, monkeypatch
+) -> None:
+    """A Windows pty stop writes the keeper's stop request; no signal is sent (TASK-237)."""
+    runner, _ = _pty_runner(runner_config)
+    log_path = runner_config[0].state_dir / "logs" / "alpha-1700000000000-1.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    inst = _live_pty_instance(log_path)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen)
+
+    stopped = await runner.stop(inst.instance_id)
+
+    signals, requests_during_wait = seen
+    assert signals == []  # CTRL_BREAK cannot reach the keeper's ConPTY
+    assert requests_during_wait == ["alpha-1700000000000-1.keeper.stop"]
+    assert not (log_path.parent / "alpha-1700000000000-1.keeper.stop").exists()  # cleared
+    assert stopped.status is InstanceStatus.STOPPED
+
+
+async def test_posix_pty_stop_still_signals_twice(runner_config, monkeypatch) -> None:
+    """Off Windows the pty stop is the two SIGINTs, and no stop request is written."""
+    runner, _ = _pty_runner(runner_config)
+    log_path = runner_config[0].state_dir / "logs" / "alpha-1700000000000-1.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    inst = _live_pty_instance(log_path)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "linux")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen)
+
+    await runner.stop(inst.instance_id)
+
+    assert seen == [[(4343, True)], []]
+
+
+async def test_windows_standard_stop_still_signals(runner_config, monkeypatch) -> None:
+    """A Windows standard bridge shares Clauster's console, so it keeps CTRL_BREAK."""
+    runner, _ = _pty_runner(runner_config)
+    inst = _live_pty_instance(None, resume_mode="standard")
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen)
+
+    await runner.stop(inst.instance_id)
+
+    assert seen == [[(4343, False)], []]
+
+
+async def test_windows_pty_stop_without_a_log_path_warns(
+    runner_config, monkeypatch, caplog
+) -> None:
+    """No sidecar to address means a force kill; the stop says so instead of hiding it."""
+    runner, _ = _pty_runner(runner_config)
+    inst = _live_pty_instance(None)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen)
+
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        await runner.stop(inst.instance_id)
+
+    assert seen == [[], []]
+    assert "no keeper sidecar is known" in caplog.text
+
+
+def test_request_keeper_stop_reports_a_failed_write(runner_config, caplog) -> None:
+    """A request that cannot be written is logged with the force-kill consequence."""
+    runner, _ = _pty_runner(runner_config)
+    inst = _live_pty_instance(runner_config[0].state_dir / "no-such-dir" / "alpha-1-1.log")
+
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        assert runner._request_keeper_stop(inst) is None
+
+    assert "could not write the keeper stop request" in caplog.text
+    assert "force-killed" in caplog.text
+
+
+def test_clear_keeper_stop_logs_a_failed_unlink(tmp_path, monkeypatch, caplog) -> None:
+    """A request that cannot be removed is only clutter: logged at debug, never raised."""
+    request = tmp_path / "alpha-1-1.keeper.stop"
+
+    def _refuse(self, missing_ok: bool = False) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "unlink", _refuse)
+    with caplog.at_level("DEBUG", logger="clauster.runner"):
+        SessionRunner._clear_keeper_stop(request)
+
+    assert "could not remove the keeper stop request" in caplog.text
+
+
+def test_stop_request_prunes_with_its_log_set() -> None:
+    """A leftover stop request belongs to its spawn's log set, so retention removes it."""
+    assert SessionRunner._log_set_key("alpha-1700000000000-1.keeper.stop") == (
+        "alpha-1700000000000-1"
+    )
+
+
 async def test_rediscover_restores_persisted_resume_mode(runner_config, monkeypatch) -> None:
     """A pty bridge rediscovered after a restart keeps its persisted resume_mode."""
     from clauster.state import StateStore
