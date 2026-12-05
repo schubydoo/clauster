@@ -22,7 +22,8 @@ invisible-surface 404 when disabled.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+import ipaddress
+from typing import TYPE_CHECKING, NamedTuple
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -48,9 +49,32 @@ if TYPE_CHECKING:
 router = APIRouter()
 
 
-def _throttle_key(config: ClausterConfig, request: Request) -> tuple[str | None, bool]:
-    """Return the login-throttle key and whether it is shared across users."""
-    # Returns (key, shared). Behind a trusted reverse proxy every login shares the
+def _forwarded_throttle_key(client: str) -> str:
+    """Return the throttle key for a forwarded client: an IPv4 address, or an IPv6 /64.
+
+    One IPv6 host usually holds a whole /64, so a per-address key would give it a fresh
+    login budget per address. Before ``auth.trusted_proxies`` (TASK-594), proxied failures
+    all fed the shared global backoff; keying on the /64 keeps that client from rotating
+    past its own lock. ``client`` is already a canonical address from
+    :func:`auth.forwarded_client_ip`.
+    """
+    addr = ipaddress.ip_address(client)
+    if isinstance(addr, ipaddress.IPv6Address):
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return client
+
+
+class _ThrottleKey(NamedTuple):
+    """The login-throttle key and how :class:`auth.LoginThrottle` applies it."""
+
+    key: str | None
+    shared: bool  # per-key lock skipped: only the global backoff applies
+    global_backoff: bool  # also counted toward and checked against the global ceiling
+
+
+def _throttle_key(config: ClausterConfig, request: Request) -> _ThrottleKey:
+    """Return the login-throttle key, whether it is shared, and whether it is global too."""
+    # Behind a trusted reverse proxy every login shares the
     # proxy's socket IP, so a per-IP limiter becomes global (one attacker locks
     # everyone out). Key on the proxy-asserted user instead — but ONLY when the
     # X-Proxy-Auth HMAC validates that user (the same gate _authenticate uses).
@@ -64,8 +88,22 @@ def _throttle_key(config: ClausterConfig, request: Request) -> tuple[str | None,
     # `require_hmac` gate below makes a per-user key structurally unreachable in that
     # mode (verify_proxy_hmac would already fail with no secret, but the explicit gate
     # is defense-in-depth so a future change to the HMAC helper can't reopen the hole).
+    #
+    # Between the two (TASK-594): when the socket peer is in `auth.trusted_proxies`, key on
+    # the client IP that proxy reports in X-Forwarded-For, per client (shared=False). It
+    # ALSO keeps global_backoff=True: a forwarded failure still counts toward the global
+    # ceiling every proxied attempt hit before, so rotating source addresses behind the
+    # proxy cannot escape it. The header is read ONLY from such a peer, so a forged one from
+    # any other peer is ignored and the key stays the socket IP. A trusted-proxy peer with
+    # no usable header keeps the shared path: every client behind it would otherwise share
+    # one per-key lock.
     rp = config.auth.reverse_proxy
     ip = auth.peer_ip(request)
+    forwarded = auth.forwarded_client_ip(
+        ip, request.headers.getlist("x-forwarded-for"), config.auth.trusted_proxies
+    )
+    if forwarded is not None:
+        forwarded = _forwarded_throttle_key(forwarded)
     if rp.enabled and auth.peer_trusted(ip, rp.trusted_ips):
         remote_user = request.headers.get(rp.user_header)
         if (
@@ -85,9 +123,15 @@ def _throttle_key(config: ClausterConfig, request: Request) -> tuple[str | None,
             # semgrep's flask format-string-response rule is a false positive
             # on this non-route helper (bare nosemgrep: the line trips nothing
             # else, and the precise rule id overflows the line-length limit).
-            return f"proxy-user:{remote_user}", False  # nosemgrep
-        return ip, True  # shared proxy IP — global backoff only, no per-key lockout
-    return ip, False
+            return _ThrottleKey(f"proxy-user:{remote_user}", False, False)  # nosemgrep
+        if forwarded is not None:
+            return _ThrottleKey(forwarded, False, True)
+        # Shared proxy IP — global backoff only, no per-key lockout.
+        return _ThrottleKey(ip, True, True)
+    if forwarded is not None:
+        return _ThrottleKey(forwarded, False, True)
+    shared = auth.peer_trusted(ip, config.auth.trusted_proxies)
+    return _ThrottleKey(ip, shared, shared)
 
 
 def _require_login_shepherd(config: ClausterConfig, mode: object = None) -> None:
@@ -140,8 +184,10 @@ async def login_submit(
     cookie_secure: CookieSecureDep,
 ) -> Response:
     """Verify the submitted password under the login throttle and open a session."""
-    throttle_key, throttle_shared = _throttle_key(config, request)
-    allowed, retry_after = throttle.allowed(throttle_key, shared=throttle_shared)
+    tk = _throttle_key(config, request)
+    allowed, retry_after = throttle.allowed(
+        tk.key, shared=tk.shared, global_backoff=tk.global_backoff
+    )
     if not allowed:
         resp = render(
             request,
@@ -153,7 +199,7 @@ async def login_submit(
         return resp
     form = await request.form()
     if auth.verify_password(hasher, config.auth.password_hash, str(form.get("password", ""))):
-        throttle.reset(throttle_key)
+        throttle.reset(tk.key)
         resp = RedirectResponse(f"{config.root_path}/", status_code=303)
         resp.set_cookie(
             cookie_names.session,
@@ -170,7 +216,7 @@ async def login_submit(
             path=config.root_path or "/",
         )
         return resp
-    throttle.record_failure(throttle_key, shared=throttle_shared)
+    throttle.record_failure(tk.key, shared=tk.shared, global_backoff=tk.global_backoff)
     return render(request, "login.html", {"error": "Incorrect password."}, status_code=401)
 
 
@@ -219,8 +265,10 @@ async def reauth(
     hash when no password is set, so "no password configured" isn't a timing
     oracle and reauth simply never succeeds (Tier-B stays locked).
     """
-    throttle_key, throttle_shared = _throttle_key(config, request)
-    allowed, retry_after = throttle.allowed(throttle_key, shared=throttle_shared)
+    tk = _throttle_key(config, request)
+    allowed, retry_after = throttle.allowed(
+        tk.key, shared=tk.shared, global_backoff=tk.global_backoff
+    )
     if not allowed:
         resp = JSONResponse({"detail": "too many attempts"}, status_code=429)
         resp.headers["Retry-After"] = str(max(1, int(retry_after) + 1))
@@ -231,7 +279,7 @@ async def reauth(
         body = {}
     password = str(body.get("password", "")) if isinstance(body, dict) else ""
     if auth.verify_password(hasher, config.auth.password_hash, password):
-        throttle.reset(throttle_key)
+        throttle.reset(tk.key)
         resp = JSONResponse({"elevated": True, "expires_in": auth.ELEVATION_MAX_AGE_SECONDS})
         resp.set_cookie(
             cookie_names.elevation,
@@ -245,7 +293,7 @@ async def reauth(
             path=config.root_path or "/",
         )
         return resp
-    throttle.record_failure(throttle_key, shared=throttle_shared)
+    throttle.record_failure(tk.key, shared=tk.shared, global_backoff=tk.global_backoff)
     return JSONResponse({"detail": "incorrect password"}, status_code=401)
 
 

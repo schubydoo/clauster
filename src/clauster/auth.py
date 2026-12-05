@@ -14,6 +14,8 @@ Four trust paths:
                          ``verify_token`` / ``parse_bearer``)
   - reverse proxy    -> peer-IP allowlist + HMAC-signed header
                         (``peer_trusted`` / ``verify_proxy_hmac``)
+                        (``forwarded_client_ip`` only labels the client for the login
+                        throttle and the logs; it is not a trust path)
   - cross-site guard -> strict Origin allowlist
                         (``build_allowed_origins`` / ``normalize_origin``)
 """
@@ -580,6 +582,42 @@ def peer_trusted(ip: str | None, trusted_ips: list[str]) -> bool:
     return False
 
 
+def forwarded_client_ip(
+    peer: str | None, forwarded_for: list[str], trusted_proxies: list[str]
+) -> str | None:
+    """Return the client IP a trusted proxy reports in ``X-Forwarded-For``, else ``None``.
+
+    Used only to key the login throttle and to label log lines (TASK-594): never an auth
+    input, and it never replaces :func:`peer_ip` -- every :func:`peer_trusted` gate keeps
+    checking the real socket peer. ``forwarded_for`` is every ``X-Forwarded-For`` header
+    value in arrival order.
+
+    Fails toward the socket peer: ``None`` unless ``peer`` is itself in ``trusted_proxies``,
+    so a forged header from any other peer changes nothing. The walk goes right to left,
+    because each proxy appends the address it saw and only the right-hand entries were
+    written by a proxy we trust. It skips entries that are trusted proxies and returns the
+    first one that is not. A malformed or empty entry ends the walk with ``None``: nothing
+    to its left can be attributed to a trusted hop. A scoped IPv6 entry (``fe80::1%eth0``)
+    counts as malformed: no proxy appends a zone ID, and its free text would reach the log.
+    A chain of only trusted proxies also gives ``None`` (no client to report).
+    """
+    if not peer_trusted(peer, trusted_proxies):
+        return None
+    for raw in reversed(",".join(forwarded_for).split(",")):
+        try:
+            addr = ipaddress.ip_address(raw.strip())
+        except ValueError:
+            return None
+        if isinstance(addr, ipaddress.IPv6Address) and addr.scope_id is not None:
+            return None
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped  # one key per client, however the proxy spells it
+        client = str(addr)
+        if not peer_trusted(client, trusted_proxies):
+            return client
+    return None
+
+
 class LoginThrottle:
     """In-process failed-login limiter: a per-key hard lock + a global backoff fallback.
 
@@ -591,8 +629,15 @@ class LoginThrottle:
     is skipped and only the **global backoff** applies — once shared-path failures exceed
     ``global_ceiling`` in the window, attempts must wait an exponentially-growing interval
     (surfaced as ``429`` + ``Retry-After``), degrading a flood to a delay rather than a
-    blanket lockout a legitimate user can never get past. The two paths are independent: a
-    shared-proxy flood never 429s a distinguishable direct client, and vice versa.
+    blanket lockout a legitimate user can never get past. A direct client and the shared
+    path are independent: a shared-proxy flood never 429s a distinguishable direct client,
+    and vice versa.
+
+    A client IP that a listed ``auth.trusted_proxies`` peer reports (TASK-594) gets BOTH:
+    the caller passes ``global_backoff=True``, so it is held to its own per-key lock and
+    also counts toward, and is checked against, the same global ceiling. Without that, an
+    attacker who rotates source addresses behind the proxy would get a fresh per-key budget
+    each time and never meet the global ceiling that all proxied traffic hit before.
 
     In-process only: the counters reset on restart and are **not** shared across workers
     or replicas. For an internet-exposed deployment a fronting IdP/IAP (or the
@@ -616,18 +661,21 @@ class LoginThrottle:
         self._global_ceiling = global_ceiling
         self._backoff_cap = backoff_cap_seconds
 
-    def allowed(self, key: str | None, *, shared: bool = False) -> tuple[bool, float]:
+    def allowed(
+        self, key: str | None, *, shared: bool = False, global_backoff: bool
+    ) -> tuple[bool, float]:
         """Return ``(allowed, retry_after_seconds)`` for a login attempt from ``key``.
 
-        The two paths are independent: a ``shared`` proxy IP is governed only by the
-        global backoff, a distinguishable client only by its per-key window — so a
-        shared-proxy flood never spills over to 429 a direct client (or vice versa).
+        A ``shared`` proxy IP is governed only by the global backoff, a direct client only
+        by its per-key window — so a shared-proxy flood never spills over to 429 a direct
+        client (or vice versa). ``global_backoff`` adds the global check to a per-key
+        client (a forwarded client behind a trusted proxy); ``shared`` always implies it.
         """
         now = time.monotonic()
-        if shared:
+        if shared or global_backoff:
             # Global backoff: past the ceiling, require an exponentially-growing gap since
-            # the last failure (capped), so a shared-proxy-IP flood can't lock everyone out
-            # but is still throttled to a crawl.
+            # the last failure (capped), so a proxied flood can't lock everyone out but is
+            # still throttled to a crawl.
             self._global = [t for t in self._global if now - t < self._window]
             over = len(self._global) - self._global_ceiling
             if over > 0 and self._global:
@@ -635,6 +683,7 @@ class LoginThrottle:
                 wait = backoff - (now - self._global[-1])
                 if wait > 0:
                     return False, wait
+        if shared:
             return True, 0.0
         # Per-key hard lock for a distinguishable client.
         if key:
@@ -649,13 +698,19 @@ class LoginThrottle:
                 return False, float(self._window)
         return True, 0.0
 
-    def record_failure(self, key: str | None, *, shared: bool = False) -> None:
-        """Record one failed attempt — globally for a shared proxy IP, else per-key."""
+    def record_failure(
+        self, key: str | None, *, shared: bool = False, global_backoff: bool
+    ) -> None:
+        """Record one failed attempt: globally and/or per-key, as ``allowed`` checks them.
+
+        Globally when ``shared`` or ``global_backoff``; per-key unless ``shared``. A
+        forwarded client behind a trusted proxy is recorded in both.
+        """
         now = time.monotonic()
-        if shared:
+        if shared or global_backoff:
             self._global = [t for t in self._global if now - t < self._window]
             self._global.append(now)
-        elif key:
+        if not shared and key:
             self._failures.setdefault(key, []).append(now)
 
     def reset(self, key: str | None) -> None:

@@ -184,6 +184,56 @@ hash is required.
 When a trusted proxy terminates TLS and reports `X-Forwarded-Proto=https`,
 `cookie_secure: auto` correctly marks the session cookie `Secure`.
 
+### Client IP from `X-Forwarded-For`
+
+Behind a proxy, every request has the proxy as its TCP peer. The login throttle
+and the server log then see only the proxy IP. To give them the real client IP,
+list the proxy in `auth.trusted_proxies`:
+
+```yaml
+auth:
+  trusted_proxies:
+    - 10.0.0.2                # the proxy's peer IP, as clauster sees it
+```
+
+Each entry is an IP or a CIDR. Clauster checks each entry when it loads the
+configuration, and a malformed entry stops the load. The key does not need
+`reverse_proxy`, and it works with `auth.enabled: false` too.
+
+Clauster reads `X-Forwarded-For` only when the TCP peer is in this list. It
+takes the right-most entry that is not itself in the list, because each proxy
+appends the address that it saw. Then:
+
+- The login throttle locks each client separately. An IPv6 client is locked by
+  its /64, because one host usually holds the whole /64. Each failure also
+  counts toward the shared global backoff, so a client that changes its address
+  on each attempt still meets that limit. Without this key, a peer in
+  `reverse_proxy.trusted_ips` gets only the shared global backoff.
+- The server log shows the client as `<client> via <proxy-ip:port>`. This
+  applies to the HTTP access lines and the WebSocket handshake lines. The 500
+  line for an unexpected server error still shows only the proxy.
+
+Clauster uses the proxy IP with the shared global backoff in three cases: the
+header is missing, it names only listed proxies, or the walk from the right
+reaches an entry that is not a bare IP before it finds a client (for example
+`unknown`, an IP with a port, or an IPv6 address with a `%zone`).
+
+The key never authenticates anyone. `request.client` stays the TCP peer, and
+every `reverse_proxy.trusted_ips` check and the `X-Forwarded-Proto` decision
+still use the TCP peer. A forged `X-Forwarded-For` from a peer that is not in
+the list changes nothing.
+
+!!! warning "Only list a proxy that is the sole route to clauster"
+    Anything that can connect to clauster from a listed address can send its
+    own `X-Forwarded-For`. If you list `127.0.0.1`, that is every process on
+    the host. A forger can try passwords under a new key each time (only the
+    global backoff then limits it), lock out another client by naming that
+    client's IP, and put any IP in the log. List
+    only proxies that are the sole route to clauster and that append the
+    address they see. Do not list a wide range such as `0.0.0.0/0`. If a CDN or
+    a second proxy is in front, list every hop. An unlisted hop becomes the
+    "client", and every user behind it shares one lock.
+
 ## Trusted-header (forward-auth) mode
 
 The HMAC recipe above is the higher-assurance default. Many SSO proxies, though
@@ -229,8 +279,9 @@ Use header-only mode only when **all three** hold:
 `trusted_ips` is **mandatory whenever `reverse_proxy.enabled`** (both the HMAC and
 the header-only `forward_auth` modes) — clauster refuses to start without it.
 The login rate-limiter never keys on the bare header: a forged-username flood from
-a trusted IP collapses to the shared-IP global backoff, so it can't mint a fresh
-per-user login budget.
+a trusted IP collapses to the shared-IP global backoff (or, when the peer is also
+in `auth.trusted_proxies` and reports a usable client IP, to that client's own
+lock plus the global backoff), so it can't mint a fresh per-user login budget.
 
 !!! warning "Proxy identity is admission, not access control"
     Clauster reads `user_header` only to authenticate the request. The identity

@@ -684,6 +684,7 @@ def test_every_list_env_var_validates_through_the_model(write_config, monkeypatc
     samples = {
         "CLAUSTER_AUTH_ALLOWED_ORIGINS": "https://a.example,https://b.example",
         "CLAUSTER_AUTH_REVERSE_PROXY_TRUSTED_IPS": "10.0.0.0/8,192.168.1.1",
+        "CLAUSTER_AUTH_TRUSTED_PROXIES": "10.0.0.2,fd00::/64",
         "CLAUSTER_CLAUDE_PATH_APPEND": "/opt/bin,/usr/local/bin",
         "CLAUSTER_CLONE_ALLOWED_PRIVATE_CIDRS": "10.0.0.0/8",
         "CLAUSTER_CLONE_ALLOWED_SCHEMES": "https,ssh",

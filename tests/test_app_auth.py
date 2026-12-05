@@ -991,19 +991,19 @@ def test_bad_token_websocket_rejected(runner_config):
 
 
 def test_throttle_allows_when_ip_unknown():
-    assert LoginThrottle().allowed(None) == (True, 0.0)
+    assert LoginThrottle().allowed(None, global_backoff=False) == (True, 0.0)
 
 
 def test_throttle_per_key_lock_after_max_failures():
     t = LoginThrottle(max_failures=3, window_seconds=300)
     for _ in range(3):
-        assert t.allowed("1.2.3.4")[0] is True
-        t.record_failure("1.2.3.4")
-    allowed, retry_after = t.allowed("1.2.3.4")
+        assert t.allowed("1.2.3.4", global_backoff=False)[0] is True
+        t.record_failure("1.2.3.4", global_backoff=False)
+    allowed, retry_after = t.allowed("1.2.3.4", global_backoff=False)
     assert allowed is False and retry_after == 300.0
-    assert t.allowed("9.9.9.9")[0] is True  # a different key is unaffected
+    assert t.allowed("9.9.9.9", global_backoff=False)[0] is True  # a different key is unaffected
     t.reset("1.2.3.4")
-    assert t.allowed("1.2.3.4")[0] is True  # success clears the lock
+    assert t.allowed("1.2.3.4", global_backoff=False)[0] is True  # success clears the lock
 
 
 def test_throttle_evicts_empty_key_after_window_expiry():
@@ -1012,12 +1012,13 @@ def test_throttle_evicts_empty_key_after_window_expiry():
     t = LoginThrottle(max_failures=3, window_seconds=300)
     now = time.monotonic()
     t._failures["1.2.3.4"] = [now - (t._window + 100)]  # one expired timestamp
-    assert t.allowed("1.2.3.4") == (True, 0.0)  # gate check prunes the expired entry
+    # The gate check prunes the expired entry.
+    assert t.allowed("1.2.3.4", global_backoff=False) == (True, 0.0)
     assert "1.2.3.4" not in t._failures  # evicted, not leaked as key: []
 
     # Eviction only drops empties — a key with a still-live timestamp is retained.
     t._failures["5.6.7.8"] = [now - (t._window + 100), now]  # one expired, one live
-    assert t.allowed("5.6.7.8")[0] is True
+    assert t.allowed("5.6.7.8", global_backoff=False)[0] is True
     assert t._failures.get("5.6.7.8") == [now]  # pruned to the live entry, key kept
 
 
@@ -1028,11 +1029,11 @@ def test_throttle_shared_proxy_ip_skips_per_key_lock_uses_global_backoff():
         max_failures=3, window_seconds=300, global_ceiling=5, backoff_cap_seconds=60.0
     )
     for _ in range(5):  # at the ceiling, still allowed (shared → no per-key lock)
-        assert t.allowed("proxy-ip", shared=True)[0] is True
-        t.record_failure("proxy-ip", shared=True)
+        assert t.allowed("proxy-ip", shared=True, global_backoff=True)[0] is True
+        t.record_failure("proxy-ip", shared=True, global_backoff=True)
     # The 6th failure pushes the global count over the ceiling → backoff (429 + wait).
-    t.record_failure("proxy-ip", shared=True)
-    allowed, retry_after = t.allowed("proxy-ip", shared=True)
+    t.record_failure("proxy-ip", shared=True, global_backoff=True)
+    allowed, retry_after = t.allowed("proxy-ip", shared=True, global_backoff=True)
     assert allowed is False and 0.0 < retry_after <= 60.0
     assert "proxy-ip" not in t._failures  # per-key lock truly skipped for a shared key
 
@@ -1042,19 +1043,20 @@ def test_throttle_paths_are_independent():
     # and a direct client's per-key lock must NOT touch the global counter.
     t = LoginThrottle(max_failures=3, window_seconds=300, global_ceiling=2)
     for _ in range(10):
-        t.record_failure("proxy-ip", shared=True)
-    assert t.allowed("1.2.3.4")[0] is True  # direct client unaffected by the shared flood
+        t.record_failure("proxy-ip", shared=True, global_backoff=True)
+    # A direct client is unaffected by the shared flood.
+    assert t.allowed("1.2.3.4", global_backoff=False)[0] is True
     t2 = LoginThrottle(max_failures=2, window_seconds=300, global_ceiling=2)
     for _ in range(2):
-        t2.record_failure("1.2.3.4")
+        t2.record_failure("1.2.3.4", global_backoff=False)
     assert t2._global == []  # a per-key failure never feeds the global ceiling
 
 
 def test_throttle_backoff_is_capped():
     t = LoginThrottle(global_ceiling=1, backoff_cap_seconds=5.0)
     for _ in range(40):  # drive the exponent way past the cap
-        t.record_failure("x", shared=True)
-    _, retry_after = t.allowed("x", shared=True)
+        t.record_failure("x", shared=True, global_backoff=True)
+    _, retry_after = t.allowed("x", shared=True, global_backoff=True)
     assert retry_after <= 5.0
 
 
@@ -1207,7 +1209,7 @@ def test_throttle_shared_backoff_elapsed_allows():
     throttle = LoginThrottle(global_ceiling=1, backoff_cap_seconds=60.0)
     now = time.monotonic()
     throttle._global = [now - 50.0, now - 49.0, now - 48.0]  # over ceiling, long quiet
-    allowed, wait = throttle.allowed(None, shared=True)
+    allowed, wait = throttle.allowed(None, shared=True, global_backoff=True)
     assert allowed is True and wait == 0.0
 
 
@@ -1215,7 +1217,7 @@ def test_throttle_record_failure_without_key_is_noop():
     # app.py 252->exit: a non-shared failure with no distinguishable key records
     # nothing — neither the per-key map nor the global window may grow.
     throttle = LoginThrottle()
-    throttle.record_failure(None)
+    throttle.record_failure(None, global_backoff=False)
     assert throttle._failures == {} and throttle._global == []
 
 
