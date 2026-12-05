@@ -956,10 +956,11 @@ def session_child_debug_file(pid: int) -> tuple[str, Path] | None:
     """Return a bridge session child's ``(session id, --debug-file)``, or ``None``.
 
     The argv of a session child also holds its session URL, so this returns the two values
-    and nothing else, and a caller must never log the argv. Fails closed on a gone, denied
-    or zombie process and on a missing flag. A plain ``OSError`` (no file descriptors left)
-    propagates: it says nothing about this process, and "not a child" would let the
-    phantom-prune delete the crashed row of a session that is still running.
+    and nothing else, and a caller must never log the argv. Fails closed on a gone, denied,
+    zombie or exiting (macOS ``SystemError``) process and on a missing flag. A plain
+    ``OSError`` (no file descriptors left) propagates: it says nothing about this process,
+    and "not a child" would let the phantom-prune delete the crashed row of a session that
+    is still running.
     """
     try:
         argv = psutil.Process(pid).cmdline()
