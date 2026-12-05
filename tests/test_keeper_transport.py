@@ -1002,6 +1002,22 @@ def test_the_exit_flushes_held_partial_lines(tmp_path):
 
 
 @posix_only
+def test_the_exit_reads_all_of_a_stderr_burst(tmp_path, monkeypatch):
+    stream, queue, agent_dir = _reader(tmp_path)
+    stderr = agent_dir / stream_keeper.STDERR_NAME
+    stderr.write_bytes(bridge_launch.CAPTURE_HEADER)
+    stream._reset(0, stderr_from_start=True)
+    stream._read_stderr()
+    monkeypatch.setattr(keeper_transport, "_STDERR_READ_LIMIT", 4)
+    with stderr.open("ab") as fh:
+        fh.write(b"aa\nbb\ncc\ndd\n")
+    stream._finish(0, 1)
+    events = _drain(queue)
+    assert [e.get("line") for e in events] == ["aa", "bb", "cc", "dd", None]
+    assert events[-1]["type"] == "exit"
+
+
+@posix_only
 def test_stderr_skips_its_header_and_notes_a_trim(tmp_path, monkeypatch):
     stream, queue, agent_dir = _reader(tmp_path)
     stderr = agent_dir / stream_keeper.STDERR_NAME

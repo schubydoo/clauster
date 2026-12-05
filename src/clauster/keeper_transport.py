@@ -455,7 +455,10 @@ class KeeperStream:
             self._emit_line("stdout", end, bytes(self._partial))
             self._partial = bytearray()
         with contextlib.suppress(OSError):  # the exit is delivered whatever stderr does
-            self._read_stderr()
+            before = None
+            while self._stderr_pos != before:  # each read is capped; the file size ends it
+                before = self._stderr_pos
+                self._read_stderr()
         if self._stderr_partial:
             self._emit_line("stderr", end, self._stderr_partial)
             self._stderr_partial = b""
