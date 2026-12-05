@@ -2511,13 +2511,19 @@ path.</p>
 <td><code>bridge_log_max_size_mb</code></td>
 <td>int</td>
 <td><code>10</code></td>
-<td>Per-bridge debug-log rotation size (≥1 MB).</td>
+<td>Rotation size of a running bridge's debug log, in MB (≥1). When the log <code>&lt;stem&gt;.log</code> passes it, Clauster copies it to <code>&lt;stem&gt;.1.log</code> and cuts the live log back to its first 256 KiB of lines (the startup lines that name the session) plus a note. Checked on each poll, so the log can pass the size by one poll interval of output. A line the bridge writes during the copy can be lost. With <code>redact_session_url: true</code> the private <code>.raw.log</code> is rotated, so the copies are verbatim <code>0600</code> <code>&lt;stem&gt;.raw.&lt;n&gt;.log</code> files.</td>
 </tr>
 <tr>
 <td><code>keep_rotated</code></td>
 <td>int</td>
 <td><code>5</code></td>
-<td>Number of rotated log files to keep (≥0).</td>
+<td>Number of rotated copies of a bridge debug log to keep (≥0). Copy <code>.1.log</code> is the newest. A rotation deletes copies above this number. <code>0</code> keeps no copies: a rotation only cuts the live log.</td>
+</tr>
+<tr>
+<td><code>stderr_log_max_size_mb</code></td>
+<td>int</td>
+<td><code>1</code></td>
+<td>Size cap of a running standard bridge's <code>.stderr.log</code> (its stdout and stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of lines and adds a note. Applies only to a file that starts with the Clauster header line.</td>
 </tr>
 <tr>
 <td><code>redact_session_url</code></td>
@@ -2541,7 +2547,7 @@ path.</p>
 <td><code>retention_max_files</code></td>
 <td>int</td>
 <td><code>0</code></td>
-<td>Keep at most this many of the most recent bridge-log sets, deleting the oldest beyond it (<code>0</code> = unlimited). A 'set' is one spawn's <code>.log</code> + its <code>.raw.log</code> / <code>.stderr.log</code> / <code>.keeper.json</code> siblings.</td>
+<td>Keep at most this many of the most recent bridge-log sets, deleting the oldest beyond it (<code>0</code> = unlimited). A 'set' is one spawn's <code>.log</code> + its <code>.raw.log</code> / <code>.stderr.log</code> / <code>.keeper.json</code> siblings and its rotated copies. Every other file in the logs folder counts as a set of its own.</td>
 </tr>
 <tr>
 <td><code>retention_max_total_mb</code></td>

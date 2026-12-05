@@ -1217,6 +1217,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Reading the bridge debug log">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bridge-transcripts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bridge transcripts in the logs folder
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1708,6 +1725,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="Reading the bridge debug log">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#bridge-transcripts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bridge transcripts in the logs folder
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -2317,8 +2351,8 @@ over a WebSocket to the dashboard's live log view.</p>
   start". A standard bridge that dies while it starts up shows the same tail on
   its card, also when it ends Crashed or Stopped. That stdout/stderr goes to
   <code>&lt;label&gt;-&lt;timestamp&gt;-&lt;seq&gt;.stderr.log</code>. Clauster holds this file under a
-  fixed size cap. <a href="../privacy/#at-rest-inventory">The privacy page</a> lists the
-  cap and its limits.
+  size cap, <code>logs.stderr_log_max_size_mb</code>. <a href="../privacy/#at-rest-inventory">The privacy page</a>
+  lists the cap and its limits.
   <code>clauster logs &lt;instance&gt;</code> reads a dead bridge's log too, so you do not
   have to find the file yourself — see <a href="../reference/cli/#reading-a-stopped-or-crashed-bridges-log">reading a stopped or crashed bridge's
   log</a>.</li>
@@ -2371,6 +2405,32 @@ default).</p>
 <code>clauster mcp</code>, or one that outlived a restart) has no <code>startup_grace_seconds</code> deadline of
 its own, so it never flips to <code>error</code>: it shows <code>starting</code> until it is observed ready,
 then moves to <code>running</code> on the next poll.</p>
+<h3 id="bridge-transcripts">Bridge transcripts in the logs folder<a class="headerlink" href="#bridge-transcripts" title="Permanent link">&para;</a></h3>
+<p>The <code>claude</code> CLI writes a transcript of each bridge session into the Clauster
+logs folder: <code>bridge-transcript-cse_&lt;id&gt;.jsonl</code>, and compressed copies with
+the <code>.jsonl.gz</code> extension. A transcript holds the conversation content. Clauster
+does not own these files, so it does not cut or rotate them, and
+<code>logs.bridge_log_max_size_mb</code> does not apply to them. A transcript grows for as
+long as its session runs.</p>
+<p>The <code>logs.retention_*</code> prune, which runs on each spawn, is the only Clauster
+function that deletes them. It counts each transcript as a log set of its own:</p>
+<ul>
+<li><code>logs.retention_max_age_days</code> (default 30) deletes a transcript that nobody
+  wrote to for that many days.</li>
+<li><code>logs.retention_max_total_mb</code> (default <code>0</code>, off) deletes the oldest sets that
+  no live bridge uses, transcripts included, until the logs folder is under that
+  size or only the sets of live bridges are left.</li>
+<li><code>logs.retention_max_files</code> (default <code>0</code>, off) keeps that many of the newest
+  sets. Each transcript counts as one set, so a low value also deletes bridge
+  log sets.</li>
+</ul>
+<p>To use less disk, lower <code>logs.retention_max_age_days</code> or set
+<code>logs.retention_max_total_mb</code>. These limits do not protect the transcript of a
+running session. To delete transcripts by hand, delete only files that no
+running session writes. The compressed <code>.jsonl.gz</code> copies are one example. This
+command deletes the copies that nobody changed for a week:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>find<span class="w"> </span>~/.clauster/logs<span class="w"> </span>-name<span class="w"> </span><span class="s1">'bridge-transcript-cse_*.jsonl.gz'</span><span class="w"> </span>-mtime<span class="w"> </span>+7<span class="w"> </span>-delete
+</code></pre></div>
 <h2 id="restart">The <code>KillMode</code> / <code>systemctl restart</code> caveat<a class="headerlink" href="#restart" title="Permanent link">&para;</a></h2>
 <p>This is the single operational gotcha most likely to surprise you.</p>
 <p>Clauster's spawned bridges run <strong>inside the service's cgroup</strong>. With systemd's
@@ -2388,9 +2448,9 @@ them) — intentional, so an upgrade restart doesn't drop live coding sessions.<
   still uses a reaping <code>KillMode</code>.</li>
 <li><strong>To fix an older unit</strong>: regenerate and reload —</li>
 </ul>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>sudo<span class="w"> </span>clauster<span class="w"> </span>install-service<span class="w"> </span>systemd<span class="w"> </span>--write
-<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>daemon-reload
-<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>clauster.service
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>sudo<span class="w"> </span>clauster<span class="w"> </span>install-service<span class="w"> </span>systemd<span class="w"> </span>--write
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>daemon-reload
+<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>clauster.service
 </code></pre></div>
 <p>That one restart still reaps the current pty bridges, but later restarts
   won't.
@@ -2407,10 +2467,10 @@ count as tasks. If one project uses the whole limit, forks fail for every other
 bridge and for Clauster.</p>
 <p>To give each bridge its own limit, enable linger for the service user and set
 <code>instance_defaults.bridge_task_limit</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>sudo<span class="w"> </span>loginctl<span class="w"> </span>enable-linger<span class="w"> </span>&lt;service-user&gt;
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>sudo<span class="w"> </span>loginctl<span class="w"> </span>enable-linger<span class="w"> </span>&lt;service-user&gt;
 </code></pre></div>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="nt">instance_defaults</span><span class="p">:</span>
-<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span><span class="nt">bridge_task_limit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30000</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="nt">instance_defaults</span><span class="p">:</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span><span class="nt">bridge_task_limit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">30000</span>
 </code></pre></div>
 <p>The value <code>30000</code> is an example. No heavy workload has confirmed it, so compare
 it with the peak task use of your own bridges.</p>
@@ -2492,7 +2552,7 @@ not depend on this.</p>
 <p><code>clauster backup</code> tars the whole <code>state_dir</code> — the <code>clauster.db</code> persistence
 database (the live store for bridge and hosted-session records) plus everything
 else under it — together with the active config into a single archive:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>clauster<span class="w"> </span>backup<span class="w"> </span>-c<span class="w"> </span>/etc/clauster/clauster.yml<span class="w"> </span>-o<span class="w"> </span>/var/backups/
+<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>clauster<span class="w"> </span>backup<span class="w"> </span>-c<span class="w"> </span>/etc/clauster/clauster.yml<span class="w"> </span>-o<span class="w"> </span>/var/backups/
 </code></pre></div>
 <p>Restore it with <code>clauster restore &lt;archive&gt; --state-dir ~/.clauster</code> (the
 <code>--state-dir</code> target is required — point it at your configured <code>state_dir</code>,
@@ -2571,7 +2631,7 @@ to start):</p>
    overwrite a non-empty target). If you have no backup, <strong>move the bad database
    aside</strong> and let Clauster start with empty state:</li>
 </ol>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>mv<span class="w"> </span>~/.clauster/clauster.db<span class="w"> </span>~/.clauster/clauster.db.corrupt
+<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>mv<span class="w"> </span>~/.clauster/clauster.db<span class="w"> </span>~/.clauster/clauster.db.corrupt
 </code></pre></div>
 <p>Clauster starts fresh and <strong>rediscovers</strong> still-running bridges on startup
    (it matches live processes), so a lost database is not a lost session —
@@ -2590,8 +2650,8 @@ to start):</p>
    database is empty again.</p>
 <p>Repair the copy first — it holds bytes Clauster could not read. Then move the
    retired original out of the way and put the copy back under the original name:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>mv<span class="w"> </span>~/.clauster/state.json.imported<span class="w"> </span>~/.clauster/state.json.imported.keep
-<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>mv<span class="w"> </span>~/.clauster/state.json.corrupt.bak<span class="w"> </span>~/.clauster/state.json
+<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>mv<span class="w"> </span>~/.clauster/state.json.imported<span class="w"> </span>~/.clauster/state.json.imported.keep
+<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>mv<span class="w"> </span>~/.clauster/state.json.corrupt.bak<span class="w"> </span>~/.clauster/state.json
 </code></pre></div>
 <p>The first <code>mv</code> is not optional. A re-import renames the new file to
    <code>state.json.imported</code> as well. On Linux and macOS that replaces whatever was

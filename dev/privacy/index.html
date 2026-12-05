@@ -1491,19 +1491,19 @@ configured value if you changed it.</p>
 <td>Bridge debug logs</td>
 <td><code>~/.clauster/logs/&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.log</code></td>
 <td>The <code>claude</code> bridge's <code>--debug-file</code> output. May contain the session deep-link URL (which embeds session / environment ids).</td>
-<td>Rotated at <code>logs.bridge_log_max_size_mb</code> (default 10 MB); <code>logs.keep_rotated</code> rotated files kept (default 5). Whole log <strong>sets</strong> are also auto-pruned by <code>logs.retention_max_age_days</code> (default 30 — a spawn's set is deleted on the next spawn once its newest file is older than this), <code>logs.retention_max_files</code>, and <code>logs.retention_max_total_mb</code>.</td>
+<td>Rotated while the bridge runs. When the file passes <code>logs.bridge_log_max_size_mb</code> (default 10 MB), Clauster copies it to <code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.1.log</code> and cuts the live file back to its first 256 KiB of lines plus a note. Older copies move up one number, and Clauster keeps <code>logs.keep_rotated</code> copies (default 5). The copies are <code>0600</code>, like the live log. The startup lines stay in the live log, because they name the ids that the live log view masks. A line that the bridge writes during the copy can be lost. Only the running Clauster service rotates, on each poll, and not while the bridge is still starting up. Clauster does not rotate the <code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;-&lt;session id&gt;.log</code> debug logs that the session processes of the bridge write. If the log shows that the bridge does not append to it, Clauster stops rotating that log and logs a warning. Whole log <strong>sets</strong>, rotated copies included, are also auto-pruned by <code>logs.retention_max_age_days</code> (default 30: a spawn's set is deleted on the next spawn once its newest file is older than this), <code>logs.retention_max_files</code>, and <code>logs.retention_max_total_mb</code>.</td>
 </tr>
 <tr>
 <td>Bridge stderr</td>
 <td><code>~/.clauster/logs/&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.stderr.log</code></td>
 <td>The bridge's stdout/stderr (startup and controller-auth errors the <code>--debug-file</code> does not capture).</td>
-<td>Same <code>logs/</code> directory; cleaned up alongside the bridge logs. Capped at a fixed 1 MiB while the bridge runs (not configurable): the status screen of the bridge redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of full lines and adds a note. The bridge writes its new output after the note. The cap applies only to a file that starts with Clauster's <code>[clauster] stdout and stderr of this bridge</code> line. A Clauster without the cap wrote no such line, so a bridge that it started keeps a file that grows until the bridge stops. Only the running Clauster service cuts a file, and not while the bridge is still starting up.</td>
+<td>Same <code>logs/</code> directory; cleaned up alongside the bridge logs. Capped at <code>logs.stderr_log_max_size_mb</code> (default 1 MB) while the bridge runs: the status screen of the bridge redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of full lines and adds a note. The bridge writes its new output after the note. The cap applies only to a file that starts with Clauster's <code>[clauster] stdout and stderr of this bridge</code> line. A Clauster without the cap wrote no such line, so a bridge that it started keeps a file that grows until the bridge stops. Only the running Clauster service cuts a file, and not while the bridge is still starting up.</td>
 </tr>
 <tr>
 <td>Private raw log</td>
 <td><code>~/.clauster/logs/&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.raw.log</code></td>
 <td>Only written when <code>logs.redact_session_url: true</code>. The verbatim (unredacted) parse-source kept <code>0600</code>; the public <code>.log</code> becomes a redacted mirror.</td>
-<td>Same lifetime as the bridge log it shadows.</td>
+<td>Same lifetime as the bridge log it shadows. Clauster rotates this file in place of the public <code>.log</code>, into <code>0600</code> verbatim copies <code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.raw.&lt;n&gt;.log</code>, and the public <code>.log</code> follows the cut file on the next poll.</td>
 </tr>
 <tr>
 <td>PTY keeper sidecar</td>
@@ -1516,6 +1516,12 @@ configured value if you changed it.</p>
 <td><code>~/.clauster/logs/&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.keeper.log</code></td>
 <td>The PTY keeper sidecar's own stdout/stderr.</td>
 <td>Same <code>logs/</code> directory.</td>
+</tr>
+<tr>
+<td>Bridge transcripts</td>
+<td><code>~/.clauster/logs/bridge-transcript-cse_&lt;id&gt;.jsonl</code> and <code>.jsonl.gz</code></td>
+<td>Written by the <code>claude</code> CLI, not Clauster, into the Clauster logs folder: a transcript of a session that a bridge runs, with the conversation content.</td>
+<td>Owned by the <code>claude</code> CLI. Clauster does not write, cut, rotate or read these files, so no size key applies to them. A file grows for as long as its session runs. Only the <code>logs.retention_*</code> prune deletes them. See <a href="../operations/#bridge-transcripts">Bridge transcripts in the logs folder</a>.</td>
 </tr>
 <tr>
 <td>Claustrum socket + token</td>
