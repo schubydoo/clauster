@@ -22,6 +22,7 @@ from clauster import config_write_mcp_cli as mcp_cli
 from clauster import config_write_skills as sk
 from clauster import config_write_subagents as sub
 from clauster.app import create_app
+from clauster.claude_json import claude_project_key
 from clauster.config import load_config
 
 MASK = cw.REDACTION_SENTINEL
@@ -148,7 +149,7 @@ def test_the_user_and_local_writers_keep_the_masked_args(tmp_path: Path) -> None
     project = tmp_path / "p"
     project.mkdir()
     entry = {"command": "/bin/foo", "args": list(_ARGS)}
-    local_block = {str(project): {"mcpServers": {"l": entry}}}
+    local_block = {claude_project_key(project): {"mcpServers": {"l": entry}}}
     claude_json.write_text(json.dumps({"mcpServers": {"srv": entry}, "projects": local_block}))
 
     shown = mcp.read_user_servers(claude_json)["srv"]
@@ -162,7 +163,7 @@ def test_the_user_and_local_writers_keep_the_masked_args(tmp_path: Path) -> None
 
     saved = json.loads(claude_json.read_text())
     assert saved["mcpServers"]["srv"]["args"] == _ARGS
-    assert saved["projects"][str(project)]["mcpServers"]["l"]["args"] == _ARGS
+    assert saved["projects"][claude_project_key(project)]["mcpServers"]["l"]["args"] == _ARGS
     assert MASK not in claude_json.read_text()
 
 

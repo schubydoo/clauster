@@ -252,6 +252,14 @@ no longer cascades to the repos under it. A non-repo directory still inherits fr
 trusted ancestor. Clauster mirrors this exactly, so the dashboard never shows a repo
 as trusted that the CLI would reject at spawn — it fails **closed**.
 
+On Windows the key uses forward slashes (`C:/work/proj`), because that is the only
+form the CLI reads. Older Clauster versions wrote `C:\work\proj`. Clauster still
+counts such an older key and never deletes it. When Clauster starts a session in
+that directory or below it, it copies to the forward-slash key the one older grant
+that its trust check used, so the CLI does not stop at its trust prompt. Until that
+first start, the dashboard shows the directory as trusted, but `claude` started by
+hand in it still asks.
+
 Two trust actions, both setting the flag for the project's own key:
 
 - **Trust & start** — launching a session in an untrusted directory shows a

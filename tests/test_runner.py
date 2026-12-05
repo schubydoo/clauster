@@ -15,7 +15,7 @@ from typing import cast
 import psutil
 import pytest
 
-from clauster import bridge_log, inspector, pointers, procutil, task_limits
+from clauster import bridge_log, inspector, pointers, procutil, spawn_coordinator, task_limits
 from clauster.claude_json import ClaudeJsonUnparseable
 from clauster.db.persistence import Persistence
 from clauster.models import (
@@ -1334,6 +1334,91 @@ async def test_spawn_trust_true_trusts_untrusted_dir_then_spawns(
 
     assert inst.status is InstanceStatus.RUNNING
     assert is_trusted(proj.path, empty_trust)  # trust was written as part of the spawn
+
+
+async def test_spawn_copies_a_legacy_backslash_trust_key_to_the_cli_key(
+    runner_config, tmp_path, monkeypatch
+):
+    # TASK-618: clauster's gate counts a legacy Windows `C:\proj` key, but the CLI reads
+    # only `C:/proj`, so the bridge would stop at its trust prompt. A spawn without
+    # --trust copies the grant under the CLI's key and keeps the legacy entry. The seam
+    # drives the Windows key form; the backslash in the root's name gives the legacy key
+    # shape on POSIX (on Windows it is two nested directories).
+    from clauster import claude_json as claude_json_module
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ready")
+    monkeypatch.setattr(claude_json_module, "_is_windows", lambda: True)
+    config, _ = runner_config
+    root = tmp_path / "odd\\root"
+    (root / "alpha" / ".git").mkdir(parents=True)
+    legacy = str((root / "alpha").resolve())
+    assert "\\" in legacy
+    legacy_entry = {"hasTrustDialogAccepted": True, "allowedTools": []}
+    cj = tmp_path / "legacy.json"
+    cj.write_bytes(json.dumps({"projects": {legacy: legacy_entry}}).encode())
+    runner = SessionRunner(config.model_copy(update={"projects_root": root}), claude_json=cj)
+    invalidations: list[None] = []
+    real_invalidate = spawn_coordinator.invalidate_discovery_cache
+    monkeypatch.setattr(
+        spawn_coordinator,
+        "invalidate_discovery_cache",
+        lambda: (invalidations.append(None), real_invalidate())[1],
+    )
+
+    inst = await runner.spawn("alpha")
+
+    assert inst.status is InstanceStatus.RUNNING
+    projects = json.loads(cj.read_bytes())["projects"]
+    assert projects[legacy] == legacy_entry  # never deleted or edited
+    assert projects[legacy.replace("\\", "/")] == {"hasTrustDialogAccepted": True}
+    assert invalidations  # the write is visible to the next discovery read
+
+
+async def test_spawn_fails_closed_when_the_legacy_trust_copy_cannot_be_written(
+    runner_config, tmp_path, monkeypatch
+):
+    # A plain OSError from the copy (a locked or read-only ~/.claude.json) is a 409 spawn
+    # failure with the reason, not a 500.
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ready")
+
+    def _denied(*_args):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(spawn_coordinator, "migrate_legacy_trust", _denied)
+    runner = _make_runner(runner_config)
+
+    with pytest.raises(SpawnError, match="could not update trust for .*access denied"):
+        await runner.spawn("alpha")
+
+    assert runner.list_instances() == []
+
+
+async def test_spawn_fails_closed_when_the_legacy_trust_copy_is_refused(
+    runner_config, tmp_path, monkeypatch
+):
+    # TASK-618: the gate passed on a legacy key, but the strict writer refuses the file
+    # (an Infinity the CLI cannot read). The copy cannot land, so the bridge would stop at
+    # the CLI's trust prompt: the spawn fails with the reason and the file is unchanged.
+    from clauster import claude_json as claude_json_module
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "ready")
+    monkeypatch.setattr(claude_json_module, "_is_windows", lambda: True)
+    config, _ = runner_config
+    root = tmp_path / "odd\\root"
+    (root / "alpha" / ".git").mkdir(parents=True)
+    legacy = str((root / "alpha").resolve())
+    content = json.dumps(
+        {"projects": {legacy: {"hasTrustDialogAccepted": True}}, "n": float("inf")}
+    ).encode()
+    cj = tmp_path / "legacy.json"
+    cj.write_bytes(content)
+    runner = SessionRunner(config.model_copy(update={"projects_root": root}), claude_json=cj)
+
+    with pytest.raises(SpawnError, match="could not update trust for"):
+        await runner.spawn("alpha")
+
+    assert cj.read_bytes() == content
+    assert runner.list_instances() == []
 
 
 async def test_trust_all_projects_trusts_then_second_call_is_noop(runner_config, tmp_path):
