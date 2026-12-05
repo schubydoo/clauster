@@ -2202,3 +2202,45 @@ def test_owned_pids_root_without_a_readable_tree_contributes_only_itself(monkeyp
     # Same host: the root is still owned, only its descendants are unknown (#1402).
     monkeypatch.setattr(procutil.psutil, "Process", _ProcWithoutAClock)
     assert procutil.owned_pids([99]) == {99}
+
+
+class _ArgvErrorProc:
+    """A live ``psutil.Process`` whose argv read fails as macOS does for an exiting process."""
+
+    pid = 4242
+
+    def __init__(self, pid=4242):
+        self.pid = pid
+
+    def status(self):
+        return psutil.STATUS_RUNNING
+
+    def ppid(self):
+        return 77
+
+    def exe(self):
+        return ""
+
+    def cmdline(self):
+        # psutil's _psosx proc_cmdline raises this when sysctl(KERN_PROCARGS2) fails with
+        # errno 0 on a process that is exiting (seen on macOS CI, TASK-623).
+        raise SystemError(
+            "<built-in function proc_cmdline> returned a result with an exception set"
+        )
+
+
+@pytest.mark.parametrize(
+    ("call", "answer"),
+    [
+        (lambda: procutil.is_live_process(4242, None), False),
+        (lambda: procutil.is_keeper_process(4242), False),
+        (lambda: procutil._is_child_with_cmdline(4242, 77, lambda argv: True), False),
+        (lambda: procutil.is_bridge_process(4242), False),
+        (lambda: procutil.session_child_debug_file(4242), None),
+        (lambda: procutil.bridge_ancestor(4242), None),
+        (lambda: procutil._proc_claude_version(_ArgvErrorProc()), None),
+    ],
+)
+def test_an_argv_read_that_raises_system_error_reads_as_not_ours(monkeypatch, call, answer):
+    monkeypatch.setattr(procutil.psutil, "Process", _ArgvErrorProc)
+    assert call() is answer

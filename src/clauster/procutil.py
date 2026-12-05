@@ -534,10 +534,18 @@ def is_live_process(
         if proc.status() == psutil.STATUS_ZOMBIE:
             return False
         cmdline = proc.cmdline()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, ValueError):
+    except (
+        psutil.NoSuchProcess,
+        psutil.AccessDenied,
+        psutil.ZombieProcess,
+        SystemError,
+        ValueError,
+    ):
         # ValueError: psutil's raise for a non-positive pid. `is_live_bridge` is handed pids
         # from persisted rows and bridge pointers, so this is the same untrusted-int path the
         # rest of the family absorbs — it must answer "not live", not raise into the caller.
+        # SystemError: on macOS psutil's argv read raises it for a process that is exiting
+        # (TASK-623). Every argv read in this module absorbs it the same way.
         return False
     create_time: float | None
     try:
@@ -788,7 +796,13 @@ def is_keeper_process(pid: int) -> bool:
         if proc.status() == psutil.STATUS_ZOMBIE:
             return False
         return is_keeper_cmdline(proc.cmdline())
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, ValueError):
+    except (
+        psutil.NoSuchProcess,
+        psutil.AccessDenied,
+        psutil.ZombieProcess,
+        SystemError,
+        ValueError,
+    ):
         return False
     except RuntimeError:
         return False
@@ -830,7 +844,13 @@ def _is_child_with_cmdline(
         if proc.status() == psutil.STATUS_ZOMBIE or proc.ppid() != parent_pid:
             return False
         return matches(proc.cmdline())
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, ValueError):
+    except (
+        psutil.NoSuchProcess,
+        psutil.AccessDenied,
+        psutil.ZombieProcess,
+        SystemError,
+        ValueError,
+    ):
         return False
     except RuntimeError:
         return False
@@ -900,7 +920,13 @@ def is_bridge_process(pid: int) -> bool:
         if proc.status() == psutil.STATUS_ZOMBIE:
             return False
         return is_bridge_cmdline(proc.cmdline())
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, ValueError):
+    except (
+        psutil.NoSuchProcess,
+        psutil.AccessDenied,
+        psutil.ZombieProcess,
+        SystemError,
+        ValueError,
+    ):
         return False
 
 
@@ -937,7 +963,13 @@ def session_child_debug_file(pid: int) -> tuple[str, Path] | None:
     """
     try:
         argv = psutil.Process(pid).cmdline()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, ValueError):
+    except (
+        psutil.NoSuchProcess,
+        psutil.AccessDenied,
+        psutil.ZombieProcess,
+        SystemError,
+        ValueError,
+    ):
         return None
     if not _is_session_worker(argv):
         return None
@@ -998,7 +1030,13 @@ def bridge_ancestor(pid: int, *, max_depth: int = _MAX_BRIDGE_ANCESTRY) -> int |
             ):
                 return proc.pid
             parent = proc.parent()
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, RuntimeError):
+        except (
+            psutil.NoSuchProcess,
+            psutil.AccessDenied,
+            psutil.ZombieProcess,
+            SystemError,
+            RuntimeError,
+        ):
             # RuntimeError: `parent()` compares epochs to reject a reparented pid, and that
             # read raises on a procfs with no `btime` (#1402). No ancestor, not a crash.
             return None
@@ -1069,7 +1107,7 @@ def _proc_claude_version(proc: psutil.Process) -> str | None:
         return version
     try:
         cmdline = proc.cmdline()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, SystemError, OSError):
         return None
     return parse_claude_version(cmdline[0]) if cmdline else None
 
