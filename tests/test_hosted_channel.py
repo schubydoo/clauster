@@ -397,7 +397,21 @@ def test_the_hosted_transport_row_names_each_configuration(tmp_path, monkeypatch
     row = ops._check_hosted_transport(_config("claustrum", True))
     assert row is not None and row.status == ops.OK and "claustrum daemon" in row.detail
     row = ops._check_hosted_transport(_config("stream-keeper", True))
-    assert row is not None and row.status == ops.OK and "ignored" in row.detail
+    # hosted.enabled is unset, so claustrum.enabled still turns Direct Sessions on.
+    assert row is not None and row.status == ops.OK
+    assert "claustrum.enabled turns them on" in row.detail
+    assert "Use hosted.enabled instead" in row.detail
+    # With hosted.enabled set, claustrum.enabled is read nowhere: the whole section goes.
+    explicit = _config("stream-keeper", True).model_copy(
+        update={"hosted": HostedConfig(enabled=True, transport="stream-keeper")}
+    )
+    row = ops._check_hosted_transport(explicit)
+    assert row is not None and row.detail.endswith("(the claustrum section is ignored)")
+    no_key = _config("stream-keeper", False).model_copy(
+        update={"hosted": HostedConfig(enabled=True, transport="stream-keeper")}
+    )
+    row = ops._check_hosted_transport(no_key)
+    assert row is not None and "ignored" not in row.detail
     # The claustrum binary row is gated on claustrum being in use, not on the section.
     monkeypatch.setattr(ops, "resolve_configured_binary", lambda key, config: None)
     names = {c.name for c in ops._check_binary_deps(_config("stream-keeper", True))}

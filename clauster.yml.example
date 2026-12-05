@@ -197,8 +197,10 @@ clone:
 #   enabled: true
 #   transport: stream-keeper     # or: claustrum (deprecated, Clauster 2.0 removes it)
 
-# Claustrum daemon (DEPRECATED, Clauster 2.0 removes it). Read only when `claustrum` is the
-# selected hosted.transport. `claustrum.enabled` is the old Direct Sessions switch: use
-# hosted.enabled instead. Full detail: docs/reference/config.md (claustrum section).
+# Claustrum daemon (DEPRECATED, Clauster 2.0 removes it). Clauster reads this section only
+# when `claustrum` is the selected hosted.transport, except `claustrum.enabled`. That key is
+# the old Direct Sessions switch: on every transport, it turns Direct Sessions on while
+# hosted.enabled is not set. Use hosted.enabled instead. Full detail:
+# docs/reference/config.md (claustrum section).
 # claustrum:
 #   binary: claustrum

@@ -530,6 +530,27 @@ def test_a_failed_startup_restore_runs_no_retention(write_config, tmp_path, monk
 
 
 @posix_only
+def test_an_unreadable_hosted_store_runs_no_retention(write_config, tmp_path, monkeypatch):
+    # The startup restore goes on with no rows when the database read fails. No rows from
+    # a failed read do not protect the folder of a stopped row that is still stored.
+    calls: list[Path] = []
+    monkeypatch.setattr(
+        "clauster.app.prune_ended_agents", lambda root, **kw: calls.append(root) or 0
+    )
+
+    def _failed(self):
+        raise OSError("hosted-state load failed: boom")
+
+    monkeypatch.setattr("clauster.db.stores.HostedStateStore.load", lambda self: {})
+    monkeypatch.setattr("clauster.db.stores.HostedStateStore.load_strict", _failed)
+    config = load_config(write_config(f"state_dir: {tmp_path / 'state'}\n{_DIRECT_ON}"))
+    with TestClient(create_app(config)) as client:
+        time.sleep(0.2)
+        assert client.app.state.hosted.restored is True  # startup went on
+    assert calls == []
+
+
+@posix_only
 def test_retention_runs_again_after_the_interval(write_config, tmp_path, monkeypatch):
     calls: list[Path] = []
     monkeypatch.setattr(

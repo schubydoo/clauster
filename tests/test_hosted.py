@@ -4840,6 +4840,45 @@ async def test_persist_before_reattach_keeps_rows_it_never_loaded(fake_claustrum
         assert store.load() == {}
 
 
+async def test_rows_are_complete_only_after_a_restore_that_read_the_store(
+    fake_claustrum, tmp_path, caplog
+):
+    # TASK-611.5: stream keeper retention trusts the list only when it holds every
+    # stored session. A store that cannot be read gives no rows, which is not the same
+    # as a store with no rows.
+    class _Unreadable:
+        def load(self):
+            return {}
+
+        def load_strict(self):
+            raise OSError("hosted-state load failed: boom")
+
+        def save(self, records):
+            pass
+
+    corrupt = HostedStateStore(tmp_path / "corrupt")
+    (tmp_path / "corrupt").mkdir()
+    (tmp_path / "corrupt" / HostedStateStore.FILENAME).write_bytes(b"{not json")
+    readable = HostedStateStore(tmp_path / "ok")
+    readable.save({"old-session": {"project": "proj", "label": "hosted:proj"}})
+    fake = await fake_claustrum()
+    async with ClaustrumClient(fake.socket_path, fake.token) as client:
+        for store, complete in (
+            (readable, True),
+            (None, True),
+            (_Unreadable(), False),
+            (corrupt, False),
+        ):
+            mgr = HostedManager(store)
+            assert mgr.rows_complete is False  # nothing restored yet
+            with caplog.at_level("WARNING", logger="clauster.hosted"):
+                await mgr.reattach_all(client)
+            assert mgr.restored is True
+            assert mgr.rows_complete is complete, store
+            await mgr.aclose()
+    assert "hosted-state load failed, degrading to empty" in caplog.text
+
+
 async def test_on_connected_restores_first_then_rebinds(fake_claustrum, monkeypatch):
     calls: list[str] = []
     async with _manager(fake_claustrum) as (_fake, client, mgr):

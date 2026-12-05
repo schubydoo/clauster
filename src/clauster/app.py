@@ -592,9 +592,10 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
         """Remove ended stream keeper agent folders now and then every hour (TASK-611.5).
 
         Runs only while the stream keeper runs Direct Sessions and the startup reattach
-        loaded the hosted rows, so every row that still needs its folder is known and kept.
-        With Direct Sessions off, or another transport, the rows are not loaded, and the
-        folders stay (fail closed). A failure logs and the loop goes on.
+        read the stored hosted rows, so every row that still needs its folder is known and
+        kept. With Direct Sessions off, another transport, or a store that could not be
+        read, the rows are not known, and the folders stay (fail closed). A failure logs
+        and the loop goes on.
         """
         while True:
             try:
@@ -637,7 +638,8 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
             # under claustrum stays a visible error row (TASK-611.3).
             try:
                 await app.state.hosted.reattach_all(keeper, history_for=_hosted_history)
-                rows_loaded = True
+                # TASK-611.5: only a restore that read the store lists every session.
+                rows_loaded = app.state.hosted.rows_complete
             except HostedTransportError as exc:  # a hosted-engine refusal; bridges go on
                 logger.warning("hosted sessions not restored at startup: %s", exc)
         elif config.uses_claustrum:

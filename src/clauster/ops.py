@@ -493,7 +493,16 @@ def _check_hosted_transport(config: ClausterConfig) -> Check | None:
                 "sessions are refused on this host. Remove hosted.transport here to use "
                 "the Windows default (claustrum).",
             )
-        ignored = " (the claustrum section is ignored)" if config.claustrum.enabled else ""
+        # claustrum.enabled still decides while hosted.enabled is unset (TASK-611.5).
+        if not config.claustrum.enabled:
+            ignored = ""
+        elif config.hosted.enabled is None:
+            ignored = (
+                " (claustrum.enabled turns them on, and the rest of the claustrum section is "
+                "ignored. Use hosted.enabled instead.)"
+            )
+        else:
+            ignored = " (the claustrum section is ignored)"
         return Check(
             "hosted-transport",
             OK,

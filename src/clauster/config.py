@@ -1383,8 +1383,9 @@ class HostedConfig(BaseModel):
         "is not set, Clauster uses `stream-keeper` on Linux and macOS and `claustrum` on "
         "Windows. `stream-keeper` runs each agent under a Clauster stream keeper, a "
         "detached helper process that holds the agent's pipes and keeps its output in "
-        "files under `<state_dir>/stream-keeper/`. It needs no claustrum binary and "
-        "ignores the `claustrum` section. It needs Linux or macOS: on Windows, hosted "
+        "files under `<state_dir>/stream-keeper/`. It needs no claustrum binary and reads "
+        "no `claustrum` key except `claustrum.enabled`, which turns Direct Sessions on "
+        "while `hosted.enabled` is not set. It needs Linux or macOS: on Windows, hosted "
         "sessions are refused and `clauster doctor` reports a failure. `claustrum` uses "
         "the claustrum daemon. It is deprecated, and Clauster 2.0 removes it. Clauster "
         "uses one transport at a time. After a change, a session still running under the "
@@ -1716,7 +1717,8 @@ class ClausterConfig(BaseModel):
 
         True only when the channel is on and claustrum is the transport
         (:attr:`hosted_transport`). With the stream keeper selected, the ``claustrum``
-        section is ignored.
+        section is ignored, except ``claustrum.enabled`` while ``hosted.enabled`` is unset
+        (:attr:`hosted_enabled`).
         """
         return self.hosted_enabled and self.hosted_transport == "claustrum"
 
