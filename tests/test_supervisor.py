@@ -567,6 +567,7 @@ def test_live_worker_joined_onto_job(tmp_path: Path, monkeypatch):
     _write_job(jobs, "bd1cea2f", _state())
     roster = _roster(tmp_path, {"bd1cea2f": {"pid": 4242, "procStart": "770579"}})
     _fake_worker(monkeypatch, ticks=770579, create_time=1_007_705.79, btime=1_000_000.0)
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     [job] = supervisor.list_background_jobs(jobs, roster)
     assert job.worker_alive is True
     assert job.worker_pid == 4242
@@ -2665,6 +2666,7 @@ def test_live_worker_with_a_stale_done_state_is_live(tmp_path: Path, monkeypatch
     _write_job(jobs, "bd1cea2f", _state(state="done"))
     roster = _roster(tmp_path, {"bd1cea2f": {"pid": 4242, "procStart": "770579"}})
     _fake_worker(monkeypatch, ticks=770579, create_time=1_007_705.79, btime=1_000_000.0)
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     [job] = supervisor.list_background_jobs(jobs, roster)
     assert (job.worker_alive, job.worker_checked, job.live) == (True, True, True)
 
