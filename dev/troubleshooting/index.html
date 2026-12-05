@@ -3401,6 +3401,7 @@ error type), and <code>failed and was disabled</code>:</p>
 </code></pre></div>
 <h2 id="everything-looks-fine-but-the-session-never-responds">Everything looks fine but the session never responds<a class="headerlink" href="#everything-looks-fine-but-the-session-never-responds" title="Permanent link">&para;</a></h2>
 <h3 id="hosted-direct-session-cannot-connect-to-claustrum">Hosted / Direct Session: "cannot connect to claustrum"<a class="headerlink" href="#hosted-direct-session-cannot-connect-to-claustrum" title="Permanent link">&para;</a></h3>
+<p>This applies when <code>claustrum</code> is the selected transport.</p>
 <p><strong>What you see:</strong> a Direct Session fails with
 <code>cannot connect to claustrum at &lt;state_dir&gt;/claustrum/daemon.sock</code>, or the
 API returns <code>hosted channel unavailable: claustrum daemon not connected</code>.</p>
@@ -3415,8 +3416,7 @@ the last start attempt failed — including the commonest case, the binary not
 being found.</p>
 <p>Authenticate that request on a deploy with <code>auth.enabled</code> — an unauthenticated
 caller gets liveness only, with no <code>claustrum</code> block at all. The block is also
-absent when <code>claustrum.enabled</code> is false, and when <code>hosted.transport</code> is
-<code>stream-keeper</code>. See
+absent when Direct Sessions are off, and when the stream keeper is the transport. See
 <a href="../operations/#health-checks">Health checks</a> for what <code>/healthz</code> returns to whom.</p>
 <p><strong>Mechanism:</strong> <a href="../reference/config/#claustrum-hosted-live-view-channel-claustrumconfig"><code>claustrum</code> config
 reference</a>.</p>
@@ -3426,25 +3426,30 @@ reference</a>.</p>
 the claustrum daemon</code>. <code>clauster doctor</code> shows a <code>hosted-transport</code> failure.</p>
 <p><strong>Cause:</strong> <code>hosted.transport</code> is <code>stream-keeper</code>, and the stream keeper runs only
 on Linux and macOS. Clauster does not fall back to claustrum.</p>
-<p><strong>Fix:</strong> on Windows, set <code>hosted.transport: claustrum</code> and <code>claustrum.enabled:
-true</code> in <code>clauster.yml</code>, then restart Clauster.</p>
+<p><strong>Fix:</strong> on Windows, remove <code>hosted.transport</code> from <code>clauster.yml</code>, so that the
+Windows default (<code>claustrum</code>) applies, then restart Clauster. The <code>claustrum</code>
+transport needs the claustrum binary (<code>clauster deps install claustrum</code>). It is
+deprecated, and Clauster 2.0 removes it.</p>
 <h3 id="a-direct-session-shows-not-reattached-this-sessions-agent-runs-under">A Direct Session shows "not reattached: this session's agent runs under ..."<a class="headerlink" href="#a-direct-session-shows-not-reattached-this-sessions-agent-runs-under" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> after a restart, a Direct Session card shows the red <code>Error</code>
 badge with <code>not reattached: this session's agent runs under the claustrum daemon,
 which Clauster did not use for this restore</code>, or the same text with <code>the clauster
 stream keeper</code>.</p>
-<p><strong>Cause:</strong> the session was running or crashed when you changed <code>hosted.transport</code>. Clauster
+<p><strong>Cause:</strong> the session was running or crashed when the transport changed. The transport
+changes when you edit <code>hosted.transport</code>, and when you upgrade to a Clauster that uses
+the stream keeper by default (see <a href="../upgrading/">Upgrading</a>). Clauster
 uses one transport at a time, so it does not reattach a session of the other
 one. Its <code>claude</code> process can still run. So Clauster refuses Stop, Kill, Forget
 and Resume of the card, with text such as <code>cannot forget: the agent may still be
 running, and the claustrum daemon cannot be reached to end it</code>.</p>
-<p><strong>Fix:</strong> to end the agent, set <code>hosted.transport</code> back to its earlier value and
-restart Clauster. Then stop or resume the session, and change the transport
-again. A session of the other transport that you ended with Stop or Kill does
-not need this: Resume continues its conversation under the selected transport.
-If you switched to <code>claustrum</code> with <code>claustrum.enabled: false</code>, the hosted
-channel is off and Clauster shows no hosted sessions. A stream keeper agent then
-runs on with no card. Select <code>stream-keeper</code> again to see and end it.</p>
+<p><strong>Fix:</strong> to end the agent, set <code>hosted.transport</code> to the transport of the session
+(<code>claustrum</code> or <code>stream-keeper</code>) and restart Clauster. Then stop the session, set
+<code>hosted.transport</code> back, and restart Clauster again. A session
+of the other transport that you ended with Stop or Kill does not need this: Resume
+starts a new agent with <code>--resume</code> under the selected transport, and the
+conversation continues. If Direct Sessions are off (<code>hosted.enabled: false</code>),
+Clauster shows no hosted sessions. A stream keeper agent then runs on with no card.
+Turn Direct Sessions on again to see and end it.</p>
 <h3 id="claustrum-daemon-unavailable-at-startup">"claustrum daemon unavailable at startup"<a class="headerlink" href="#claustrum-daemon-unavailable-at-startup" title="Permanent link">&para;</a></h3>
 <p><strong>What you see</strong> (server log): <code>claustrum daemon unavailable at startup: ...</code>
 — Clauster keeps running, but Direct Sessions are unavailable. Related
@@ -3542,8 +3547,10 @@ claustrum daemon cannot be reached to end it</code> when Clauster cannot connect
 with <code>cannot forget: the old agent may still be running, and the daemon refused
 or did not answer the kill</code> when the daemon does not take the kill. A Stop or
 Kill of an <code>Error</code> row through the API refuses the same way, with <code>cannot stop</code>
-or <code>cannot kill</code>. With <code>claustrum.enabled: false</code> the text ends <code>no claustrum
-daemon is connected to end it</code>. After the daemon kill, Resume, Forget, Stop and
+or <code>cannot kill</code>. With claustrum selected and no daemon connected, the text ends
+<code>cannot be reached to end it (claustrum daemon not connected)</code>. With the stream
+keeper selected, it ends <code>(this session runs under the claustrum transport, but
+hosted.transport is stream-keeper)</code>. After the daemon kill, Resume, Forget, Stop and
 Kill also end the agent by its process id when Clauster has one, so an agent
 that outlived a daemon restart ends too.</p>
 <h3 id="a-direct-session-names-a-lost-permission-prompt">A Direct Session names a lost permission prompt<a class="headerlink" href="#a-direct-session-names-a-lost-permission-prompt" title="Permanent link">&para;</a></h3>
@@ -3695,7 +3702,7 @@ added, so read the prefix rather than expecting this page to enumerate them:</p>
   matter beyond the opt-in live-terminal view.</li>
 <li><strong><code>binary:&lt;name&gt;</code></strong> — a bundled companion binary managed by
   <code>clauster deps</code>. Today: <code>binary:claustrum</code> (Direct Session daemon, shown
-  when <code>claustrum.enabled</code> and <code>hosted.transport</code> is <code>claustrum</code>) and on Windows
+  when Direct Sessions are on and <code>claustrum</code> is the transport) and on Windows
   <code>binary:shawl</code> (service wrapper).
   A warn shows the <code>clauster deps install &lt;name&gt;</code> remedy. Presence is resolved
   the same way the daemon spawns, so a configured
@@ -3718,12 +3725,21 @@ added, so read the prefix rather than expecting this page to enumerate them:</p>
 warn, never fail: a missing optional piece leaves a feature dormant without
 flipping doctor's exit code. <code>clauster deps list</code> shows the same inventory
 with install state.</p>
-<p>One more row appears only when the hosted channel is on. <code>hosted-transport</code>
-names the transport that runs Direct Sessions. With <code>hosted.transport:
-stream-keeper</code> it reads <code>stream keeper: hosted sessions run without claustrum</code>,
-and doctor does not check for claustrum. On Windows that row is a failure,
-because the stream keeper needs Linux or macOS. See
-<a href="#direct-sessions-refused-on-windows-with-the-stream-keeper">Direct Sessions refused on Windows</a>.</p>
+<p>One more row appears only when Direct Sessions are on. <code>hosted-transport</code>
+names the transport that runs Direct Sessions. With the stream keeper it reads
+<code>stream keeper: hosted sessions run without claustrum</code>, and doctor does not check
+for claustrum. With <code>hosted.transport: stream-keeper</code> on Windows that row is a
+failure, because the stream keeper needs Linux or macOS. See
+<a href="#direct-sessions-refused-on-windows-with-the-stream-keeper">Direct Sessions refused on Windows</a>.
+With the Windows default, the row reads <code>claustrum daemon (the Windows default)</code>.</p>
+<p>A <code>claustrum-deprecated</code> warning appears when a <code>claustrum</code> key is in
+<code>clauster.yml</code>, when you set <code>hosted.transport: claustrum</code>, or when Direct
+Sessions run on claustrum. It names the keys.
+claustrum is deprecated, and Clauster 2.0 removes it. The same text is in the
+server log at startup. To clear the warning on Linux or macOS, replace
+<code>claustrum.enabled</code> with <code>hosted.enabled</code>, and remove the <code>claustrum</code> section and a
+<code>hosted.transport: claustrum</code>. Read <a href="../upgrading/">Upgrading</a> first, because a
+running claustrum session cannot be stopped after the switch.</p>
 <h2 id="still-stuck-filing-a-useful-issue">Still stuck — filing a useful issue<a class="headerlink" href="#still-stuck-filing-a-useful-issue" title="Permanent link">&para;</a></h2>
 <h3 id="what-to-attach">What to attach<a class="headerlink" href="#what-to-attach" title="Permanent link">&para;</a></h3>
 <ul>

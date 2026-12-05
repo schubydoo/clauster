@@ -1131,6 +1131,45 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#after-161-direct-sessions-run-on-the-stream-keeper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        After 1.6.1: Direct Sessions run on the stream keeper
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="After 1.6.1: Direct Sessions run on the stream keeper">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#end-running-claustrum-sessions-before-you-upgrade" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        End running claustrum sessions before you upgrade
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#replace-the-deprecated-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replace the deprecated keys
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#after-133-inherit-needs-allow_bypass_permissions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1498,6 +1537,45 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#after-161-direct-sessions-run-on-the-stream-keeper" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        After 1.6.1: Direct Sessions run on the stream keeper
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="After 1.6.1: Direct Sessions run on the stream keeper">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#end-running-claustrum-sessions-before-you-upgrade" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        End running claustrum sessions before you upgrade
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#replace-the-deprecated-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replace the deprecated keys
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#after-133-inherit-needs-allow_bypass_permissions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1700,6 +1778,74 @@ startup — clauster refuses to serve until the migration succeeds, so you never
 run a database migration by hand. (The separate <code>clauster migrate</code> command is a
 <em>legacy</em> helper that only upgrades an older flat-file <code>state.json</code>; on a 0.12+
 deployment it has nothing to do.)</p>
+<h2 id="after-161-direct-sessions-run-on-the-stream-keeper">After 1.6.1: Direct Sessions run on the stream keeper<a class="headerlink" href="#after-161-direct-sessions-run-on-the-stream-keeper" title="Permanent link">&para;</a></h2>
+<p>Direct Sessions (the <strong>Here in the browser</strong> launch choice) now have their own
+on/off switch, <code>hosted.enabled</code>. On Linux and macOS they now run on the stream
+keeper by default. A stream keeper is a detached Clauster helper process that holds
+the pipes of one <code>claude</code> process, so the session keeps running when Clauster
+restarts. The claustrum daemon is deprecated, and Clauster 2.0 removes it. On
+Windows nothing changes: no stream keeper runs there, so <code>claustrum</code> stays the
+default transport.</p>
+<p>The upgrade keeps Direct Sessions on or off as they were:</p>
+<table>
+<thead>
+<tr>
+<th>Your <code>clauster.yml</code></th>
+<th>After the upgrade</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>No <code>claustrum.enabled: true</code></td>
+<td>Direct Sessions stay off. Set <code>hosted.enabled: true</code> to turn them on.</td>
+</tr>
+<tr>
+<td><code>claustrum.enabled: true</code></td>
+<td>Direct Sessions stay on. On Linux and macOS they run on the stream keeper, so the claustrum daemon is no longer started. On Windows they stay on claustrum.</td>
+</tr>
+</tbody>
+</table>
+<p><code>hosted.transport</code> is new. It selects the transport, <code>stream-keeper</code> or
+<code>claustrum</code>. Selecting a transport does not turn Direct Sessions on. For that, set
+<code>hosted.enabled: true</code>.</p>
+<h3 id="end-running-claustrum-sessions-before-you-upgrade">End running claustrum sessions before you upgrade<a class="headerlink" href="#end-running-claustrum-sessions-before-you-upgrade" title="Permanent link">&para;</a></h3>
+<p>If Direct Sessions run on claustrum on Linux or macOS, do these steps before the
+upgrade. To keep Direct Sessions on claustrum instead, skip them, and add
+<code>hosted.transport: claustrum</code> to <code>clauster.yml</code> before you start the new version.</p>
+<ol>
+<li>In the dashboard of the old Clauster, click <strong>Stop</strong> on each running Direct
+   Session.</li>
+<li>Upgrade Clauster and restart it.</li>
+<li>To continue a session, click <strong>Resume</strong> on its card.</li>
+</ol>
+<p>A session that still runs under claustrum after the switch is not reattached. Its
+card shows the red <code>Error</code> badge with <code>not reattached: this session's agent runs
+under the claustrum daemon</code>. Clauster cannot stop, kill, forget or resume that
+card, because its <code>claude</code> process can still run under the daemon. To end it, set
+<code>hosted.transport: claustrum</code> in <code>clauster.yml</code>, restart Clauster, stop the
+session, then remove the key and restart again.</p>
+<p>A stopped claustrum session comes back through <code>--resume</code> on the stream keeper,
+not through a reattach. Resume starts a new <code>claude</code> process with <code>--resume</code> and
+the session id of the old one, so the conversation continues. The old process and
+its live output are not taken over.</p>
+<h3 id="replace-the-deprecated-keys">Replace the deprecated keys<a class="headerlink" href="#replace-the-deprecated-keys" title="Permanent link">&para;</a></h3>
+<p>When a <code>claustrum</code> key is set, or when <code>claustrum</code> is the selected transport,
+Clauster logs <code>config: claustrum is deprecated</code> at startup, and <code>clauster doctor</code>
+shows a <code>claustrum-deprecated</code> warning. On Windows the warning stays while Direct
+Sessions run on claustrum, because no other transport runs there. On Linux and
+macOS, replace the keys after your sessions moved to the stream keeper:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nt">hosted</span><span class="p">:</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">      </span><span class="c1"># replaces claustrum.enabled: true</span>
+</code></pre></div>
+<p>Then remove the <code>claustrum</code> section and a <code>hosted.transport: claustrum</code> line. You can
+also remove the claustrum binary with <code>clauster deps uninstall claustrum</code>.</p>
+<p>The stream keeper keeps the output of each session under
+<code>&lt;state_dir&gt;/stream-keeper/</code>, without redaction. While Direct Sessions run on the
+stream keeper, Clauster removes the folder of a session that you forgot or resumed,
+once nothing wrote to it for <code>logs.retention_max_age_days</code> days (30 by default, <code>0</code>
+keeps every folder). For the
+details, see the <a href="../reference/config/#hosted-hosted-channel-switch-and-transport-hostedconfig"><code>hosted</code> configuration
+reference</a>.</p>
 <h2 id="after-133-inherit-needs-allow_bypass_permissions">After 1.3.3: <code>inherit</code> needs <code>allow_bypass_permissions</code><a class="headerlink" href="#after-133-inherit-needs-allow_bypass_permissions" title="Permanent link">&para;</a></h2>
 <p>The <code>inherit</code> permission mode (<strong>No forced mode</strong>) passes no <code>--permission-mode</code>
 flag, so a <code>permissions.defaultMode: bypassPermissions</code> in user or managed settings
@@ -1742,7 +1888,7 @@ before. If you keyed bridges by <code>id</code> and assumed it was the project n
 <p><code>session_status</code> still accepts a <strong>project name</strong> for a bridge when that project
 runs exactly one. When it runs several, the name no longer identifies a single
 session, so instead of returning whichever bridge was registered first you get:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p">{</span><span class="nt">"found"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"myproject"</span><span class="p">,</span><span class="w"> </span><span class="nt">"ambiguous"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"&lt;bridge id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="s2">"&lt;bridge id&gt;"</span><span class="p">]}</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="p">{</span><span class="nt">"found"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"myproject"</span><span class="p">,</span><span class="w"> </span><span class="nt">"ambiguous"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"&lt;bridge id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="s2">"&lt;bridge id&gt;"</span><span class="p">]}</span>
 </code></pre></div>
 <p>Retry with one of the returned ids. <code>stop_session</code> / <code>resume_session</code> accept either
 form, so they keep working — but note a project name that matches several bridges
@@ -1759,8 +1905,8 @@ and unauthenticated, so understating its capability — a banner/help that said
 relevant misstatement this closes (#1010).</p>
 <p>If an MCP client relied on driving the bridge lifecycle through <code>clauster mcp</code>,
 re-enable it explicitly:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nt">mcp</span><span class="p">:</span>
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span><span class="nt">allow_writes</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nt">mcp</span><span class="p">:</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="nt">allow_writes</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </code></pre></div>
 <p>Like the <code>config_write</code> / <code>login_shepherd</code> gates, <code>mcp.allow_writes</code> is
 file/CLI-managed only (<strong>not</strong> web-editable). The read tools are unchanged.</p>
@@ -1794,8 +1940,8 @@ address you browse, is what decides:</p>
 </ul>
 <p>In the second and third cases your own buttons and live views are refused until you
 list the address you actually browse to:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nt">auth</span><span class="p">:</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span><span class="nt">allowed_origins</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"http://localhost:9000"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># the address you type into the browser</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nt">auth</span><span class="p">:</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="nt">allowed_origins</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"http://localhost:9000"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># the address you type into the browser</span>
 </code></pre></div>
 <p>Use the address <strong>as it appears in your browser's URL bar</strong> — scheme, host, and port — not
 clauster's internal bind address. It fails loudly, never silently: a refused action, or a
@@ -1916,12 +2062,12 @@ then restart however you run it — systemd unit, supervisor, container, termina
 </tbody>
 </table>
 <h2 id="pypi-install">PyPI install<a class="headerlink" href="#pypi-install" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span>clauster<span class="w">      </span><span class="c1"># or: uv pip install -U clauster</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="c1"># then restart however you run it (systemd unit, supervisor, terminal, …)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>pip<span class="w"> </span>install<span class="w"> </span>-U<span class="w"> </span>clauster<span class="w">      </span><span class="c1"># or: uv pip install -U clauster</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="c1"># then restart however you run it (systemd unit, supervisor, terminal, …)</span>
 </code></pre></div>
 <h2 id="docker-ghcr">Docker / GHCR<a class="headerlink" href="#docker-ghcr" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/schubydoo/clauster:latest<span class="w">   </span><span class="c1"># or a pinned :vX.Y.Z tag</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>docker<span class="w"> </span>compose<span class="w"> </span>up<span class="w"> </span>-d<span class="w">                              </span><span class="c1"># recreate the container</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>docker<span class="w"> </span>pull<span class="w"> </span>ghcr.io/schubydoo/clauster:latest<span class="w">   </span><span class="c1"># or a pinned :vX.Y.Z tag</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>docker<span class="w"> </span>compose<span class="w"> </span>up<span class="w"> </span>-d<span class="w">                              </span><span class="c1"># recreate the container</span>
 </code></pre></div>
 <p>Your <code>state_dir</code> and config must be on a mounted volume so they survive the
 container swap (see the README's Docker section and <code>clauster.yml.example</code>).</p>
@@ -1930,12 +2076,12 @@ container swap (see the README's Docker section and <code>clauster.yml.example</
 local development), a <code>git pull</code> + restart is all it takes — no reinstall unless
 dependencies changed. (Production/dogfood deploys should follow the PyPI install
 path above, not an editable checkout.)</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">cd</span><span class="w"> </span>/path/to/clauster
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>git<span class="w"> </span>fetch<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>git<span class="w"> </span>checkout<span class="w"> </span>main<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>git<span class="w"> </span>pull<span class="w">          </span><span class="c1"># pull the new code</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>uv<span class="w"> </span>sync<span class="w"> </span>--extra<span class="w"> </span>dev<span class="w">   </span><span class="c1"># ONLY if pyproject/uv.lock changed (deps); otherwise skip</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="c1"># clauster migrate -c /path/to/clauster.yml   # SKIP on 0.12+: the DB migrates automatically.</span>
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="c1">#                                              # Run ONLY to fold in a pre-0.12 flat-file state.json.</span>
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>clauster<span class="w">                     </span><span class="c1"># picks up the new code</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nb">cd</span><span class="w"> </span>/path/to/clauster
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>git<span class="w"> </span>fetch<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>git<span class="w"> </span>checkout<span class="w"> </span>main<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>git<span class="w"> </span>pull<span class="w">          </span><span class="c1"># pull the new code</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>uv<span class="w"> </span>sync<span class="w"> </span>--extra<span class="w"> </span>dev<span class="w">   </span><span class="c1"># ONLY if pyproject/uv.lock changed (deps); otherwise skip</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="c1"># clauster migrate -c /path/to/clauster.yml   # SKIP on 0.12+: the DB migrates automatically.</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="c1">#                                              # Run ONLY to fold in a pre-0.12 flat-file state.json.</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>clauster<span class="w">                     </span><span class="c1"># picks up the new code</span>
 </code></pre></div>
 <p><code>clauster doctor</code> will tell you whether the checkout is behind <code>origin</code> (its
 <code>version</code> check compares HEAD against the last-fetched upstream). It does <strong>not</strong>

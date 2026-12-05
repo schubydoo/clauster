@@ -1489,8 +1489,9 @@ coordinate disclosure and credit you, if you'd like.</p>
 fixes.</p>
 <h2 id="scope-threat-model">Scope &amp; threat model<a class="headerlink" href="#scope-threat-model" title="Permanent link">&para;</a></h2>
 <p>Clauster spawns and manages <code>claude</code> bridges and agent sessions (the standard
-and pty <code>remote-control</code> bridges, <code>claude --bg</code> background agents, and the hosted
-claustrum channel) on the host it runs on — it is <strong>trusted, host-local
+and pty <code>remote-control</code> bridges, <code>claude --bg</code> background agents, and Direct
+Sessions on the stream keeper or the deprecated claustrum daemon) on the host
+it runs on — it is <strong>trusted, host-local
 infrastructure</strong>, not a multi-tenant service. Key considerations:</p>
 <ul>
 <li>Loopback-only by default; binding to a network interface requires auth

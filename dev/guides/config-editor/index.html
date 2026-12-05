@@ -1856,8 +1856,8 @@ distinct surfaces, opened from buttons in the dashboard header:</p>
 the single home for key-by-key detail.</p>
 <h2 id="editing-clausteryml">Editing <code>clauster.yml</code><a class="headerlink" href="#editing-clausteryml" title="Permanent link">&para;</a></h2>
 <p>The pencil button opens the <strong>Configuration</strong> modal. Fields are grouped into
-sections — General, Claude, Instance defaults, Direct Session (live-view),
-Logs, Reaper, Usage, Metrics, Observability, Notifications — with jump chips
+sections — General, Claude, Instance defaults, Direct Sessions, claustrum
+(deprecated), Logs, Reaper, Usage, Metrics, Observability, Notifications — with jump chips
 at the top and a search box that filters by label, key, or description. Each
 field renders as a typed control (toggle, bounded number, text, or a select
 with human-readable option labels), with its raw YAML key shown as subtext so
@@ -1872,7 +1872,7 @@ re-validation. That covers <strong>exclusive</strong> bounds too: a timeout that
 <em>greater than</em> zero, not <em>at least</em> zero, is refused at zero — something
 <code>min="0"</code> alone cannot express.</p>
 <p>A switch whose feature needs an <strong>optional dependency</strong> that isn't installed
-(Direct Sessions → the <code>claustrum</code> binary, notifications → <code>apprise</code>, the live
+(the deprecated <code>claustrum.enabled</code> → the <code>claustrum</code> binary, notifications → <code>apprise</code>, the live
 terminal view → <code>pyte</code>) can't be turned on and shows a "Requires … — run
 <code>clauster deps install …</code>" note, so you're told what a feature needs at the
 moment you'd enable it rather than discovering it dormant later. Availability is
@@ -1904,6 +1904,10 @@ switch.</p>
 <tr>
 <td><code>instance_defaults</code></td>
 <td><code>spawn_mode</code>, <code>permission_mode</code>, <code>verbose</code>, <code>allow_force_restart</code>, <code>session_name_prefix</code>, <code>capacity</code>, <code>max_bridges</code></td>
+</tr>
+<tr>
+<td><code>hosted</code></td>
+<td><code>enabled</code></td>
 </tr>
 <tr>
 <td><code>claustrum</code></td>

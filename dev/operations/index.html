@@ -1906,7 +1906,7 @@ body is returned:</p>
 </tr>
 <tr>
 <td><code>claustrum</code></td>
-<td>Present only when the hosted channel is enabled — the daemon's health (<code>{enabled, running, …}</code>).</td>
+<td>Present only when Direct Sessions are on with the <code>claustrum</code> transport: the daemon's health (<code>{enabled, running, …}</code>).</td>
 </tr>
 </tbody>
 </table>
@@ -2156,12 +2156,12 @@ runner state:</p>
 <tr>
 <td><code>clauster_hosted_sessions</code></td>
 <td>gauge</td>
-<td>Live hosted (claustrum) sessions. Emitted only when <code>claustrum.enabled</code>; absent otherwise.</td>
+<td>Live Direct Sessions (hosted sessions) on either transport. Always emitted: <code>0</code> when Direct Sessions are off.</td>
 </tr>
 <tr>
 <td><code>clauster_claustrum_up</code></td>
 <td>gauge</td>
-<td><code>1</code> if the claustrum daemon is connected, else <code>0</code>. Emitted only when <code>claustrum.enabled</code>; absent otherwise.</td>
+<td><code>1</code> if the claustrum daemon is connected, else <code>0</code>. Emitted only when Direct Sessions are on with the <code>claustrum</code> transport; absent otherwise.</td>
 </tr>
 </tbody>
 </table>

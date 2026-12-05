@@ -1440,7 +1440,13 @@ Bracketed numbers point at the <a href="#notes">notes</a> below.</p>
 <td style="text-align: center;">✓ [2] [3]</td>
 </tr>
 <tr>
-<td>Hosted channel (claustrum)</td>
+<td>Direct Sessions on the stream keeper (the default on Linux and macOS)</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✗ [13]</td>
+</tr>
+<tr>
+<td>Direct Sessions on claustrum (deprecated)</td>
 <td style="text-align: center;">✓</td>
 <td style="text-align: center;">✓</td>
 <td style="text-align: center;">✓ [4]</td>
@@ -1579,6 +1585,11 @@ Bracketed numbers point at the <a href="#notes">notes</a> below.</p>
     when an installed unit is set that way); <code>KillMode</code> is a systemd concept,
     so this applies on Linux only — launchd and the Windows service have no
     equivalent.</li>
+<li>The stream keeper uses a FIFO and POSIX process groups, so it does not run
+    on Windows. There, <code>hosted.transport</code> defaults to <code>claustrum</code>. If you set
+    <code>hosted.transport: stream-keeper</code> on Windows and Direct Sessions are on,
+    Clauster refuses Direct Sessions and <code>clauster doctor</code> fails the
+    <code>hosted-transport</code> check. It does not fall back to claustrum.</li>
 </ol>
 
 

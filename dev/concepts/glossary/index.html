@@ -1498,12 +1498,17 @@ where a term is defined there, the definition below matches it.</p>
 </tr>
 <tr>
 <td><strong>Direct Session</strong> (channel <code>hosted</code> — a separate axis, not a third launch mode)</td>
-<td>An experimental third way to run Claude: Clauster drives <code>claude</code> itself through the claustrum daemon and renders the conversation in its own dashboard panel. Local live-view only — never attachable from claude.ai.</td>
+<td>An experimental third way to run Claude: Clauster drives <code>claude</code> itself through a stream keeper (or the deprecated claustrum daemon) and renders the conversation in its own dashboard panel. Off until <code>hosted.enabled: true</code>. Local live-view only — never attachable from claude.ai.</td>
 <td>The <strong>Here in the browser</strong> launch choice; <a href="../../architecture/#session-modes-canonical-vocabulary">session modes</a>.</td>
 </tr>
 <tr>
+<td><strong>Stream keeper</strong></td>
+<td>A detached helper process that Clauster starts for each Direct Session. It holds the pipes of its <code>claude</code> process and writes the output to files under <code>&lt;state_dir&gt;/stream-keeper/</code>, so the session keeps running across a Clauster restart. The default Direct Session transport on Linux and macOS.</td>
+<td><a href="../../reference/config/#hosted-hosted-channel-switch-and-transport-hostedconfig">Configuration</a>.</td>
+</tr>
+<tr>
 <td><strong>claustrum</strong></td>
-<td>A separate helper daemon (not a typo of "clauster") that carries Direct Sessions. One per deployment, started automatically when <code>claustrum.enabled</code> is set; it keeps running across Clauster restarts.</td>
+<td>A separate helper daemon (not a typo of "clauster") that carries Direct Sessions. Deprecated: Clauster 2.0 removes it. One per deployment, started when Direct Sessions are on with the <code>claustrum</code> transport (the default on Windows). It keeps running across Clauster restarts.</td>
 <td><a href="../../reference/config/">Configuration</a>.</td>
 </tr>
 <tr>
