@@ -255,6 +255,20 @@ class HostedStateStore:
             _log.warning("hosted-state load failed, degrading to empty: %s", exc)
             return {}
 
+    def load_strict(self) -> dict[str, dict]:
+        """Like :meth:`load`, but raise :class:`OSError` on a DB error instead of ``{}``.
+
+        For the startup restore (TASK-611.5): an empty map from a failed read looks like
+        a store with no rows, and stream keeper retention must not act on that.
+        ``OSError`` mirrors :meth:`StateStore.load_strict`.
+        """
+        try:
+            with self._sessions() as session:
+                rows = session.execute(select(HostedSession)).scalars().all()
+                return {row.process_id: _present(row, _HOSTED_FIELDS) for row in rows}
+        except SQLAlchemyError as exc:
+            raise OSError(f"hosted-state load failed: {exc}") from exc
+
     def save(self, records: dict[str, dict]) -> None:
         """Replace the ``hosted_sessions`` map with ``records`` (full upsert + prune)."""
         try:

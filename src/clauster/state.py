@@ -60,6 +60,10 @@ class KeyedStore(Protocol):
         """Return the persisted ``{key: {fields}}`` map (``{}`` if unreadable)."""
         ...
 
+    def load_strict(self) -> dict[str, dict]:
+        """Like :meth:`load`, but raise instead of degrading an unreadable store to ``{}``."""
+        ...
+
     def save(self, records: dict[str, dict]) -> None:
         """Persist the full ``{key: {fields}}`` map (a replace, not a merge)."""
         ...

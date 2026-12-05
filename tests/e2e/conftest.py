@@ -270,16 +270,17 @@ def reaper_server(tmp_path_factory: pytest.TempPathFactory, projects_tree: Path)
 def hosted_server(tmp_path_factory: pytest.TempPathFactory, projects_tree: Path) -> Iterator[str]:
     """A loopback clauster whose hosted channel runs on the stream keeper (TASK-611.4).
 
-    ``hosted.transport: stream-keeper`` renders the hosted rows and their View panel with
-    claustrum not installed: the ``claustrum`` section names a binary that does not exist,
-    and Clauster ignores that section while the keeper is selected, so no daemon is
+    ``hosted.enabled: true`` with ``hosted.transport: stream-keeper`` renders the hosted rows
+    and their View panel with claustrum not installed: the ``claustrum`` section names a
+    binary that does not exist, and Clauster ignores that section while the keeper is
+    selected, so no daemon is
     started or needed. No session is spawned, so ``/ws/hosted/<id>`` closes every socket
     as unknown. The tests stub the ``/api/hosted`` poll in the page to drive the snapshot
     rows.
     """
     tmp = tmp_path_factory.mktemp("e2e-hosted")
     missing = (tmp / "no-claustrum").as_posix()
-    transport = "hosted:\n  transport: stream-keeper\n"
+    transport = "hosted:\n  enabled: true\n  transport: stream-keeper\n"
     extra = f"{transport}claustrum:\n  enabled: true\n  binary: {missing}\n"
     for server in _start_server(tmp, projects_tree, extra=extra):
         yield server.url
@@ -334,6 +335,7 @@ def orphan_hosted_server(
         )
         fake = FIXTURES / "fake_claustrum_bin.py"
         extra = (
+            "hosted:\n  transport: claustrum\n"  # the fake daemon is a claustrum one
             f"claustrum:\n  enabled: true\n  binary: {fake.as_posix()}\n"
             f"  socket_path: {(sock_dir / 'd.sock').as_posix()}\n"
         )

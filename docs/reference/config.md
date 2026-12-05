@@ -265,10 +265,10 @@ path.
 | --- | --- | --- | --- |
 | `bridge_log_max_size_mb` | int | `10` | Rotation size of a running bridge's debug log, in MB (≥1). When the log `<stem>.log` passes it, Clauster copies it to `<stem>.1.log` and cuts the live log back to its first 256 KiB of lines (the startup lines that name the session) plus a note. Checked on each poll, so the log can pass the size by one poll interval of output. A line the bridge writes during the copy can be lost. With `redact_session_url: true` the private `.raw.log` is rotated, so the copies are verbatim `0600` `<stem>.raw.<n>.log` files. |
 | `keep_rotated` | int | `5` | Number of rotated copies of a bridge debug log to keep (≥0). Copy `.1.log` is the newest. A rotation deletes copies above this number. `0` keeps no copies: a rotation only cuts the live log. |
-| `stderr_log_max_size_mb` | int | `1` | Size cap of a running standard bridge's `.stderr.log` (its stdout and stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of lines and adds a note. Applies only to a file that starts with the Clauster header line. With `hosted.transport: stream-keeper`, it is also the size of the output that each stream keeper keeps for its agent, in two log segments. |
+| `stderr_log_max_size_mb` | int | `1` | Size cap of a running standard bridge's `.stderr.log` (its stdout and stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so on each poll Clauster cuts a larger file back to its first 64 KiB of lines and adds a note. Applies only to a file that starts with the Clauster header line. When Direct Sessions run on the stream keeper, it is also the size of the output that each stream keeper keeps for its agent, in two log segments. |
 | `redact_session_url` | bool | `false` | `false` = hybrid: the bridge debug log is verbatim on disk, redacted only over the WebSocket. `true` also redacts the on-disk bridge debug log — the bridge writes a private `0600` raw copy (which Clauster still parses for readiness + the deep link) and the public log becomes a redacted mirror of it. Scope is the bridge log only: the pty keeper sidecar and `state.json` still record session/environment ids as operational state, protected by `state_dir` permissions. |
 | `strip_ansi_in_stream` | bool | `true` | Strip ANSI escape sequences from the streamed log. Turning this off keeps a line's colour only when that line is provably as redacted with the escapes as without them; otherwise the stripped form is streamed instead, so colour is never kept at the cost of a leak. |
-| `retention_max_age_days` | int | `30` | Delete a spawn's bridge-log set once its newest file is older than this many days (`0` = keep forever). Bounds unbounded disk growth and at-rest retention of session logs (which by default include the session URL). Pruned on each spawn. All three `retention_*` limits skip the files that the `claude` CLI writes in the logs folder: the `bridge-transcript-<id>.jsonl` session transcripts, the debug logs of the bridge's session processes (`<stem>-<session id>.log`, or `<stem>.raw-<session id>.log` with redaction on), their copies, and the `latest` link. Clauster never deletes them, so you manage them yourself (see the operations guide). |
+| `retention_max_age_days` | int | `30` | Delete a spawn's bridge-log set once its newest file is older than this many days (`0` = keep forever). Bounds unbounded disk growth and at-rest retention of session logs (which by default include the session URL). Pruned on each spawn. All three `retention_*` limits skip the files that the `claude` CLI writes in the logs folder: the `bridge-transcript-<id>.jsonl` session transcripts, the debug logs of the bridge's session processes (`<stem>-<session id>.log`, or `<stem>.raw-<session id>.log` with redaction on), their copies, and the `latest` link. Clauster never deletes them, so you manage them yourself (see the operations guide). The same age applies to the agent folders of Direct Sessions under `<state_dir>/stream-keeper/` (Linux and macOS). These folders hold the unredacted output of the agent. While Direct Sessions run on the stream keeper, Clauster removes a folder that nothing wrote to for this many days, at startup and then every hour, once the agent and its keeper both no longer run. It keeps the folder of every session that is still in the dashboard list, so a folder goes only after you forget or resume its session. It also keeps the folder of an agent or keeper that it cannot prove ended, and of an agent whose state it cannot read. With Direct Sessions off, or on claustrum, or when the startup restore of Direct Sessions fails, the folders stay. |
 | `retention_max_files` | int | `0` | Keep at most this many of the most recent bridge-log sets, deleting the oldest beyond it (`0` = unlimited). A 'set' is one spawn's `.log` + its `.raw.log` / `.stderr.log` / `.keeper.json` siblings and its rotated copies. Every other file in the logs folder counts as a set of its own, except the files that the `claude` CLI writes there: they never count and are never deleted. |
 | `retention_max_total_mb` | int | `0` | Cap the total size of the bridge-logs directory in MB, deleting the oldest sets until under the cap (`0` = unlimited). The files that the `claude` CLI writes there do not count toward the cap and are never deleted. |
 <!-- END GEN: logs -->
@@ -550,31 +550,64 @@ reuse the bridge shape — see [Public API → Lifecycle webhooks](../public-api
 for each body. Sensitive fields are redacted and credential-bearing values (the
 clone URL, the raw session id, the permission-prompt body) are never sent.
 
-## `hosted` — hosted channel transport (`HostedConfig`)
+## `hosted` — hosted channel switch and transport (`HostedConfig`)
 
-The `hosted` section selects the transport that runs hosted sessions (Direct
-Sessions). A hosted session is a headless `claude` that you watch and drive in the
-browser. The default, `claustrum`, uses the claustrum daemon in the next section.
-`stream-keeper` runs each agent under a Clauster stream keeper instead. A stream
-keeper is a detached helper process that holds the agent's pipes and writes its
-output to files, so the agent keeps running when Clauster restarts. Clauster then
-reads the files again and continues the live view.
+The `hosted` section turns hosted sessions (Direct Sessions) on and selects the
+transport that runs them. A hosted session is a headless `claude` that you watch and
+drive in the browser. Direct Sessions are off by default. Set `hosted.enabled: true`
+to turn them on.
 
-The stream keeper needs Linux or macOS. It needs no extra binary and no daemon. Each
-agent gets a directory under `<state_dir>/stream-keeper/` (mode `0700`, files `0600`).
-The output logs in it use the `logs.stderr_log_max_size_mb` size cap. Output is
-redacted before it reaches the browser, but the files on disk hold the agent's output
-as it wrote it.
+The default transport on Linux and macOS is `stream-keeper`. It runs each agent under
+a Clauster stream keeper. A stream keeper is a detached helper process that holds the
+agent's pipes and writes its output to files, so the agent keeps running when Clauster
+restarts. Clauster then reads the files again and continues the live view. The
+default transport on Windows is `claustrum`, the daemon in the next section, because
+no stream keeper runs on Windows. The `claustrum` transport is deprecated, and
+Clauster 2.0 removes it.
+
+The stream keeper needs no extra binary and no daemon. Each agent gets a directory
+under `<state_dir>/stream-keeper/` (mode `0700`, files `0600`). The output logs in it
+use the `logs.stderr_log_max_size_mb` size cap. Output is redacted before it reaches
+the browser, but the files on disk hold the agent's output as it wrote it. While
+Direct Sessions run on the stream keeper, Clauster removes the directory of an ended
+agent that nothing wrote to for more than `logs.retention_max_age_days` days (30 by
+default, `0` keeps every directory). It keeps the directory of every session that is
+still in the dashboard list, so a directory goes only after you forget or resume its
+session. It also keeps the directory of an agent or keeper that it cannot prove
+ended, and a directory whose state it cannot read. With Direct Sessions off, or when
+the startup restore of Direct Sessions fails, the directories stay.
+
+Clauster reads the two keys of this section and `claustrum.enabled` as follows:
+
+| `hosted.enabled` | `claustrum.enabled` | Direct Sessions |
+| --- | --- | --- |
+| not set | not set or `false` | off |
+| not set | `true` | on (an older configuration keeps its state) |
+| `true` | any value | on |
+| `false` | any value | off |
+
+| `hosted.transport` | Transport on Linux and macOS | Transport on Windows |
+| --- | --- | --- |
+| not set | `stream-keeper` | `claustrum` |
+| `stream-keeper` | `stream-keeper` | `stream-keeper`, refused (no fallback) |
+| `claustrum` | `claustrum` (deprecated) | `claustrum` (deprecated) |
+
+The transport never turns Direct Sessions on. When a `claustrum` key is set, when
+you set `hosted.transport: claustrum`, or when Direct Sessions run on claustrum,
+Clauster logs a deprecation warning at startup
+and `clauster doctor` shows a `claustrum-deprecated` warning. Before you change the
+transport, read [Upgrading](../upgrading.md).
 
 <!-- BEGIN GEN: hosted -->
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `transport` | `claustrum` \| `stream-keeper` | `claustrum` | The transport that runs hosted (Direct Session) agents. `claustrum` (default) uses the claustrum daemon, and the hosted channel is on only when `claustrum.enabled` is true. `stream-keeper` runs each agent under a Clauster stream keeper, a detached helper process that holds the agent's pipes and keeps its output in files under `<state_dir>/stream-keeper/`. It turns the hosted channel on without claustrum and ignores the `claustrum` section. `stream-keeper` needs Linux or macOS: on Windows, hosted sessions are refused and `clauster doctor` reports a failure. Clauster uses one transport at a time. After a change, a session still running under the other transport shows as an error and is not reattached. To end its agent, select that transport again. If the hosted channel is off (`claustrum` with `claustrum.enabled` false), Clauster shows no hosted sessions, and a stream keeper agent runs on until you select `stream-keeper` again. Restart Clauster for a change to take effect. |
+| `enabled` | bool \| null | `null` | Turns Direct Sessions (the hosted channel) on or off. Off by default. If this key is not set, Clauster reads the deprecated `claustrum.enabled` instead, so a configuration that turned Direct Sessions on with `claustrum.enabled: true` keeps them on. When this key is set, Clauster ignores `claustrum.enabled`. Selecting a transport with `hosted.transport` does not turn Direct Sessions on. Restart Clauster for a change to take effect. |
+| `transport` | `claustrum` \| `stream-keeper` \| null | `null` | The transport that runs hosted (Direct Session) agents. If this key is not set, Clauster uses `stream-keeper` on Linux and macOS and `claustrum` on Windows. `stream-keeper` runs each agent under a Clauster stream keeper, a detached helper process that holds the agent's pipes and keeps its output in files under `<state_dir>/stream-keeper/`. It needs no claustrum binary and reads no `claustrum` key except `claustrum.enabled`, which turns Direct Sessions on while `hosted.enabled` is not set. It needs Linux or macOS: on Windows, hosted sessions are refused and `clauster doctor` reports a failure. `claustrum` uses the claustrum daemon. It is deprecated, and Clauster 2.0 removes it. Clauster uses one transport at a time. After a change, a session still running under the other transport shows as an error and is not reattached, stopped or forgotten. To end its agent, select that transport again. If Direct Sessions are off (`hosted.enabled`), Clauster shows no hosted sessions, and a stream keeper agent runs on until you turn them on again. Restart Clauster for a change to take effect. |
 <!-- END GEN: hosted -->
 
 ```yaml
 hosted:
-  transport: stream-keeper
+  enabled: true
 ```
 
 !!! warning "One transport at a time"
@@ -585,15 +618,21 @@ hosted:
     transport again and restart Clauster. A session of the other transport that you
     ended with Stop or Kill can still resume: its conversation continues under the
     selected transport. A session of the other transport that crashed also shows as
-    an error row until you select its transport again. If the hosted channel is off
-    (`claustrum` with `claustrum.enabled: false`), Clauster shows no hosted sessions,
-    and a stream keeper agent runs on until you select `stream-keeper` again. On Windows, `stream-keeper` refuses every hosted session, and
+    an error row until you select its transport again. If Direct Sessions are off
+    (`hosted.enabled`), Clauster shows no hosted sessions, and a stream keeper agent
+    runs on until you turn them on again. On Windows, an explicit
+    `hosted.transport: stream-keeper` refuses every hosted session, and
     `clauster doctor` reports a `hosted-transport` failure. Clauster does not fall
     back to claustrum.
 
 ## `claustrum` — hosted live-view channel (`ClaustrumConfig`)
 
-**Experimental / in development.** Off by default. When `enabled`, Clauster
+**Deprecated.** Clauster 2.0 removes claustrum. On Linux and macOS, use the stream
+keeper (`hosted.transport`) instead. Clauster reads this section only when `claustrum`
+is the selected `hosted.transport`, except `enabled`, which turns Direct Sessions on
+while `hosted.enabled` is not set.
+
+Off by default. When Direct Sessions are on with the `claustrum` transport, Clauster
 connect-or-spawns a single `claustrum` daemon per deployment (the maintainer's Go
 `claude-ssh` reimplementation) at startup and surfaces its health under
 `/healthz`. The daemon self-daemonizes, so it survives a Clauster restart and
@@ -617,7 +656,7 @@ whether it is installed; `clauster deps uninstall claustrum` removes it.
 <!-- BEGIN GEN: claustrum -->
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `enabled` | bool | `false` | Master switch for the claustrum hosted channel. When true, Clauster connect-or-spawns the daemon at startup. |
+| `enabled` | bool | `false` | Deprecated: use `hosted.enabled`. Turns Direct Sessions on, but only when `hosted.enabled` is not set. With `claustrum` as the selected `hosted.transport`, Clauster then connect-or-spawns the daemon at startup. |
 | `binary` | str | `claustrum` | The `claustrum` binary name or path (resolved to an absolute path before spawning). |
 | `socket_path` | str \| null | `null` | Path to the daemon's AF_UNIX socket. Defaults to `<state_dir>/claustrum/daemon.sock`. |
 | `spawn_timeout_seconds` | float | `10.0` | How long (>0) to wait for a freshly spawned daemon to detach and accept its first connection before giving up. |
@@ -626,8 +665,10 @@ whether it is installed; `clauster deps uninstall claustrum` removes it.
 <!-- END GEN: claustrum -->
 
 ```yaml
-claustrum:
+hosted:
   enabled: true
+  transport: claustrum
+claustrum:
   binary: claustrum
 ```
 

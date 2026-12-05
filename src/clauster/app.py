@@ -47,7 +47,7 @@ from .engine import ClausterEngine
 from .hosted import HostedManager
 from .hosted_channel import HostedChannel
 from .hosted_transport import STREAM_KEEPER_KIND, HostedTransportError
-from .keeper_transport import KeeperTransport
+from .keeper_transport import KeeperTransport, prune_ended_agents
 from .models import (
     RemoteControlInstance,
 )
@@ -452,6 +452,10 @@ class _ForwardedClientLogMiddleware:
             logging_config.forwarded_client.reset(token)
 
 
+# How often the stream keeper retention looks for agent folders to remove (TASK-611.5). An
+# ended agent's folder goes within this long after it passes `logs.retention_max_age_days`.
+_KEEPER_RETENTION_INTERVAL = 3600.0
+
 # Most a hosted session's transcript rehydration (#1045) will READ off disk. A live
 # session's JSONL grows without bound and the rehydration runs inside the startup
 # lifespan, so an unbounded parse could exhaust memory before the app serves anything.
@@ -460,28 +464,37 @@ class _ForwardedClientLogMiddleware:
 _HOSTED_HISTORY_MAX_BYTES = 4 * 1024 * 1024
 
 
+def _keeper_root(config: ClausterConfig) -> Path:
+    """Return the root of the stream keeper agent folders: ``<state_dir>/stream-keeper``."""
+    return Path(config.state_dir).expanduser() / "stream-keeper"
+
+
 def _build_hosted_channel(config: ClausterConfig, app: FastAPI) -> HostedChannel:
     """Build the app's hosted channel and, when selected, its one stream keeper transport.
 
     One :class:`KeeperTransport` per state root (TASK-611.4): its write order and its single
     follower per agent hold only within one instance. On Windows the constructor refuses;
     the channel then keeps the reason, and a hosted spawn answers 503 with it (fail closed,
-    no fallback to claustrum). The claustrum daemon manager is read from ``app.state`` at
-    call time, because the lifespan publishes it later.
+    no fallback to claustrum). With Direct Sessions off (``hosted.enabled``, TASK-611.5) no
+    keeper transport is built, so nothing reattaches and a spawn is refused. The claustrum
+    daemon manager is read from ``app.state`` at call time, because the lifespan publishes
+    it later.
     """
     keeper: KeeperTransport | None = None
     keeper_error: str | None = None
-    if config.hosted.transport == STREAM_KEEPER_KIND:
+    if config.hosted_transport == STREAM_KEEPER_KIND and not config.hosted_enabled:
+        keeper_error = "Direct Sessions are off (hosted.enabled)"
+    elif config.hosted_transport == STREAM_KEEPER_KIND:
         try:
             keeper = KeeperTransport(
-                Path(config.state_dir).expanduser() / "stream-keeper",
+                _keeper_root(config),
                 max_log_bytes=config.logs.stderr_log_max_size_mb * 1024 * 1024,
             )
         except HostedTransportError as exc:
             keeper_error = str(exc)
             logger.error("hosted channel unavailable: %s", keeper_error)
     return HostedChannel(
-        selected=config.hosted.transport,
+        selected=config.hosted_transport,
         keeper=keeper,
         keeper_error=keeper_error,
         daemon=lambda: getattr(app.state, "claustrum_daemon", None),
@@ -559,6 +572,43 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
             logger.warning("task-limit baseline step %s failed: %s", step.__name__, exc)
             return None
 
+    def _rows_still_needing_their_folder() -> frozenset[str]:
+        """Return the process ids of every hosted row in the list (TASK-611.5).
+
+        Every listed row still needs its folder. A running, starting, error or orphan row
+        has not read its agent's end yet, or may still own a live agent. A stopped or
+        crashed row is reattached again at the next startup, which reads the folder: a
+        missing folder would turn a clean stop into "session lost". So only the folder of
+        a row that Forget or Resume removed, or of an agent with no row, can go. Read on
+        the event loop, where the manager changes its rows.
+        """
+        return frozenset(
+            inst.claustrum_process_id
+            for inst in app.state.hosted.list_instances()
+            if inst.claustrum_process_id
+        )
+
+    async def _keeper_retention(root: Path, max_age_seconds: float) -> None:
+        """Remove ended stream keeper agent folders now and then every hour (TASK-611.5).
+
+        Runs only while the stream keeper runs Direct Sessions and the startup reattach
+        read the stored hosted rows, so every row that still needs its folder is known and
+        kept. With Direct Sessions off, another transport, or a store that could not be
+        read, the rows are not known, and the folders stay (fail closed). A failure logs
+        and the loop goes on.
+        """
+        while True:
+            try:
+                await asyncio.to_thread(
+                    prune_ended_agents,
+                    root,
+                    max_age_seconds=max_age_seconds,
+                    protected=_rows_still_needing_their_folder(),
+                )
+            except Exception as exc:  # noqa: BLE001 - retention must not stop the app
+                logger.warning("stream keeper retention failed: %s", type(exc).__name__)
+            await asyncio.sleep(_KEEPER_RETENTION_INTERVAL)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         """Start the poll loop and hosted daemon on startup; detach from both on shutdown.
@@ -570,6 +620,9 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
         # TASK-587: become the one writer of the refused-fork baseline for this state dir.
         # Linux only. A start never writes the baseline; a clean stop does.
         baseline_writer = await _task_limit_baseline(task_limits.claim_baseline, config.state_dir)
+        deprecation = config.claustrum_deprecation
+        if deprecation is not None:  # TASK-611.5
+            logger.warning("config: %s", deprecation)
         await runner.start_poll_loop()  # rediscover running bridges + begin polling
         # #1663: keep the one-file build's unpacked files out of an age-based temp
         # cleanup. Nothing to do (no task) for a source, PyPI or Docker install.
@@ -578,12 +631,15 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
             asyncio.create_task(bundle_guard.run()) if bundle_guard.root is not None else None
         )
         keeper = app.state.hosted_channel.keeper
+        rows_loaded = False
         if keeper is not None:
             # TASK-611.4: the stream keeper runs the hosted channel. Its agents ran on while
             # Clauster was down; reattach replays what they wrote meanwhile. A row that ran
             # under claustrum stays a visible error row (TASK-611.3).
             try:
                 await app.state.hosted.reattach_all(keeper, history_for=_hosted_history)
+                # TASK-611.5: only a restore that read the store lists every session.
+                rows_loaded = app.state.hosted.rows_complete
             except HostedTransportError as exc:  # a hosted-engine refusal; bridges go on
                 logger.warning("hosted sessions not restored at startup: %s", exc)
         elif config.uses_claustrum:
@@ -608,11 +664,21 @@ def create_app(config: ClausterConfig, runner: SessionRunner | None = None) -> F
                 # Fail-closed: the daemon's health carries the error and hosted
                 # spawns are refused, but bridges (and startup) are unaffected.
                 logger.warning("claustrum daemon unavailable at startup: %s", exc)
+        retention_task = None
+        if rows_loaded and config.logs.retention_max_age_days > 0:
+            retention_task = asyncio.create_task(
+                _keeper_retention(
+                    _keeper_root(config),
+                    config.logs.retention_max_age_days * 86400.0,
+                )
+            )
         try:
             yield
         finally:
             if bundle_task is not None:
                 bundle_task.cancel()
+            if retention_task is not None:
+                retention_task.cancel()
             try:
                 await app.state.hosted.aclose()  # detach (not stop); sessions survive the restart
             finally:

@@ -71,7 +71,7 @@ from .models import (
     new_instance_id,
 )
 from .redact import redact_for_disk, sanitize_line
-from .state import KeyedStore
+from .state import CorruptStateFile, KeyedStore
 
 logger = logging.getLogger(__name__)
 
@@ -1474,6 +1474,9 @@ class HostedManager:
         # Set once reattach_all has loaded the store. Until then _persist keeps the stored
         # rows it has not loaded, because the store's save() prunes absent rows.
         self._restored = False
+        # Set when the restore pass could not read the store and went on with no rows
+        # (TASK-611.5). The rows in memory then do not say which sessions exist.
+        self._store_unread = False
         self._unloaded: dict[str, dict] | None = None
         # Ids this process removed (forget, resume's retire) while not yet restored. The
         # unloaded-row merge never writes them back, whether or not the snapshot above
@@ -1499,6 +1502,16 @@ class HostedManager:
     def restored(self) -> bool:
         """Whether :meth:`reattach_all` has loaded the persisted sessions."""
         return self._restored
+
+    @property
+    def rows_complete(self) -> bool:
+        """Whether the listed rows are every stored session (TASK-611.5).
+
+        True only after a restore pass that read the store and finished. A pass that
+        could not read the store goes on with no rows, so the list can miss a stored
+        session. Stream keeper retention runs only while this is True (fail closed).
+        """
+        return self._restored and not self._store_unread
 
     def list_instances(self) -> list[RemoteControlInstance]:
         """Snapshot of every hosted instance, each synced to its live session state."""
@@ -2222,6 +2235,25 @@ class HostedManager:
                 # and ahead of the rebind. They stay for the next connection.
                 return
 
+    def _read_store(self) -> dict[str, dict]:
+        """Return the stored rows for a restore pass, or ``{}`` if the store is unreadable.
+
+        An unreadable store degrades to no rows, as before, so startup goes on. The
+        failure is remembered (:attr:`rows_complete`), because no rows from a failed
+        read is not the same as a store with no rows (TASK-611.5).
+        """
+        if self._store is None:
+            self._store_unread = False
+            return {}
+        try:
+            records = self._store.load_strict()
+        except (OSError, CorruptStateFile) as exc:
+            logger.warning("hosted-state load failed, degrading to empty: %s", exc)
+            self._store_unread = True
+            return {}
+        self._store_unread = False
+        return records
+
     async def _reattach_all_locked(
         self,
         client: HostedTransport,
@@ -2249,7 +2281,7 @@ class HostedManager:
         blocking (it reads a file), so :meth:`_load_history` runs it off the loop and
         treats any failure as "no history" — rehydration must never fail a reattach.
         """
-        records = self._store.load() if self._store is not None else {}
+        records = self._read_store()
         # Seeded from the live registry rather than empty, so a second call cannot mint an id
         # that already belongs to a row this pass is not touching. Rows these records are
         # about to REPLACE are excluded, or a re-run would find every row's own id in `seen`,

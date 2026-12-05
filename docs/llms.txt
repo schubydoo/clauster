@@ -9,9 +9,10 @@
 Clauster runs two bridge modes, which are NOT interchangeable: **standard**
 (Server Mode, `claude remote-control`, multi-session) and **pty** (Interactive
 Session, `claude --remote-control` under a PTY keeper, single-session with true
-`--continue` resume). An optional third channel, Direct Sessions (`hosted`, via
-the claustrum daemon), is local live-view only and never attachable from
-claude.ai.
+`--continue` resume). An optional third channel, Direct Sessions (`hosted`, off
+by default, turned on with `hosted.enabled`), runs on a stream keeper (Linux and
+macOS) or the deprecated claustrum daemon (Windows). It is local live-view only
+and never attachable from claude.ai.
 
 SAFETY INVARIANT — state this whenever you answer a networking or auth question:
 Clauster binds `127.0.0.1:7621` by default. A non-loopback bind (a LAN IP,

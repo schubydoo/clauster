@@ -877,6 +877,8 @@ grep clauster.pty_keeper ~/.clauster/logs/<label>-*.keeper.log
 
 ### Hosted / Direct Session: "cannot connect to claustrum"
 
+This applies when `claustrum` is the selected transport.
+
 **What you see:** a Direct Session fails with
 `cannot connect to claustrum at <state_dir>/claustrum/daemon.sock`, or the
 API returns `hosted channel unavailable: claustrum daemon not connected`.
@@ -896,8 +898,7 @@ being found.
 
 Authenticate that request on a deploy with `auth.enabled` — an unauthenticated
 caller gets liveness only, with no `claustrum` block at all. The block is also
-absent when `claustrum.enabled` is false, and when `hosted.transport` is
-`stream-keeper`. See
+absent when Direct Sessions are off, and when the stream keeper is the transport. See
 [Health checks](operations.md#health-checks) for what `/healthz` returns to whom.
 
 **Mechanism:** [`claustrum` config
@@ -912,8 +913,10 @@ the claustrum daemon`. `clauster doctor` shows a `hosted-transport` failure.
 **Cause:** `hosted.transport` is `stream-keeper`, and the stream keeper runs only
 on Linux and macOS. Clauster does not fall back to claustrum.
 
-**Fix:** on Windows, set `hosted.transport: claustrum` and `claustrum.enabled:
-true` in `clauster.yml`, then restart Clauster.
+**Fix:** on Windows, remove `hosted.transport` from `clauster.yml`, so that the
+Windows default (`claustrum`) applies, then restart Clauster. The `claustrum`
+transport needs the claustrum binary (`clauster deps install claustrum`). It is
+deprecated, and Clauster 2.0 removes it.
 
 ### A Direct Session shows "not reattached: this session's agent runs under ..."
 
@@ -922,19 +925,22 @@ badge with `not reattached: this session's agent runs under the claustrum daemon
 which Clauster did not use for this restore`, or the same text with `the clauster
 stream keeper`.
 
-**Cause:** the session was running or crashed when you changed `hosted.transport`. Clauster
+**Cause:** the session was running or crashed when the transport changed. The transport
+changes when you edit `hosted.transport`, and when you upgrade to a Clauster that uses
+the stream keeper by default (see [Upgrading](upgrading.md)). Clauster
 uses one transport at a time, so it does not reattach a session of the other
 one. Its `claude` process can still run. So Clauster refuses Stop, Kill, Forget
 and Resume of the card, with text such as `cannot forget: the agent may still be
 running, and the claustrum daemon cannot be reached to end it`.
 
-**Fix:** to end the agent, set `hosted.transport` back to its earlier value and
-restart Clauster. Then stop or resume the session, and change the transport
-again. A session of the other transport that you ended with Stop or Kill does
-not need this: Resume continues its conversation under the selected transport.
-If you switched to `claustrum` with `claustrum.enabled: false`, the hosted
-channel is off and Clauster shows no hosted sessions. A stream keeper agent then
-runs on with no card. Select `stream-keeper` again to see and end it.
+**Fix:** to end the agent, set `hosted.transport` to the transport of the session
+(`claustrum` or `stream-keeper`) and restart Clauster. Then stop the session, set
+`hosted.transport` back, and restart Clauster again. A session
+of the other transport that you ended with Stop or Kill does not need this: Resume
+starts a new agent with `--resume` under the selected transport, and the
+conversation continues. If Direct Sessions are off (`hosted.enabled: false`),
+Clauster shows no hosted sessions. A stream keeper agent then runs on with no card.
+Turn Direct Sessions on again to see and end it.
 
 ### "claustrum daemon unavailable at startup"
 
@@ -1051,8 +1057,10 @@ claustrum daemon cannot be reached to end it` when Clauster cannot connect, and
 with `cannot forget: the old agent may still be running, and the daemon refused
 or did not answer the kill` when the daemon does not take the kill. A Stop or
 Kill of an `Error` row through the API refuses the same way, with `cannot stop`
-or `cannot kill`. With `claustrum.enabled: false` the text ends `no claustrum
-daemon is connected to end it`. After the daemon kill, Resume, Forget, Stop and
+or `cannot kill`. With claustrum selected and no daemon connected, the text ends
+`cannot be reached to end it (claustrum daemon not connected)`. With the stream
+keeper selected, it ends `(this session runs under the claustrum transport, but
+hosted.transport is stream-keeper)`. After the daemon kill, Resume, Forget, Stop and
 Kill also end the agent by its process id when Clauster has one, so an agent
 that outlived a daemon restart ends too.
 
@@ -1162,7 +1170,7 @@ added, so read the prefix rather than expecting this page to enumerate them:
   matter beyond the opt-in live-terminal view.
 - **`binary:<name>`** — a bundled companion binary managed by
   `clauster deps`. Today: `binary:claustrum` (Direct Session daemon, shown
-  when `claustrum.enabled` and `hosted.transport` is `claustrum`) and on Windows
+  when Direct Sessions are on and `claustrum` is the transport) and on Windows
   `binary:shawl` (service wrapper).
   A warn shows the `clauster deps install <name>` remedy. Presence is resolved
   the same way the daemon spawns, so a configured
@@ -1186,12 +1194,22 @@ warn, never fail: a missing optional piece leaves a feature dormant without
 flipping doctor's exit code. `clauster deps list` shows the same inventory
 with install state.
 
-One more row appears only when the hosted channel is on. `hosted-transport`
-names the transport that runs Direct Sessions. With `hosted.transport:
-stream-keeper` it reads `stream keeper: hosted sessions run without claustrum`,
-and doctor does not check for claustrum. On Windows that row is a failure,
-because the stream keeper needs Linux or macOS. See
+One more row appears only when Direct Sessions are on. `hosted-transport`
+names the transport that runs Direct Sessions. With the stream keeper it reads
+`stream keeper: hosted sessions run without claustrum`, and doctor does not check
+for claustrum. With `hosted.transport: stream-keeper` on Windows that row is a
+failure, because the stream keeper needs Linux or macOS. See
 [Direct Sessions refused on Windows](#direct-sessions-refused-on-windows-with-the-stream-keeper).
+With the Windows default, the row reads `claustrum daemon (the Windows default)`.
+
+A `claustrum-deprecated` warning appears when a `claustrum` key is in
+`clauster.yml`, when you set `hosted.transport: claustrum`, or when Direct
+Sessions run on claustrum. It names the keys.
+claustrum is deprecated, and Clauster 2.0 removes it. The same text is in the
+server log at startup. To clear the warning on Linux or macOS, replace
+`claustrum.enabled` with `hosted.enabled`, and remove the `claustrum` section and a
+`hosted.transport: claustrum`. Read [Upgrading](upgrading.md) first, because a
+running claustrum session cannot be stopped after the switch.
 
 ## Still stuck — filing a useful issue
 

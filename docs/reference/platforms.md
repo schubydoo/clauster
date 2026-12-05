@@ -16,7 +16,8 @@ Bracketed numbers point at the [notes](#notes) below.
 | --- | :---: | :---: | :---: |
 | Standard (Server Mode) bridge | ✓ | ✓ | ✓ [1] |
 | Interactive Session (PTY) bridge | ✓ | ✓ | ✓ [2] [3] |
-| Hosted channel (claustrum) | ✓ | ✓ | ✓ [4] |
+| Direct Sessions on the stream keeper (the default on Linux and macOS) | ✓ | ✓ | ✗ [13] |
+| Direct Sessions on claustrum (deprecated) | ✓ | ✓ | ✓ [4] |
 | Dashboard `claude` login | ✓ | ✓ | ✓ [5] |
 | Config-write CLI (`claude mcp` / `claude plugin`) | ✓ | ✓ | ✓ [6] |
 | Per-bridge CPU % / RSS memory [7] | ✓ | ✓ | ✓ |
@@ -110,3 +111,8 @@ Bracketed numbers point at the [notes](#notes) below.
     when an installed unit is set that way); `KillMode` is a systemd concept,
     so this applies on Linux only — launchd and the Windows service have no
     equivalent.
+13. The stream keeper uses a FIFO and POSIX process groups, so it does not run
+    on Windows. There, `hosted.transport` defaults to `claustrum`. If you set
+    `hosted.transport: stream-keeper` on Windows and Direct Sessions are on,
+    Clauster refuses Direct Sessions and `clauster doctor` fails the
+    `hosted-transport` check. It does not fall back to claustrum.

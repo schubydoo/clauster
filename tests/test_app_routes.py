@@ -23,6 +23,9 @@ from clauster.runner import SessionRunner
 from conftest import FAKE_CLAUDE
 from helpers import RecordingEmitter, assert_stays_empty, wait_for_calls
 
+# claustrum on, pinned as the transport on every OS (the default is the stream keeper).
+_CLAUSTRUM_ON = "hosted:\n  transport: claustrum\nclaustrum:\n  enabled: true\n"
+
 
 def _client(write_config, tmp_path) -> TestClient:
     return TestClient(
@@ -1792,7 +1795,7 @@ def test_dashboard_coerces_detached_stop_disabled_binding(write_config, tmp_path
 
 
 def test_dashboard_coerces_hosted_busy_disabled_bindings(write_config, tmp_path):
-    html = _client_with(write_config, tmp_path, "claustrum:\n  enabled: true\n").get("/").text
+    html = _client_with(write_config, tmp_path, _CLAUSTRUM_ON).get("/").text
     assert (
         ':disabled="!!hostedStopping[h.claustrum_process_id]'
         ' || !!hostedRestarting[h.claustrum_process_id]" @click="killHosted(h)"' in html
@@ -1815,7 +1818,7 @@ def test_dashboard_coerces_hosted_busy_disabled_bindings(write_config, tmp_path)
 
 
 def test_dashboard_busy_flags_reset_in_finally(write_config, tmp_path):
-    html = _client_with(write_config, tmp_path, "claustrum:\n  enabled: true\n").get("/").text
+    html = _client_with(write_config, tmp_path, _CLAUSTRUM_ON).get("/").text
     # Each flag's reset must appear ONLY inside a `finally` (count == finally-count == N),
     # so a 401 early-return can't strand the control. dispatchAgent + startHosted share
     # `f.busy`; stopHosted + killHosted share `hostedStopping[id]` — hence the 2s.
@@ -1850,7 +1853,7 @@ def test_dashboard_renders_bridge_forget_button(write_config, tmp_path):
 
 
 def test_dashboard_renders_hosted_forget_button(write_config, tmp_path):
-    html = _client_with(write_config, tmp_path, "claustrum:\n  enabled: true\n").get("/").text
+    html = _client_with(write_config, tmp_path, _CLAUSTRUM_ON).get("/").text
     assert '@click="forgetHosted(h)"' in html
     assert ':disabled="!!forgetting[h.claustrum_process_id] ||' in html
 
@@ -2049,7 +2052,7 @@ def test_prometheus_claustrum_up_zero_when_enabled_but_no_daemon(write_config, t
     client = _client_with(
         write_config,
         tmp_path,
-        "observability:\n  prometheus_enabled: true\nclaustrum:\n  enabled: true\n",
+        "observability:\n  prometheus_enabled: true\n" + _CLAUSTRUM_ON,
     )
     assert "clauster_claustrum_up 0" in client.get("/metrics").text
 

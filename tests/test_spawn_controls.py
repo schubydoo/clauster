@@ -549,6 +549,10 @@ def test_permission_mode_env_override(write_config, monkeypatch):
 # ----- app route rejection paths (no spawn) ----------------------------
 
 
+# Pins the transport whose refusal the hosted tests below assert, on every OS (TASK-611.5).
+_CLAUSTRUM = "hosted:\n  transport: claustrum\n"
+
+
 def _client(write_config, extra: str = "") -> TestClient:
     return TestClient(create_app(load_config(write_config(extra))))
 
@@ -587,7 +591,7 @@ def test_api_spawn_hosted_bypass_without_ceiling_is_403(write_config):
 
 
 def test_api_spawn_hosted_bypass_with_ceiling_clears_gate(write_config):
-    client = _client(write_config, _BYPASS_CEILING)
+    client = _client(write_config, _CLAUSTRUM + _BYPASS_CEILING)
     resp = client.post(
         "/api/instances",
         json={"channel": "hosted", "project": "alpha", "permission_mode": "bypassPermissions"},
@@ -654,7 +658,7 @@ def test_api_dispatch_agent_default_bypass_without_ceiling_is_403(write_config):
 # raw None — must be what clears the gate and reaches spawn/dispatch. This locks the
 # resolve-then-forward contract so a future "check resolved, forward raw" regression fails.
 def test_api_spawn_hosted_default_bypass_with_ceiling_clears_gate(write_config):
-    client = _client(write_config, _DEFAULT_BYPASS + _BYPASS_CEILING)
+    client = _client(write_config, _CLAUSTRUM + _DEFAULT_BYPASS + _BYPASS_CEILING)
     resp = client.post("/api/instances", json={"channel": "hosted", "project": "alpha"})
     # Past the ceiling (resolved default is bypass, which the ceiling now allows): the only
     # remaining block is the absent daemon, so the specific 503 proves the resolved mode

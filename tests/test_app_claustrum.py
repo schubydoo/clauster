@@ -16,6 +16,9 @@ from clauster.app import create_app
 from clauster.claustrum_client import DaemonUnreachable
 from clauster.config import load_config
 
+# claustrum on, pinned as the transport on every OS (the default is the stream keeper).
+_CLAUSTRUM_ON = "hosted:\n  transport: claustrum\nclaustrum:\n  enabled: true\n"
+
 
 class _StubDaemon:
     """Minimal stand-in for ClaustrumDaemon (no socket, no subprocess)."""
@@ -55,7 +58,7 @@ class _StubDaemon:
 
 
 def _enabled_config(write_config, tmp_path: Path):
-    extra = f"state_dir: {tmp_path / 'clstate'}\nclaustrum:\n  enabled: true\n"
+    extra = f"state_dir: {tmp_path / 'clstate'}\n{_CLAUSTRUM_ON}"
     return load_config(write_config(extra))
 
 

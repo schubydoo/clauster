@@ -19,6 +19,9 @@ from clauster.app import create_app
 from clauster.config import load_config
 from clauster.runner import SessionRunner
 
+# claustrum on, pinned as the transport on every OS (the default is the stream keeper).
+_CLAUSTRUM_ON = "hosted:\n  transport: claustrum\nclaustrum:\n  enabled: true\n"
+
 
 def test_shutdown_cancels_runner_poll_loop(write_config):
     """The lifespan teardown cancels the runner's background poll task."""
@@ -87,7 +90,7 @@ def test_shutdown_drops_claustrum_daemon_connection(write_config, tmp_path, monk
             self.closed = True
 
     monkeypatch.setattr(app_module, "ClaustrumDaemon", _StubDaemon)
-    extra = f"state_dir: {tmp_path / 'clstate'}\nclaustrum:\n  enabled: true\n"
+    extra = f"state_dir: {tmp_path / 'clstate'}\n{_CLAUSTRUM_ON}"
     config = load_config(write_config(extra))
     app = create_app(config)
     with TestClient(app) as client:

@@ -396,6 +396,20 @@ def test_hosted_load_degrades_to_empty_on_db_error(persistence):
         assert store.load() == {}
 
 
+def test_hosted_load_strict_raises_oserror_on_db_error(persistence):
+    # TASK-611.5: the startup restore must tell a failed read from a store with no rows.
+    store = persistence.hosted_state_store()
+    with mock.patch.object(store, "_sessions", side_effect=SQLAlchemyError("boom")):
+        with pytest.raises(OSError, match="hosted-state load failed"):
+            store.load_strict()
+
+
+def test_hosted_load_strict_round_trips_like_load(persistence):
+    store = persistence.hosted_state_store()
+    store.save({"p1": {"project": "a"}})
+    assert store.load_strict() == store.load() != {}
+
+
 def test_state_save_raises_oserror_on_db_error(persistence):
     store = persistence.state_store()
     # A write failure surfaces as OSError so the callers' best-effort `except OSError`
