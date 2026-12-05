@@ -1913,11 +1913,12 @@ def test_restore_swap_failure_into_fresh_dest_cleans_staging(write_config, tmp_p
     assert not list(tmp_path.glob(".fresh.restore-*"))  # staged dir cleaned up
 
 
-def _bin_cfg(tmp_path, *, claustrum_enabled=False, claustrum_binary=None):
+def _bin_cfg(tmp_path, *, claustrum_enabled=False, claustrum_binary=None, transport="claustrum"):
     """Minimal config stand-in for _check_binary_deps: state_dir + a real claustrum sub-config.
 
     Uses a real ``ClaustrumConfig`` (not a bare namespace) so the binary resolver can read
-    ``claustrum.binary`` and its pydantic default (#1013).
+    ``claustrum.binary`` and its pydantic default (#1013). ``uses_claustrum`` mirrors the
+    real property (TASK-611.4): claustrum runs hosted sessions only when selected.
     """
     from types import SimpleNamespace
 
@@ -1928,7 +1929,11 @@ def _bin_cfg(tmp_path, *, claustrum_enabled=False, claustrum_binary=None):
         if claustrum_binary is not None
         else ClaustrumConfig(enabled=claustrum_enabled)
     )
-    return SimpleNamespace(state_dir=tmp_path, claustrum=claustrum)
+    return SimpleNamespace(
+        state_dir=tmp_path,
+        claustrum=claustrum,
+        uses_claustrum=transport == "claustrum" and claustrum.enabled,
+    )
 
 
 def test_check_binary_deps_warns_when_shawl_missing(monkeypatch, tmp_path):

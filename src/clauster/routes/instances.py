@@ -9,7 +9,7 @@ conversation (send a turn, answer a parked permission request).
 
 Handlers read collaborators through the typed accessors in
 :mod:`clauster.dependencies` (``RunnerDep``, ``HostedDep``, ``ConfigDep``,
-``EngineDep``, ``ClaustrumDaemonDep``) rather than closing over ``create_app``.
+``EngineDep``, ``HostedChannelDep``) rather than closing over ``create_app``.
 Project-name resolution reuses :func:`clauster.routes._common.resolve_project_path`
 and :func:`clauster.routes._common.list_projects`, so the traversal defense
 (:func:`clauster.discovery.is_valid_project_name`) has a single home.
@@ -40,12 +40,11 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from .. import __version__, claude_cli, environments, pointers
-from ..claustrum_client import ClaustrumError
 from ..config import PERMISSION_MODES, removed_sandbox_note
 from ..dependencies import (
-    ClaustrumDaemonDep,
     ConfigDep,
     EngineDep,
+    HostedChannelDep,
     HostedDep,
     RunnerDep,
 )
@@ -68,11 +67,11 @@ from ._common import enforce_bypass_ceiling, list_projects, resolve_project_path
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from ..claustrum_client import ClaustrumClient
-    from ..claustrum_daemon import ClaustrumDaemon
     from ..config import ClausterConfig, PermissionMode
     from ..engine import ClausterEngine
-    from ..hosted import DaemonConnect, HostedManager
+    from ..hosted import HostedManager
+    from ..hosted_channel import HostedChannel
+    from ..hosted_transport import HostedTransport
     from ..runner import SessionRunner
 
 logger = logging.getLogger(__name__)
@@ -157,39 +156,31 @@ def _spawn_body(
     }
 
 
-def _hosted_connect(daemon: ClaustrumDaemon | None) -> DaemonConnect | None:
-    """Return how a hosted Stop, Kill or Forget reaches the daemon, or None without one.
-
-    Only an ERROR row uses it, to end its agent first (TASK-539). It is
-    :meth:`ClaustrumDaemon.ensure`, not the cached client, for the reason
-    :func:`_hosted_prereqs` gives.
-    """
-    return daemon.ensure if daemon is not None else None
-
-
 async def _hosted_prereqs(
     project: str,
     *,
-    daemon: ClaustrumDaemon | None,
+    hosted_channel: HostedChannel,
     runner: SessionRunner,
     config: ClausterConfig,
     engine: ClausterEngine,
-) -> tuple[ClaustrumClient, Path, str]:
-    """Resolve (daemon client, trusted project path, claude binary) for a hosted op.
+) -> tuple[HostedTransport, Path, str]:
+    """Resolve (transport, trusted project path, claude binary) for a hosted op.
 
     Shared by hosted spawn and resume; raises the same HTTP errors the spawn path
-    has always used (503 no daemon / 503 binary missing, 409 untrusted directory).
+    has always used (503 no transport / 503 binary missing, 409 untrusted directory).
 
-    The client comes from :meth:`ClaustrumDaemon.ensure`, never from the cached
-    ``daemon.client``: ensure pings the cached connection and replaces a dead one, so
-    a spawn after the daemon closed an idle connection does not write into a dead
-    socket (TASK-518). It runs last, after the cheap checks, because it may spawn a
-    daemon.
+    The transport is the one ``hosted.transport`` selects (TASK-611.4), from
+    :meth:`HostedChannel.connect`. For claustrum that is :meth:`ClaustrumDaemon.ensure`,
+    never the cached ``daemon.client``: ensure pings the cached connection and replaces a
+    dead one, so a spawn after the daemon closed an idle connection does not write into a
+    dead socket (TASK-518). It runs last, after the cheap checks, because it may spawn a
+    daemon. A stream keeper that cannot run here (Windows) is refused first, with its
+    reason, and never falls back to claustrum.
     """
-    if daemon is None:
+    reason = hosted_channel.unavailable()
+    if reason is not None:
         raise HTTPException(
-            status_code=503,
-            detail="hosted channel unavailable: claustrum daemon not connected",
+            status_code=503, detail=redact_for_disk(f"hosted channel unavailable: {reason}")
         )
     path = await resolve_project_path(project, engine)
     if not await asyncio.to_thread(is_trusted, path, runner.claude_json):
@@ -202,14 +193,12 @@ async def _hosted_prereqs(
     except claude_cli.ClaudeNotFound as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     try:
-        client = await daemon.ensure()
-    except (ClaustrumError, OSError) as exc:
-        # OSError: ensure() prepares the state dir and reads the token file first.
+        client = await hosted_channel.connect(hosted_channel.selected)
+    except HostedTransportError as exc:
+        # connect() names the daemon and wraps its OSError (state dir, token file).
         raise HTTPException(
             status_code=503,
-            detail=redact_for_disk(
-                f"hosted channel unavailable: claustrum daemon not connected: {exc}"
-            ),
+            detail=redact_for_disk(f"hosted channel unavailable: {exc}"),
         ) from exc
     return client, path, binary
 
@@ -219,7 +208,7 @@ async def _spawn_hosted(
     permission_mode: str | None,
     *,
     hosted: HostedManager,
-    daemon: ClaustrumDaemon | None,
+    hosted_channel: HostedChannel,
     runner: SessionRunner,
     config: ClausterConfig,
     engine: ClausterEngine,
@@ -240,7 +229,7 @@ async def _spawn_hosted(
         )
     enforce_bypass_ceiling(config, project, pm)
     client, path, binary = await _hosted_prereqs(
-        project, daemon=daemon, runner=runner, config=config, engine=engine
+        project, hosted_channel=hosted_channel, runner=runner, config=config, engine=engine
     )
     try:
         return await hosted.spawn(
@@ -273,7 +262,7 @@ async def _resume_hosted(
     instance: RemoteControlInstance,
     *,
     hosted: HostedManager,
-    daemon: ClaustrumDaemon | None,
+    hosted_channel: HostedChannel,
     runner: SessionRunner,
     config: ClausterConfig,
     engine: ClausterEngine,
@@ -302,7 +291,11 @@ async def _resume_hosted(
     await resolve_project_path(instance.project, engine)
     enforce_bypass_ceiling(config, instance.project, instance.permission_mode)
     client, path, binary = await _hosted_prereqs(
-        instance.project, daemon=daemon, runner=runner, config=config, engine=engine
+        instance.project,
+        hosted_channel=hosted_channel,
+        runner=runner,
+        config=config,
+        engine=engine,
     )
     try:
         return await hosted.resume(client, hosted_id, cwd=str(path), claude_binary=binary)
@@ -434,7 +427,7 @@ async def api_spawn(
     response: Response,
     runner: RunnerDep,
     hosted: HostedDep,
-    daemon: ClaustrumDaemonDep,
+    hosted_channel: HostedChannelDep,
     config: ConfigDep,
     engine: EngineDep,
 ) -> dict:
@@ -493,7 +486,7 @@ async def api_spawn(
                 project,
                 permission_mode,
                 hosted=hosted,
-                daemon=daemon,
+                hosted_channel=hosted_channel,
                 runner=runner,
                 config=config,
                 engine=engine,
@@ -590,12 +583,12 @@ async def api_hosted_permission(
 
 @router.delete("/api/instances/{instance_id}")
 async def api_stop(
-    instance_id: str, runner: RunnerDep, hosted: HostedDep, daemon: ClaustrumDaemonDep
+    instance_id: str, runner: RunnerDep, hosted: HostedDep, hosted_channel: HostedChannelDep
 ) -> RemoteControlInstance:
     """Stop the identified session, whether it is a hosted one or a managed bridge.
 
-    A hosted ERROR row's agent is ended through the daemon first; when that cannot
-    happen, or the row is still reattaching, the stop is refused with 409 (TASK-539).
+    A hosted ERROR row's agent is ended first, over the transport it ran under; when that
+    cannot happen, or the row is still reattaching, the stop is refused with 409 (TASK-539).
     A reconnect that retired the session while the stop waited also answers 409, since
     the row still shows; only a row that is gone answers 404.
     """
@@ -603,7 +596,7 @@ async def api_stop(
         # A live hosted session stops cleanly; one with no live session (an orphan
         # that survived a daemon restart, or an already-dead row) is killed/cleaned
         # up by id — kill_orphan, not stop, since stop requires a live session.
-        connect = _hosted_connect(daemon)
+        connect = hosted_channel.connect
         try:
             if hosted.session(instance_id) is not None:
                 return await hosted.stop(instance_id, connect=connect)
@@ -636,7 +629,7 @@ async def api_resume(
     instance_id: str,
     runner: RunnerDep,
     hosted: HostedDep,
-    daemon: ClaustrumDaemonDep,
+    hosted_channel: HostedChannelDep,
     config: ConfigDep,
     engine: EngineDep,
 ) -> dict:
@@ -663,7 +656,7 @@ async def api_resume(
                 instance_id,
                 hosted_instance,
                 hosted=hosted,
-                daemon=daemon,
+                hosted_channel=hosted_channel,
                 runner=runner,
                 config=config,
                 engine=engine,
@@ -740,7 +733,7 @@ async def _restart_hosted(
     instance: RemoteControlInstance,
     *,
     hosted: HostedManager,
-    daemon: ClaustrumDaemon | None,
+    hosted_channel: HostedChannel,
     runner: SessionRunner,
     config: ClausterConfig,
     engine: ClausterEngine,
@@ -782,12 +775,16 @@ async def _restart_hosted(
     await resolve_project_path(instance.project, engine)
     enforce_bypass_ceiling(config, instance.project, instance.permission_mode)
     await _hosted_prereqs(
-        instance.project, daemon=daemon, runner=runner, config=config, engine=engine
+        instance.project,
+        hosted_channel=hosted_channel,
+        runner=runner,
+        config=config,
+        engine=engine,
     )
     try:
-        # The session can have failed during the awaits above: an ERROR one is ended
-        # through the daemon first, or the stop refuses (TASK-539).
-        stopped = await hosted.stop(instance_id, connect=_hosted_connect(daemon))
+        # The session can have failed during the awaits above: an ERROR one is ended over
+        # the transport it ran under first, or the stop refuses (TASK-539, TASK-611.4).
+        stopped = await hosted.stop(instance_id, connect=hosted_channel.connect)
     except HostedAgentMayBeRunning as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except HostedSessionError as exc:
@@ -818,7 +815,7 @@ async def _restart_hosted(
             instance_id,
             stopped,
             hosted=hosted,
-            daemon=daemon,
+            hosted_channel=hosted_channel,
             runner=runner,
             config=config,
             engine=engine,
@@ -1109,7 +1106,7 @@ async def _restart_row(
     *,
     runner: SessionRunner,
     hosted: HostedManager,
-    daemon: ClaustrumDaemon | None,
+    hosted_channel: HostedChannel,
     config: ClausterConfig,
     engine: ClausterEngine,
     force: bool,
@@ -1139,7 +1136,7 @@ async def _restart_row(
                 instance_id,
                 hosted_instance,
                 hosted=hosted,
-                daemon=daemon,
+                hosted_channel=hosted_channel,
                 runner=runner,
                 config=config,
                 engine=engine,
@@ -1158,7 +1155,7 @@ async def api_restart(
     request: Request,
     runner: RunnerDep,
     hosted: HostedDep,
-    daemon: ClaustrumDaemonDep,
+    hosted_channel: HostedChannelDep,
     config: ConfigDep,
     engine: EngineDep,
 ) -> dict:
@@ -1184,7 +1181,7 @@ async def api_restart(
         request,
         runner=runner,
         hosted=hosted,
-        daemon=daemon,
+        hosted_channel=hosted_channel,
         config=config,
         engine=engine,
         force=False,
@@ -1197,7 +1194,7 @@ async def api_force_restart(
     request: Request,
     runner: RunnerDep,
     hosted: HostedDep,
-    daemon: ClaustrumDaemonDep,
+    hosted_channel: HostedChannelDep,
     config: ConfigDep,
     engine: EngineDep,
 ) -> dict:
@@ -1217,7 +1214,7 @@ async def api_force_restart(
         request,
         runner=runner,
         hosted=hosted,
-        daemon=daemon,
+        hosted_channel=hosted_channel,
         config=config,
         engine=engine,
         force=True,
@@ -1226,7 +1223,7 @@ async def api_force_restart(
 
 @router.post("/api/instances/{instance_id}/forget")
 async def api_forget(
-    instance_id: str, runner: RunnerDep, hosted: HostedDep, daemon: ClaustrumDaemonDep
+    instance_id: str, runner: RunnerDep, hosted: HostedDep, hosted_channel: HostedChannelDep
 ) -> dict:
     """Drop a stopped/crashed session's record so it leaves the Recent/resumable list.
 
@@ -1234,7 +1231,8 @@ async def api_forget(
     stay Resumable); forget removes it to start fresh. Fail closed: a still-live
     session is refused with 409 (Stop/Kill it first), and an unknown id is 404. The
     one process forget ends is a hosted ERROR row's agent, which may still run: it is
-    killed through the daemon first, or the forget is refused with 409 (TASK-539).
+    killed first, over the transport it ran under, or the forget is refused with 409
+    (TASK-539).
     """
     hosted_instance = hosted.get_instance(instance_id)
     try:
@@ -1242,7 +1240,7 @@ async def api_forget(
             # A known hosted id can only fail here as "still live" or "the agent may
             # still run" -> 409 (unknown hosted ids are None above and fall through to
             # the bridge runner).
-            await hosted.forget(instance_id, connect=_hosted_connect(daemon))
+            await hosted.forget(instance_id, connect=hosted_channel.connect)
         else:
             # Refuse an ambiguous prefix BEFORE the verbatim fallback below: `or
             # instance_id` would otherwise hand `forget` the raw prefix, and the

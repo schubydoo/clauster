@@ -904,7 +904,7 @@
         <div class="list-group list-group-flush">
 
           <!-- browser (hosted live-view) sessions — live only -->
-          {% if claustrum_enabled %}
+          {% if hosted_enabled %}
           <template x-for="h in liveHosted()" :key="h.claustrum_process_id">{{ hosted_row() }}</template>
           {% endif %}
 
@@ -1258,7 +1258,7 @@
                 x-text="'Recent' + (hasResumable() ? ' / resumable' : '') + ' (' + recentCount() + ')' + (survivingCount() ? ' · ' + survivingCount() + ' still running' : '')"></span></button>
         <div class="card mt-1" x-show="recentOpen" x-cloak>
           <div class="list-group list-group-flush">
-            {% if claustrum_enabled %}
+            {% if hosted_enabled %}
             <template x-for="h in endedHosted()" :key="h.claustrum_process_id">{{ hosted_row(filtered=False) }}</template>
             {% endif %}
             <template x-for="i in endedBridges()" :key="i.rk">

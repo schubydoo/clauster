@@ -42,6 +42,7 @@ from . import (
     environments,
     procutil,
     pty_screen,
+    stream_keeper,
     task_limits,
     tls_provision,
 )
@@ -411,6 +412,9 @@ def run_doctor(
     deps.add_deps_dir_to_sys_path(config.state_dir)
     pty_screen._maybe_add_external_pyte_path()
     checks.extend(_check_extras(config))
+    hosted = _check_hosted_transport(config)
+    if hosted is not None:
+        checks.append(hosted)
     checks.extend(_check_binary_deps(config))
 
     return checks, all(c.status != FAIL for c in checks)
@@ -465,11 +469,40 @@ def _check_extras(config: ClausterConfig) -> list[Check]:
     return checks
 
 
+def _check_hosted_transport(config: ClausterConfig) -> Check | None:
+    """Report the transport that runs hosted sessions, or ``None`` when the channel is off.
+
+    TASK-611.4. With the stream keeper selected the row says that claustrum is not needed,
+    and the claustrum binary row is skipped (its gate is :attr:`ClausterConfig.uses_claustrum`).
+    The stream keeper needs POSIX: on Windows the row is a FAIL, because every hosted spawn
+    is refused there and nothing falls back to claustrum. With claustrum selected the row
+    only names it, and the ``binary:claustrum`` row reports the binary itself.
+    """
+    if config.hosted.transport == "stream-keeper":
+        if not stream_keeper.is_supported():
+            return Check(
+                "hosted-transport",
+                FAIL,
+                "hosted.transport is stream-keeper, which needs Linux or macOS; hosted "
+                "sessions are refused on this host. Set hosted.transport: claustrum here.",
+            )
+        ignored = " (the claustrum section is ignored)" if config.claustrum.enabled else ""
+        return Check(
+            "hosted-transport",
+            OK,
+            f"stream keeper: hosted sessions run without claustrum{ignored}",
+        )
+    if config.uses_claustrum:
+        return Check("hosted-transport", OK, "claustrum daemon (see binary:claustrum)")
+    return None
+
+
 #: Managed binaries only relevant when a capability is switched on — skip their doctor line
 #: unless the gate is true, so an operator not using that feature isn't nagged to install it.
 #: (Shawl has no gate: it's needed for the Windows service install, which is always a valid path.)
 _BINARY_DEP_GATES: dict[str, Callable[[ClausterConfig], bool]] = {
-    "claustrum": lambda config: config.claustrum.enabled,
+    # Not with the stream keeper selected: claustrum is then not used (TASK-611.4).
+    "claustrum": lambda config: config.uses_claustrum,
 }
 
 #: Binary deps whose resolution honors an operator-configured path, mapped to
@@ -749,7 +782,7 @@ def _check_binary_deps(config: ClausterConfig) -> list[Check]:
 
     Shawl (the Windows service wrapper ``install-service`` uses) and claustrum (the Direct
     Session daemon). Off-platform/arch entries are skipped via :func:`deps.applies`, and a
-    gated binary (claustrum, only when ``claustrum.enabled``) is skipped when its feature is
+    gated binary (claustrum, only when ``config.uses_claustrum``) is skipped when its feature is
     off so a non-user isn't nagged. "Present" is resolved by :func:`resolve_configured_binary`
     — the same precedence the daemon spawns with, so a configured ``claustrum.binary`` (the
     documented minimal-PATH workaround) counts as present instead of a false "unavailable"
@@ -1256,7 +1289,7 @@ def _bundle_env_suspects(config: ClausterConfig, projects: list[Project]) -> lis
         pid = worker.get("pid") if isinstance(worker, dict) else None
         if isinstance(pid, int) and supervisor.worker_alive(pid, worker.get("procStart")):
             found.append((f"background agent {worker_id}", pid))
-    if config.claustrum.enabled:
+    if config.uses_claustrum:
         found.extend(("claustrum daemon", pid) for pid in _claustrum_daemon_pids(config))
     return found
 
