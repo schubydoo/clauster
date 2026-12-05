@@ -280,13 +280,14 @@
     .check-name { min-width: 9rem; }
     .min-w-0 { min-width: 0; }
     /* TASK-291: AA text contrast for the outline-warning readiness pill in both themes.
-       At rest the plain warning token is ~2.1:1 on white, so use the emphasis token.
-       Hover, active and keyboard focus fill the button with the warning colour, where
-       Tabler's white foreground is ~2.0:1, so use black there (~10:1). Measured in
-       Chromium, light and dark. */
+       At rest use the emphasis token, not the plain warning token. Hover, active and
+       keyboard focus fill the button with the warning colour; Tabler 1.8.0 darkened it,
+       so black fell to 4.40:1 and its computed --tblr-warning-fg (near white) is used.
+       Measured in Chromium on Tabler 1.8.0: rest 17.3:1 light, 6.4:1 dark; filled
+       4.58:1 in both themes. */
     .btn.readiness-pill.btn-outline-warning { color: var(--tblr-warning-text-emphasis); }
     .btn.readiness-pill.btn-outline-warning:is(:hover, :active, :focus-visible) {
-      color: var(--tblr-black);
+      color: var(--tblr-warning-fg);
     }
     /* TASK-489: the same emphasis token for a project row's readiness pills ("N checks"
        and "Checks not run"). .bg-yellow-lt sets the plain yellow text with !important
