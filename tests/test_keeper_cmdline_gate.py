@@ -73,7 +73,9 @@ def _stream_keeper_argv(project: str) -> list[str]:
     from clauster import stream_keeper
 
     agent = ["/usr/bin/claude", "-p", "--output-format", "stream-json"]
-    return stream_keeper.keeper_command(Path("/state/a"), agent, cwd=Path(project))
+    return stream_keeper.keeper_command(
+        Path("/state/a"), agent, cwd=Path(project), max_log_bytes=1024 * 1024
+    )
 
 
 def test_a_stream_keeper_is_not_taken_for_its_hosted_agent():

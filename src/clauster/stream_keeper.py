@@ -26,6 +26,10 @@ directory**, which only the Clauster user can open (mode ``0700``, every file ``
 * ``stderr.log`` is the agent's stderr, size-capped with the helpers of the bridge
   ``.stderr.log`` (:func:`clauster.bridge_launch.open_capture_fd` and
   :func:`~clauster.bridge_launch.trim_capture_log`). It is not part of the byte cursor.
+
+One size cap, ``--max-log-bytes``, applies to both logs. The keeper is detached and reads
+no configuration, so the launcher passes it: :func:`launch` takes it from the caller, which
+uses ``logs.stderr_log_max_size_mb`` (the bridge ``.stderr.log`` cap, TASK-597).
 * ``keeper.json`` is the sidecar: the keeper's and the agent's pids, their start
   identities (:func:`clauster.procutil.proc_start_pair`) and boot id, the state, and, when
   the agent ends, its exit code and ``end_offset``, the size of the whole stdout stream.
@@ -139,14 +143,21 @@ def is_supported() -> bool:
     return sys.platform != "win32"
 
 
-def segment_bytes() -> int:
-    """Return the size at which a new stdout segment starts.
+def segment_bytes(max_log_bytes: int) -> int:
+    """Return the size at which a new stdout segment starts, for the cap ``max_log_bytes``.
 
-    Half the bridge ``.stderr.log`` cap (TASK-592), so the two kept segments hold about
-    that cap: between this and twice this of the newest output, and up to four times this
-    when one line is longer than twice this.
+    Half the cap, and at least one byte, so the two kept segments hold about the cap:
+    between this and twice this of the newest output, and up to four times this when one
+    line is longer than twice this.
     """
-    return bridge_launch.STDERR_LOG_MAX_BYTES // 2
+    return max(1, max_log_bytes // 2)
+
+
+def _check_max_log_bytes(max_log_bytes: object) -> str | None:
+    """Return why ``max_log_bytes`` is not a usable log cap, or ``None`` when it is."""
+    if type(max_log_bytes) is not int or max_log_bytes < 1:
+        return "the log size cap must be a positive whole number of bytes"
+    return None
 
 
 def segment_name(base: int) -> str:
@@ -451,8 +462,10 @@ class _SignalForwarder:
                 os.killpg(proc.pid, signum)
 
 
-def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
+def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None, max_log_bytes: int) -> int:
     """Run ``argv`` as the agent of ``agent_dir``, keep its stdout, and wait for it to end.
+
+    ``max_log_bytes`` caps the stdout segments (:func:`segment_bytes`) and ``stderr.log``.
 
     Returns the agent's exit status, or a code above 1 when the keeper could not start it
     or record it. A failure after the sidecar exists is written to it (``state:
@@ -507,7 +520,7 @@ def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
             on_failure.callback(os.close, fifo_write)
             with contextlib.ExitStack() as spawned:
                 spawned.callback(_close_quietly, fifo_read)
-                log = _SegmentLog(agent_dir, segment_bytes())
+                log = _SegmentLog(agent_dir, segment_bytes(max_log_bytes))
                 on_failure.callback(log.close)
                 os.close(_create_file(stderr_path))  # a new 0600 file, which the helper opens
                 stderr_fd = bridge_launch.open_capture_fd(stderr_path)
@@ -569,7 +582,14 @@ def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
         _finish("could not record the agent in the sidecar")
         return 70
     try:
-        fault = _drain(proc, out_read, log, stderr_path=stderr_path, fifo_path=fifo_path)
+        fault = _drain(
+            proc,
+            out_read,
+            log,
+            stderr_path=stderr_path,
+            fifo_path=fifo_path,
+            max_log_bytes=max_log_bytes,
+        )
     except BaseException as exc:
         _stop_agent(proc)
         _finish(f"the keeper stopped on an unexpected {type(exc).__name__}")
@@ -605,15 +625,16 @@ def _drain(
     *,
     stderr_path: Path,
     fifo_path: Path,
+    max_log_bytes: int,
 ) -> str | None:
     """Copy the agent's stdout (``out_fd``) into ``log`` until the agent ends; return a fault.
 
     Ends when the agent exited and stdout reached end of file, or :data:`_EXIT_DRAIN_GRACE`
     after the agent exited when a process it started still holds the pipe. Removes the
-    FIFO as soon as the exit is seen. Keeps capping ``stderr.log`` until the end, also
-    after an early end of file on stdout. ``poll()``, not ``select()``, so a large fd
-    number cannot fail it (see :func:`clauster.pty_keeper.run_keeper`). Closes ``out_fd``.
-    Returns ``None`` when the stream ended without a fault.
+    FIFO as soon as the exit is seen. Keeps capping ``stderr.log`` at ``max_log_bytes``
+    until the end, also after an early end of file on stdout. ``poll()``, not ``select()``,
+    so a large fd number cannot fail it (see :func:`clauster.pty_keeper.run_keeper`).
+    Closes ``out_fd``. Returns ``None`` when the stream ended without a fault.
     """
     poller = select.poll()
     poller.register(out_fd, select.POLLIN)
@@ -648,7 +669,7 @@ def _drain(
             if now >= next_trim:
                 next_trim = now + _STDERR_TRIM_INTERVAL
                 try:
-                    bridge_launch.trim_capture_log(stderr_path)
+                    bridge_launch.trim_capture_log(stderr_path, max_bytes=max_log_bytes)
                     trim_fault = False
                 except OSError as exc:
                     if not trim_fault:  # once per run of failures, not every 5 s
@@ -663,7 +684,9 @@ def _drain(
         os.close(out_fd)
 
 
-def keeper_command(agent_dir: Path, argv: list[str], *, cwd: Path) -> list[str]:
+def keeper_command(
+    agent_dir: Path, argv: list[str], *, cwd: Path, max_log_bytes: int
+) -> list[str]:
     """Return the argv that runs a stream keeper for ``argv``.
 
     Source: ``<python> -P -m clauster.stream_keeper …``: ``-P`` keeps the working
@@ -675,7 +698,17 @@ def keeper_command(agent_dir: Path, argv: list[str], *, cwd: Path) -> list[str]:
         launcher = [sys.executable, procutil.STREAM_KEEPER_SUBCOMMAND]
     else:
         launcher = [sys.executable, "-P", "-m", "clauster.stream_keeper"]
-    return [*launcher, "--dir", str(agent_dir), "--cwd", str(cwd), "--", *argv]
+    return [
+        *launcher,
+        "--dir",
+        str(agent_dir),
+        "--cwd",
+        str(cwd),
+        "--max-log-bytes",
+        str(max_log_bytes),
+        "--",
+        *argv,
+    ]
 
 
 def launch(
@@ -684,26 +717,32 @@ def launch(
     *,
     cwd: Path,
     env_overlay: dict[str, str] | None,
+    max_log_bytes: int,
 ) -> subprocess.Popen[bytes]:
     """Make ``agent_dir`` and start a detached stream keeper that runs ``argv`` in it.
 
     ``agent_dir`` must not exist; its parent must be a Clauster-owned directory. It is made
     ``0700``. The keeper runs in a new session, so it and its agent outlive the caller.
     ``env_overlay`` goes through :func:`clauster.procutil.keeper_launch_env`, which
-    scrubs Clauster secrets. The caller reaps the returned process. In the binary it is
-    the one-file bootloader, and the keeper's own pid is the one in ``keeper.json``.
+    scrubs Clauster secrets. ``max_log_bytes`` is the size cap of the agent's logs: the
+    caller passes ``logs.stderr_log_max_size_mb`` in bytes. The caller reaps the returned
+    process. In the binary it is the one-file bootloader, and the keeper's own pid is the
+    one in ``keeper.json``.
 
     The keeper's working directory is ``agent_dir``, and only the agent runs in ``cwd``:
     ``python -m`` puts the working directory first on ``sys.path``, so a project file
     such as ``json.py`` would otherwise run inside the keeper (``-P`` also keeps it off).
 
-    Raises :class:`StreamKeeperError` on Windows or for an argv :func:`check_argv`
-    refuses, both before anything is made, and ``OSError`` when the directory, the log or
-    the process cannot be made.
+    Raises :class:`StreamKeeperError` on Windows, for an argv :func:`check_argv` refuses,
+    or for a cap that is not a positive int, all before anything is made. Raises
+    ``OSError`` when the directory, the log or the process cannot be made.
     """
     if not is_supported():
         raise StreamKeeperError("the stream keeper needs POSIX; Windows keeps claustrum")
     problem = check_argv(argv)
+    if problem is not None:
+        raise StreamKeeperError(problem)
+    problem = _check_max_log_bytes(max_log_bytes)
     if problem is not None:
         raise StreamKeeperError(problem)
     agent_dir = Path(os.path.abspath(agent_dir))
@@ -713,7 +752,7 @@ def launch(
     log_fd = _create_file(agent_dir / KEEPER_LOG_NAME)
     try:
         return subprocess.Popen(
-            keeper_command(agent_dir, argv, cwd=cwd),
+            keeper_command(agent_dir, argv, cwd=cwd, max_log_bytes=max_log_bytes),
             cwd=str(agent_dir),
             stdin=subprocess.DEVNULL,
             stdout=log_fd,
@@ -725,11 +764,25 @@ def launch(
         os.close(log_fd)
 
 
+def _positive_int(text: str) -> int:
+    """Parse ``--max-log-bytes``; argparse turns the ``ValueError`` into a usage error."""
+    value = int(text)
+    if _check_max_log_bytes(value) is not None:
+        raise ValueError(text)
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
-    """CLI entry point: ``python -m clauster.stream_keeper --dir D -- <agent argv>``."""
+    """CLI entry point: ``python -m clauster.stream_keeper --dir D --max-log-bytes N -- …``."""
     parser = argparse.ArgumentParser(prog="clauster.stream_keeper", description=__doc__)
     parser.add_argument("--dir", required=True, type=Path, help="the agent directory")
     parser.add_argument("--cwd", default=None, help="working directory for the agent")
+    parser.add_argument(
+        "--max-log-bytes",
+        required=True,
+        type=_positive_int,
+        help="size cap of the agent's stdout segments and stderr.log, in bytes",
+    )
     parser.add_argument(
         "agent_argv", nargs=argparse.REMAINDER, help="the agent command line, after `--`"
     )
@@ -739,7 +792,7 @@ def main(argv: list[str] | None = None) -> int:
         agent_argv = agent_argv[1:]
     if not agent_argv:
         parser.error("no agent argv given after `--`")
-    return run_keeper(ns.dir, agent_argv, cwd=ns.cwd)
+    return run_keeper(ns.dir, agent_argv, cwd=ns.cwd, max_log_bytes=ns.max_log_bytes)
 
 
 if __name__ == "__main__":  # pragma: no cover — run through a subprocess in the tests

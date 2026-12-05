@@ -25,6 +25,9 @@ from clauster import bridge_launch, frozen_bundle, procutil, stream_keeper
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="stream keeper is POSIX-only")
 
+# The log cap the launcher passes for the default `logs.stderr_log_max_size_mb: 1`.
+_CAP = 1024 * 1024
+
 # A fake hosted agent: one command per stdin line. `exit N` exits with N, `err T` writes T
 # to stderr, `big N` writes a line of N bytes, `env NAME` and `cwd` report those, `closeout`
 # closes stdout, `child` starts a process that holds stdout open, and anything else is
@@ -106,8 +109,17 @@ def _wait_for(predicate: Callable[[], object], timeout: float = 20.0) -> object:
 
 
 def _stream(agent_dir: Path) -> bytes:
-    """Return the kept stdout bytes, segment by segment."""
-    return b"".join(path.read_bytes() for _, path in stream_keeper.log_segments(agent_dir))
+    """Return the kept stdout bytes, segment by segment.
+
+    A rotation can delete a listed segment before it is read; then list again, as the
+    module docstring tells a reader to.
+    """
+    for _ in range(50):
+        try:
+            return b"".join(path.read_bytes() for _, path in stream_keeper.log_segments(agent_dir))
+        except FileNotFoundError:
+            continue
+    raise AssertionError("the segments kept changing while they were read")
 
 
 def _send(agent_dir: Path, *lines: str) -> None:
@@ -120,7 +132,12 @@ def _send(agent_dir: Path, *lines: str) -> None:
 
 
 def _run_in_process(
-    agent_dir: Path, argv: list[str], drive: Callable[[], None], *, cwd: str | None = None
+    agent_dir: Path,
+    argv: list[str],
+    drive: Callable[[], None],
+    *,
+    cwd: str | None = None,
+    max_log_bytes: int = _CAP,
 ) -> int:
     """Run the keeper on this thread while ``drive`` talks to it from another.
 
@@ -142,7 +159,7 @@ def _run_in_process(
 
     thread = threading.Thread(target=_driver, daemon=True)
     thread.start()
-    rc = stream_keeper.run_keeper(agent_dir, argv, cwd=cwd)
+    rc = stream_keeper.run_keeper(agent_dir, argv, cwd=cwd, max_log_bytes=max_log_bytes)
     thread.join(30)
     if errors:
         raise errors[0]
@@ -363,10 +380,10 @@ def test_a_write_that_keeps_failing_gives_up(tmp_path, monkeypatch):
         stream_keeper._write_all(99, b"x", on_written=lambda _n: None)
 
 
-def test_segment_size_follows_the_bridge_stderr_log_cap(monkeypatch):
-    assert stream_keeper.segment_bytes() == bridge_launch.STDERR_LOG_MAX_BYTES // 2
-    monkeypatch.setattr(bridge_launch, "STDERR_LOG_MAX_BYTES", 64)
-    assert stream_keeper.segment_bytes() == 32
+def test_segment_size_is_half_the_log_cap():
+    assert stream_keeper.segment_bytes(_CAP) == _CAP // 2
+    assert stream_keeper.segment_bytes(64) == 32
+    assert stream_keeper.segment_bytes(1) == 1  # never 0, which would rotate on every byte
 
 
 # ----- validate before spawning ----------------------------------------------------------
@@ -409,13 +426,13 @@ def test_keeper_refuses_a_shared_directory_before_writing_anything(tmp_path, age
     shared = tmp_path / "shared"
     shared.mkdir()
     shared.chmod(0o755)
-    assert stream_keeper.run_keeper(shared, agent_argv, cwd=None) == 2
+    assert stream_keeper.run_keeper(shared, agent_argv, cwd=None, max_log_bytes=_CAP) == 2
     assert "open to other users" in capsys.readouterr().err
     assert list(shared.iterdir()) == []
 
 
 def test_keeper_records_a_refused_argv_in_the_sidecar(agent_dir):
-    assert stream_keeper.run_keeper(agent_dir, ["claude", "-p"], cwd=None) == 2
+    assert stream_keeper.run_keeper(agent_dir, ["claude", "-p"], cwd=None, max_log_bytes=_CAP) == 2
     info = stream_keeper.read_sidecar(agent_dir)
     assert info["state"] == "error"
     assert "absolute" in info["error"]
@@ -426,12 +443,14 @@ def test_keeper_records_a_refused_argv_in_the_sidecar(agent_dir):
 
 def test_keeper_stops_when_the_sidecar_cannot_be_written(agent_dir, agent_argv, capsys):
     (agent_dir / stream_keeper.SIDECAR_NAME).mkdir()  # os.replace cannot put a file there
-    assert stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None) == 70
+    assert stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None, max_log_bytes=_CAP) == 70
     assert "could not write the sidecar" in capsys.readouterr().err
 
 
 def test_a_failed_spawn_is_recorded_and_cleaned_up(agent_dir, agent_argv, tmp_path):
-    rc = stream_keeper.run_keeper(agent_dir, agent_argv, cwd=str(tmp_path / "missing-cwd"))
+    rc = stream_keeper.run_keeper(
+        agent_dir, agent_argv, cwd=str(tmp_path / "missing-cwd"), max_log_bytes=_CAP
+    )
     assert rc == 71
     info = stream_keeper.read_sidecar(agent_dir)
     assert info["state"] == "error"
@@ -441,7 +460,7 @@ def test_a_failed_spawn_is_recorded_and_cleaned_up(agent_dir, agent_argv, tmp_pa
 
 def test_a_stdin_fifo_that_cannot_be_made_is_recorded(agent_dir, agent_argv):
     (agent_dir / stream_keeper.STDIN_NAME).write_text("")  # mkfifo: file exists
-    assert stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None) == 71
+    assert stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None, max_log_bytes=_CAP) == 71
     assert "could not start the agent" in stream_keeper.read_sidecar(agent_dir)["error"]
 
 
@@ -521,7 +540,7 @@ def test_keeper_runs_the_agent_and_records_its_exit(agent_dir, agent_argv, tmp_p
 
 @pytest.mark.usefixtures("keep_signals")
 def test_keeper_caps_stderr_and_rotates_stdout(agent_dir, agent_argv, monkeypatch):
-    monkeypatch.setattr(bridge_launch, "STDERR_LOG_MAX_BYTES", 4096)
+    # A cap below the default: the segments rotate at half of it, and stderr is cut at it.
     monkeypatch.setattr(bridge_launch, "STDERR_LOG_KEEP_HEAD_BYTES", 512)
     monkeypatch.setattr(stream_keeper, "_STDERR_TRIM_INTERVAL", 0)
     stderr_path = agent_dir / stream_keeper.STDERR_NAME
@@ -534,14 +553,18 @@ def test_keeper_caps_stderr_and_rotates_stdout(agent_dir, agent_argv, monkeypatc
         _wait_for(lambda: b"[clauster] This log reached its" in stderr_path.read_bytes())
         _send(agent_dir, "exit 0")
 
-    assert _run_in_process(agent_dir, agent_argv, drive) == 0
+    assert _run_in_process(agent_dir, agent_argv, drive, max_log_bytes=4096) == 0
     total = sum(1000 + i + 1 for i in range(8)) + len(b'{"echo": "sync"}\n')
     info = stream_keeper.read_sidecar(agent_dir)
     assert info["end_offset"] == total
     oldest = stream_keeper.oldest_offset(agent_dir)
     assert oldest is not None and oldest > 0  # bytes were deleted: a reader reports a gap
     assert len(_stream(agent_dir)) == total - oldest
-    assert len(stream_keeper.log_segments(agent_dir)) == stream_keeper.KEPT_SEGMENTS
+    segments = stream_keeper.log_segments(agent_dir)
+    assert len(segments) == stream_keeper.KEPT_SEGMENTS
+    # The older kept segment ended at the first line end at or past 2048 bytes, half the cap.
+    older = segments[0][1].stat().st_size
+    assert stream_keeper.segment_bytes(4096) <= older < stream_keeper.segment_bytes(4096) + 1008
     # Cut back to its head plus the note: far below the 20 x 501 bytes that were written.
     assert stderr_path.stat().st_size < 2048
 
@@ -659,7 +682,10 @@ def test_a_sigterm_before_the_agent_starts_is_passed_on(agent_dir, agent_argv, m
         return real_popen(*args, **kwargs)
 
     monkeypatch.setattr(stream_keeper.subprocess, "Popen", signal_then_spawn)
-    assert stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None) == -signal.SIGTERM
+    assert (
+        stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None, max_log_bytes=_CAP)
+        == -signal.SIGTERM
+    )
     info = stream_keeper.read_sidecar(agent_dir)
     assert info["state"] == "exited"
     assert info["exit_code"] == -signal.SIGTERM
@@ -697,7 +723,7 @@ def test_sigterm_to_the_keeper_stops_the_agent_and_records_its_exit(agent_dir, a
 def test_an_unexpected_error_is_recorded_and_raised(agent_dir, agent_argv, monkeypatch):
     monkeypatch.setattr(stream_keeper, "_drain", _raise(RuntimeError("boom")))
     with pytest.raises(RuntimeError, match="boom"):
-        stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None)
+        stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None, max_log_bytes=_CAP)
     info = stream_keeper.read_sidecar(agent_dir)
     assert info["state"] == "error"
     assert "unexpected RuntimeError" in info["error"]
@@ -715,7 +741,7 @@ def test_an_agent_that_cannot_be_recorded_is_stopped(agent_dir, agent_argv, monk
         return real_write(path, data)
 
     monkeypatch.setattr(stream_keeper, "_write_sidecar", refuse_running)
-    assert stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None) == 70
+    assert stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None, max_log_bytes=_CAP) == 70
     info = stream_keeper.read_sidecar(agent_dir)
     assert info["state"] == "error"
     assert info["error"] == "could not record the agent in the sidecar"
@@ -743,7 +769,6 @@ def test_a_log_that_cannot_be_closed_is_recorded(agent_dir, agent_argv, monkeypa
 
 @pytest.mark.usefixtures("keep_signals")
 def test_stderr_is_still_capped_after_the_agent_closes_stdout(agent_dir, agent_argv, monkeypatch):
-    monkeypatch.setattr(bridge_launch, "STDERR_LOG_MAX_BYTES", 4096)
     monkeypatch.setattr(bridge_launch, "STDERR_LOG_KEEP_HEAD_BYTES", 512)
     monkeypatch.setattr(stream_keeper, "_STDERR_TRIM_INTERVAL", 0)
     stderr_path = agent_dir / stream_keeper.STDERR_NAME
@@ -755,7 +780,7 @@ def test_stderr_is_still_capped_after_the_agent_closes_stdout(agent_dir, agent_a
         _wait_for(lambda: b"[clauster] This log reached its" in stderr_path.read_bytes())
         _send(agent_dir, "exit 2")
 
-    assert _run_in_process(agent_dir, agent_argv, drive) == 2
+    assert _run_in_process(agent_dir, agent_argv, drive, max_log_bytes=4096) == 2
     assert stream_keeper.read_sidecar(agent_dir)["end_offset"] == len(b'{"echo": "before"}\n')
 
 
@@ -764,15 +789,24 @@ def test_stderr_is_still_capped_after_the_agent_closes_stdout(agent_dir, agent_a
 
 def test_keeper_command_source_and_frozen_forms(monkeypatch, tmp_path):
     argv = ["/usr/bin/claude", "-p"]
-    cmd = stream_keeper.keeper_command(tmp_path / "a", argv, cwd=tmp_path)
+    cmd = stream_keeper.keeper_command(tmp_path / "a", argv, cwd=tmp_path, max_log_bytes=4096)
     assert cmd[:4] == [sys.executable, "-P", "-m", "clauster.stream_keeper"]
-    assert cmd[4:] == ["--dir", str(tmp_path / "a"), "--cwd", str(tmp_path), "--", *argv]
+    assert cmd[4:] == [
+        "--dir",
+        str(tmp_path / "a"),
+        "--cwd",
+        str(tmp_path),
+        "--max-log-bytes",
+        "4096",
+        "--",
+        *argv,
+    ]
     assert procutil.is_stream_keeper_cmdline(cmd)
     assert not procutil.is_keeper_cmdline(cmd)
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", "/opt/clauster/clauster")
-    frozen = stream_keeper.keeper_command(tmp_path / "a", argv, cwd=tmp_path)
+    frozen = stream_keeper.keeper_command(tmp_path / "a", argv, cwd=tmp_path, max_log_bytes=1)
     assert frozen[:2] == ["/opt/clauster/clauster", procutil.STREAM_KEEPER_SUBCOMMAND]
     assert procutil.is_stream_keeper_cmdline(frozen)
     assert not procutil.is_keeper_cmdline(frozen)
@@ -781,42 +815,72 @@ def test_keeper_command_source_and_frozen_forms(monkeypatch, tmp_path):
 def test_launch_refuses_before_it_makes_anything(tmp_path, monkeypatch):
     target = tmp_path / "agent"
     with pytest.raises(stream_keeper.StreamKeeperError, match="absolute"):
-        stream_keeper.launch(target, ["claude"], cwd=tmp_path, env_overlay=None)
+        stream_keeper.launch(
+            target, ["claude"], cwd=tmp_path, env_overlay=None, max_log_bytes=_CAP
+        )
     assert not target.exists()
     existing = tmp_path / "existing"
     existing.mkdir()
+    for bad_cap in (0, -1, True, 1.5):
+        with pytest.raises(stream_keeper.StreamKeeperError, match="size cap"):
+            stream_keeper.launch(
+                target, [sys.executable], cwd=tmp_path, env_overlay=None, max_log_bytes=bad_cap
+            )
+    assert not target.exists()
     with pytest.raises(FileExistsError):
-        stream_keeper.launch(existing, [sys.executable], cwd=tmp_path, env_overlay=None)
+        stream_keeper.launch(
+            existing, [sys.executable], cwd=tmp_path, env_overlay=None, max_log_bytes=_CAP
+        )
     monkeypatch.setattr(sys, "platform", "win32")
     assert stream_keeper.is_supported() is False
     with pytest.raises(stream_keeper.StreamKeeperError, match="Windows keeps claustrum"):
-        stream_keeper.launch(target, [sys.executable], cwd=tmp_path, env_overlay=None)
+        stream_keeper.launch(
+            target, [sys.executable], cwd=tmp_path, env_overlay=None, max_log_bytes=_CAP
+        )
     assert not target.exists()
 
 
 def test_keeper_on_windows_refuses_to_run(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "platform", "win32")
-    assert stream_keeper.run_keeper(tmp_path, [sys.executable], cwd=None) == 2
+    assert stream_keeper.run_keeper(tmp_path, [sys.executable], cwd=None, max_log_bytes=_CAP) == 2
     assert "Windows keeps the claustrum daemon" in capsys.readouterr().err
 
 
 def test_main_parses_the_argv_after_the_separator(monkeypatch, tmp_path):
     seen: dict[str, object] = {}
 
-    def fake_run(agent_dir, argv, *, cwd):
-        seen.update(agent_dir=agent_dir, argv=argv, cwd=cwd)
+    def fake_run(agent_dir, argv, *, cwd, max_log_bytes):
+        seen.update(agent_dir=agent_dir, argv=argv, cwd=cwd, max_log_bytes=max_log_bytes)
         return 5
 
     monkeypatch.setattr(stream_keeper, "run_keeper", fake_run)
-    rc = stream_keeper.main(["--dir", str(tmp_path), "--cwd", "/w", "--", "/bin/claude", "-p"])
+    base = ["--dir", str(tmp_path), "--max-log-bytes", "4096"]
+    rc = stream_keeper.main([*base, "--cwd", "/w", "--", "/bin/claude", "-p"])
     assert rc == 5
-    assert seen == {"agent_dir": tmp_path, "argv": ["/bin/claude", "-p"], "cwd": "/w"}
+    assert seen == {
+        "agent_dir": tmp_path,
+        "argv": ["/bin/claude", "-p"],
+        "cwd": "/w",
+        "max_log_bytes": 4096,
+    }
     with pytest.raises(SystemExit):
-        stream_keeper.main(["--dir", str(tmp_path), "--"])
+        stream_keeper.main([*base, "--"])
     with pytest.raises(SystemExit):
         stream_keeper.main([])  # --dir is required
-    assert stream_keeper.main(["--dir", str(tmp_path), "/bin/claude"]) == 5  # no separator
+    assert stream_keeper.main([*base, "/bin/claude"]) == 5  # no separator
     assert seen["argv"] == ["/bin/claude"]
+
+
+@pytest.mark.parametrize("cap", [None, "0", "-5", "1.5", "lots"])
+def test_main_refuses_a_missing_or_bad_log_cap(monkeypatch, tmp_path, capsys, cap):
+    monkeypatch.setattr(stream_keeper, "run_keeper", _raise(AssertionError("must not run")))
+    args = ["--dir", str(tmp_path)]
+    if cap is not None:
+        args += ["--max-log-bytes", cap]
+    with pytest.raises(SystemExit) as exc:
+        stream_keeper.main([*args, "--", "/bin/claude"])
+    assert exc.value.code == 2
+    assert "--max-log-bytes" in capsys.readouterr().err
 
 
 def test_a_new_file_is_closed_when_its_mode_cannot_be_set(tmp_path, monkeypatch):
@@ -833,7 +897,9 @@ def test_launch_makes_a_relative_cwd_absolute(tmp_path, agent_argv, monkeypatch)
     (tmp_path / "project").mkdir()
     monkeypatch.chdir(tmp_path)
     agent_dir = tmp_path / "agent"
-    proc = stream_keeper.launch(agent_dir, agent_argv, cwd=Path("project"), env_overlay=None)
+    proc = stream_keeper.launch(
+        agent_dir, agent_argv, cwd=Path("project"), env_overlay=None, max_log_bytes=_CAP
+    )
     try:
         _wait_for(lambda: stream_keeper.read_sidecar(agent_dir).get("state") == "running")
         _send(agent_dir, "cwd", "exit 0")
@@ -847,7 +913,9 @@ def test_launch_makes_a_relative_cwd_absolute(tmp_path, agent_argv, monkeypatch)
 
 def test_launch_makes_a_private_directory_and_starts_the_keeper(tmp_path, agent_argv):
     agent_dir = tmp_path / "agent"
-    proc = stream_keeper.launch(agent_dir, agent_argv, cwd=tmp_path, env_overlay=None)
+    proc = stream_keeper.launch(
+        agent_dir, agent_argv, cwd=tmp_path, env_overlay=None, max_log_bytes=_CAP
+    )
     try:
         assert stat.S_IMODE(agent_dir.stat().st_mode) == 0o700
         _wait_for(lambda: stream_keeper.read_sidecar(agent_dir).get("state") == "running")
@@ -872,7 +940,9 @@ def test_a_module_in_the_project_directory_never_runs_in_the_keeper(tmp_path, ag
         f"open({str(marker)!r}, 'w').close()\nraise SystemExit(99)\n", encoding="utf-8"
     )
     agent_dir = tmp_path / "agent"
-    proc = stream_keeper.launch(agent_dir, agent_argv, cwd=project, env_overlay=None)
+    proc = stream_keeper.launch(
+        agent_dir, agent_argv, cwd=project, env_overlay=None, max_log_bytes=_CAP
+    )
     try:
         _wait_for(lambda: stream_keeper.read_sidecar(agent_dir).get("state") == "running")
         _send(agent_dir, "cwd", "exit 0")
@@ -893,7 +963,11 @@ _STARTER = textwrap.dedent(
     from pathlib import Path
     from clauster import stream_keeper
     proc = stream_keeper.launch(
-        Path(sys.argv[1]), sys.argv[3:], cwd=Path(sys.argv[2]), env_overlay={"FROM_OVERLAY": "1"}
+        Path(sys.argv[1]),
+        sys.argv[3:],
+        cwd=Path(sys.argv[2]),
+        env_overlay={"FROM_OVERLAY": "1"},
+        max_log_bytes=1024 * 1024,
     )
     print(proc.pid, flush=True)
     time.sleep(120)
