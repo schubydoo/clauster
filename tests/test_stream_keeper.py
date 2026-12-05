@@ -636,15 +636,33 @@ def test_stop_agent_falls_back_to_the_pid_when_the_group_is_gone(monkeypatch):
     assert killed == ["kill"]
 
 
-def test_the_signal_forwarder_never_signals_a_reaped_agent(monkeypatch):
+def test_the_signal_forwarder_keeps_an_early_signal_and_spares_a_reaped_agent(monkeypatch):
     sent: list[tuple[int, int]] = []
     monkeypatch.setattr(stream_keeper.os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    forward = stream_keeper._SignalForwarder()
+    forward(signal.SIGINT, None)  # before there is an agent: kept
+    assert sent == []
     proc = types.SimpleNamespace(pid=4321, returncode=None)
-    forward = stream_keeper._signal_forwarder(proc)  # type: ignore[arg-type]
+    forward.attach(proc)  # type: ignore[arg-type]
     forward(signal.SIGTERM, None)
     proc.returncode = -15
     forward(signal.SIGTERM, None)
-    assert sent == [(4321, signal.SIGTERM)]
+    assert sent == [(4321, signal.SIGINT), (4321, signal.SIGTERM)]
+
+
+@pytest.mark.usefixtures("keep_signals")
+def test_a_sigterm_before_the_agent_starts_is_passed_on(agent_dir, agent_argv, monkeypatch):
+    real_popen = subprocess.Popen
+
+    def signal_then_spawn(*args, **kwargs):
+        os.kill(os.getpid(), signal.SIGTERM)  # lands while the keeper sets the agent up
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(stream_keeper.subprocess, "Popen", signal_then_spawn)
+    assert stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None) == -signal.SIGTERM
+    info = stream_keeper.read_sidecar(agent_dir)
+    assert info["state"] == "exited"
+    assert info["exit_code"] == -signal.SIGTERM
 
 
 def test_read_rest_stops_after_its_read_limit(agent_dir, monkeypatch):
@@ -747,8 +765,8 @@ def test_stderr_is_still_capped_after_the_agent_closes_stdout(agent_dir, agent_a
 def test_keeper_command_source_and_frozen_forms(monkeypatch, tmp_path):
     argv = ["/usr/bin/claude", "-p"]
     cmd = stream_keeper.keeper_command(tmp_path / "a", argv, cwd=tmp_path)
-    assert cmd[:3] == [sys.executable, "-m", "clauster.stream_keeper"]
-    assert cmd[3:] == ["--dir", str(tmp_path / "a"), "--cwd", str(tmp_path), "--", *argv]
+    assert cmd[:4] == [sys.executable, "-P", "-m", "clauster.stream_keeper"]
+    assert cmd[4:] == ["--dir", str(tmp_path / "a"), "--cwd", str(tmp_path), "--", *argv]
     assert procutil.is_stream_keeper_cmdline(cmd)
     assert not procutil.is_keeper_cmdline(cmd)
 
@@ -808,6 +826,23 @@ def test_a_new_file_is_closed_when_its_mode_cannot_be_set(tmp_path, monkeypatch)
         stream_keeper._create_file(tmp_path / "f")
     if before is not None:
         assert len(os.listdir("/proc/self/fd")) == before
+    assert not (tmp_path / "f").exists()  # an empty segment left behind would read as a hole
+
+
+def test_launch_makes_a_relative_cwd_absolute(tmp_path, agent_argv, monkeypatch):
+    (tmp_path / "project").mkdir()
+    monkeypatch.chdir(tmp_path)
+    agent_dir = tmp_path / "agent"
+    proc = stream_keeper.launch(agent_dir, agent_argv, cwd=Path("project"), env_overlay=None)
+    try:
+        _wait_for(lambda: stream_keeper.read_sidecar(agent_dir).get("state") == "running")
+        _send(agent_dir, "cwd", "exit 0")
+        assert proc.wait(20) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert json.dumps({"cwd": str(tmp_path / "project")}).encode() in _stream(agent_dir)
 
 
 def test_launch_makes_a_private_directory_and_starts_the_keeper(tmp_path, agent_argv):

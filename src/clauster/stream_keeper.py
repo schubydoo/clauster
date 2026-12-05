@@ -53,14 +53,20 @@ no hole. The rules for a reader:
   (its pid no longer matches ``keeper_start_ticks`` / ``keeper_proc_start`` and
   ``boot_id``) while ``state`` is still ``starting`` or ``running``, nothing can write the
   stream either: the exit then sits after the newest segment's last byte, with no code.
+* A process the agent started can outlive the agent and the keeper, in the agent's
+  process group (its id is ``agent_pid``). The keeper never signals that group after it
+  reaped the agent, and that process's output after the exit grace is lost. A stop path
+  that must end it signals the group while the agent still runs.
 
 **Writing to** ``stdin``. Open the FIFO with ``O_WRONLY | O_NONBLOCK``: with no reader
 the open fails at once with ``ENXIO``, and with no FIFO it fails with ``ENOENT``, and both
 mean the agent is gone. A blocking open with no reader waits for ever, and removing the
 FIFO does not wake it. Keep the fd non-blocking and handle ``EAGAIN`` when the 64 KiB pipe
-is full. The keeper does not serialize writes: a writer must do that per agent (see the
-transport module docstring), because writes larger than ``PIPE_BUF`` from two writers
-interleave.
+is full. A write that fails with ``EPIPE`` means the agent is gone. An ``EAGAIN`` that
+does not clear is checked against the sidecar ``state``: a process the agent started can
+hold the read end after the agent exits. The keeper does not serialize writes: a writer
+must do that per agent (see the transport module docstring), because writes larger than
+``PIPE_BUF`` from two writers interleave.
 
 POSIX only. Windows has no FIFO, and a named-pipe keeper is not built: on Windows
 :func:`is_supported` is False, and hosted sessions keep the claustrum daemon for 1.7.
@@ -208,6 +214,18 @@ def _check_agent_dir(agent_dir: Path) -> str | None:
     return None
 
 
+def _unlink_quietly(path: Path) -> None:
+    """Remove ``path``; one that is already gone, or cannot be removed, is left as it is."""
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
+def _close_quietly(fd: int) -> None:
+    """Close ``fd``; a close that reports an error still releases it."""
+    with contextlib.suppress(OSError):
+        os.close(fd)
+
+
 def _create_file(path: Path) -> int:
     """Create ``path`` as a new ``0600`` file and return a write-only, append-only fd."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, _FILE_MODE)
@@ -215,6 +233,7 @@ def _create_file(path: Path) -> int:
         os.fchmod(fd, _FILE_MODE)  # the umask can only take bits away; make it exact
     except OSError:
         os.close(fd)
+        _unlink_quietly(path)  # an empty segment left behind would read as a hole
         raise
     return fd
 
@@ -353,12 +372,6 @@ class _SegmentLog:
         os.close(self._fd)
 
 
-def _unlink_quietly(path: Path) -> None:
-    """Remove ``path``; one that is already gone, or cannot be removed, is left as it is."""
-    with contextlib.suppress(OSError):
-        os.unlink(path)
-
-
 def _open_stdin_fifo(path: Path) -> tuple[int, int]:
     """Make the ``0600`` stdin FIFO and return ``(read_fd, spare_write_fd)``.
 
@@ -398,20 +411,40 @@ def _stop_agent(proc: subprocess.Popen[bytes]) -> None:
             proc.kill()
 
 
-def _signal_forwarder(proc: subprocess.Popen[bytes]) -> Callable[[int, object], None]:
-    """Return a signal handler that passes a stop signal on to the agent's process group.
+class _SignalForwarder:
+    """A signal handler that passes a stop signal on to the agent's process group.
 
-    The keeper then keeps draining, and records the agent's exit when it comes. A reaped
-    agent is not signalled (see :func:`_stop_agent`).
+    The keeper then keeps draining, and records the agent's exit when it comes. It is
+    installed before the agent starts, so a signal in that window does not kill the keeper
+    and leave an agent nobody recorded: the signal is kept and passed on by :meth:`attach`.
+    A reaped agent is not signalled (see :func:`_stop_agent`).
     """
 
-    def _forward(signum: int, _frame: object) -> None:
-        """Pass ``signum`` on to the agent's group while the agent is not reaped."""
-        if proc.returncode is None:
+    def __init__(self) -> None:
+        """Start with no agent and no kept signal."""
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._pending: list[int] = []
+
+    def __call__(self, signum: int, _frame: object) -> None:
+        """Pass ``signum`` on to the agent's group, or keep it until there is an agent."""
+        if self._proc is None:
+            self._pending.append(signum)
+        else:
+            self._send(signum)
+
+    def attach(self, proc: subprocess.Popen[bytes]) -> None:
+        """Forward to ``proc`` from now on, and pass on the signals kept until now."""
+        self._proc = proc
+        for signum in self._pending:
+            self._send(signum)
+        self._pending.clear()
+
+    def _send(self, signum: int) -> None:
+        """Signal the agent's process group while the agent is not reaped."""
+        proc = self._proc
+        if proc is not None and proc.returncode is None:
             with contextlib.suppress(OSError):
                 os.killpg(proc.pid, signum)
-
-    return _forward
 
 
 def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
@@ -456,6 +489,11 @@ def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
 
     fifo_path = agent_dir / STDIN_NAME
     stderr_path = agent_dir / STDERR_NAME
+    # A caught signal goes back to the default in the agent at exec, so the agent does not
+    # inherit this handler.
+    forwarder = _SignalForwarder()
+    for signum in _FORWARDED_SIGNALS:
+        signal.signal(signum, forwarder)
     try:
         # `on_failure` undoes a start that did not finish; `spawned` closes the fds that
         # only the agent keeps, whether the start finished or not.
@@ -464,15 +502,15 @@ def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
             on_failure.callback(_unlink_quietly, fifo_path)
             on_failure.callback(os.close, fifo_write)
             with contextlib.ExitStack() as spawned:
-                spawned.callback(os.close, fifo_read)
+                spawned.callback(_close_quietly, fifo_read)
                 log = _SegmentLog(agent_dir, segment_bytes())
                 on_failure.callback(log.close)
                 os.close(_create_file(stderr_path))  # a new 0600 file, which the helper opens
                 stderr_fd = bridge_launch.open_capture_fd(stderr_path)
-                spawned.callback(os.close, stderr_fd)
+                spawned.callback(_close_quietly, stderr_fd)
                 out_read, out_write = os.pipe()
                 on_failure.callback(os.close, out_read)
-                spawned.callback(os.close, out_write)
+                spawned.callback(_close_quietly, out_write)
                 proc = subprocess.Popen(
                     argv,
                     cwd=cwd,
@@ -491,12 +529,10 @@ def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
         _write_sidecar(sidecar, base)
         return 71
 
-    # After the spawn, because an ignored signal stays ignored across exec and a handler
-    # goes back to the default: only the keeper ignores a hangup, so it outlives the
-    # terminal of whatever started it.
+    # After the spawn, because an ignored signal stays ignored across exec: only the keeper
+    # ignores a hangup, so it outlives the terminal of whatever started it.
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    for signum in _FORWARDED_SIGNALS:
-        signal.signal(signum, _signal_forwarder(proc))
+    forwarder.attach(proc)
     base["agent_pid"] = proc.pid
     base["agent_proc_start"], base["agent_start_ticks"] = procutil.proc_start_pair(proc.pid)
     base["state"] = "running"
@@ -507,8 +543,9 @@ def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
         try:
             log.close()
         except OSError as exc:
-            fault = fault or f"could not close the agent's output log: {exc}"
-            _report(fault)
+            close_fault = f"could not close the agent's output log: {exc}"
+            _report(close_fault)
+            fault = fault or close_fault
         with contextlib.suppress(OSError):
             os.close(fifo_write)
         _unlink_quietly(fifo_path)
@@ -625,14 +662,15 @@ def _drain(
 def keeper_command(agent_dir: Path, argv: list[str], *, cwd: Path) -> list[str]:
     """Return the argv that runs a stream keeper for ``argv``.
 
-    Source: ``<python> -m clauster.stream_keeper …``. A frozen binary cannot use ``-m``,
+    Source: ``<python> -P -m clauster.stream_keeper …``: ``-P`` keeps the working
+    directory off ``sys.path``. A frozen binary cannot use ``-m``,
     so it runs itself with :data:`~clauster.procutil.STREAM_KEEPER_SUBCOMMAND`, which
     :func:`clauster.__main__.main` routes here.
     """
     if getattr(sys, "frozen", False):
         launcher = [sys.executable, procutil.STREAM_KEEPER_SUBCOMMAND]
     else:
-        launcher = [sys.executable, "-m", "clauster.stream_keeper"]
+        launcher = [sys.executable, "-P", "-m", "clauster.stream_keeper"]
     return [*launcher, "--dir", str(agent_dir), "--cwd", str(cwd), "--", *argv]
 
 
@@ -653,7 +691,7 @@ def launch(
 
     The keeper's working directory is ``agent_dir``, and only the agent runs in ``cwd``:
     ``python -m`` puts the working directory first on ``sys.path``, so a project file
-    such as ``json.py`` would otherwise run inside the keeper.
+    such as ``json.py`` would otherwise run inside the keeper (``-P`` also keeps it off).
 
     Raises :class:`StreamKeeperError` on Windows or for an argv :func:`check_argv`
     refuses, both before anything is made, and ``OSError`` when the directory, the log or
@@ -665,6 +703,7 @@ def launch(
     if problem is not None:
         raise StreamKeeperError(problem)
     agent_dir = Path(os.path.abspath(agent_dir))
+    cwd = Path(os.path.abspath(cwd))  # the keeper runs elsewhere, so a relative cwd would move
     agent_dir.mkdir(mode=_DIR_MODE)
     os.chmod(agent_dir, _DIR_MODE)
     log_fd = _create_file(agent_dir / KEEPER_LOG_NAME)
