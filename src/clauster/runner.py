@@ -2885,8 +2885,9 @@ class SessionRunner:
                     stop_request = await asyncio.to_thread(self._request_keeper_stop, instance)
                 else:
                     await asyncio.to_thread(self._signal_stop, pid, twice=twice)
+                forced = False
                 try:
-                    await self._await_exit(
+                    forced = await self._await_exit(
                         project_name,
                         pid,
                         instance.bridge_proc_start,
@@ -2895,9 +2896,19 @@ class SessionRunner:
                     )
                 finally:
                     if stop_request is not None:
-                        await asyncio.to_thread(
+                        taken = await asyncio.to_thread(
                             self._clear_keeper_stop, stop_request, instance.instance_id
                         )
+                        if taken and forced:
+                            # The keeper typed the keys (or failed to, after it took the
+                            # request), but the bridge outlived the grace: say so, as the
+                            # other force-kill paths of this stop do.
+                            _log.warning(
+                                "stop of %s: the bridge did not exit after the keeper relayed "
+                                "the stop; it was force-killed and its cloud session may "
+                                "remain",
+                                instance.instance_id,
+                            )
             if keeper_pid is not None:  # pragma: skip-on-win
                 await asyncio.to_thread(
                     self._cleanup_keeper,
@@ -3171,19 +3182,20 @@ class SessionRunner:
         return request
 
     @staticmethod
-    def _clear_keeper_stop(request: Path, instance_id: str) -> None:
-        """Remove a stop request the keeper did not consume, and warn that it did not.
+    def _clear_keeper_stop(request: Path, instance_id: str) -> bool:
+        """Remove a stop request the keeper did not consume; return whether it consumed it.
 
         The keeper removes the request when it types the first Ctrl-C, so a request that is
         still here means the bridge did not stop through the keeper: it was force-killed, or
         it exited for another reason, and its cloud session may remain. A request that
         cannot be removed is logged too, so a later keeper of the same spawn cannot act on it
-        unseen (each spawn has its own file name, so no other bridge reads it).
+        unseen (each spawn has its own file name, so no other bridge reads it). ``True`` only
+        when the request is gone, which means the keeper took it.
         """
         try:
             request.unlink()
         except FileNotFoundError:
-            return  # the keeper took the request: the normal case
+            return True  # the keeper took the request: the normal case
         except OSError as exc:
             _log.warning(
                 "stop of %s: could not remove the keeper stop request %s (%s)",
@@ -3191,13 +3203,14 @@ class SessionRunner:
                 request,
                 exc,
             )
-            return
+            return False
         _log.warning(
             "stop of %s: the keeper did not take the stop request, so the bridge was not "
             "stopped through it (force-killed or exited by itself); its cloud session may "
             "remain",
             instance_id,
         )
+        return False
 
     @staticmethod
     def _signal_stop(pid: int, *, twice: bool = False) -> None:
@@ -3227,8 +3240,11 @@ class SessionRunner:
         *,
         start_ticks: int | None,  # keyword-required — see _recover_keeper_pid (#1399)
         boot_id: str | None,  # keyword-required — must match stop()'s own liveness check
-    ) -> None:
+    ) -> bool:
         """Wait out the shutdown grace, then force the tree down and reap the child.
+
+        Return whether the grace ran out and the tree was force-killed, so a caller can say
+        that a stop it asked for gently was not taken (TASK-237).
 
         ``name`` is not read: the wait is entirely on the (``pid``, ``proc_start``) pair,
         and no per-project lock or flock is taken here despite the call site passing one.
@@ -3240,6 +3256,7 @@ class SessionRunner:
         leaving a bridge that ignored the signal running, under a card marked STOPPED that
         ``_reconcile_status`` will never promote back.
         """
+        forced = False
         for _ in range(20):  # ~5s grace for a clean shutdown
             alive = await asyncio.to_thread(
                 procutil.is_live_bridge, pid, proc_start, start_ticks=start_ticks, boot_id=boot_id
@@ -3251,7 +3268,9 @@ class SessionRunner:
             # Ignored the graceful signal (or a wrapper process is lingering, e.g.
             # a Windows .cmd shim parked at cmd.exe's prompt) -> force the tree down.
             await asyncio.to_thread(procutil.force_kill_tree, pid)
+            forced = True
         await asyncio.to_thread(procutil.reap_if_exited, pid)
+        return forced
 
     # ----- reattach / adopt / rediscover (delegate to :class:`Rediscovery`, #1157) -----
     # The reattach/adopt/rediscover surface lives in :mod:`clauster.rediscovery`; these thin

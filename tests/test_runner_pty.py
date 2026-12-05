@@ -2079,10 +2079,13 @@ def _live_pty_instance(log_path: Path | None, *, resume_mode: str = "pty"):
     )
 
 
-def _stub_stop_waits(runner, monkeypatch, seen: list, *, consume: bool = False) -> None:
+def _stub_stop_waits(
+    runner, monkeypatch, seen: list, *, consume: bool = False, forced: bool = False
+) -> None:
     """Make ``stop`` see a live bridge, and record the stop request while it waits.
 
     ``consume`` plays the keeper: it removes the request, as the first Ctrl-C does.
+    ``forced`` is what the wait reports: the grace ran out and the tree was force-killed.
     """
     monkeypatch.setattr(procutil, "is_live_bridge", lambda *a, **k: True)
     signals: list = []
@@ -2097,6 +2100,7 @@ def _stub_stop_waits(runner, monkeypatch, seen: list, *, consume: bool = False) 
         if consume:
             for request in found:
                 request.unlink()
+        return forced
 
     monkeypatch.setattr(runner, "_await_exit", _await_exit)
 
@@ -2144,6 +2148,49 @@ async def test_windows_pty_stop_warns_when_the_keeper_ignores_the_request(
     assert not (log_path.parent / "alpha-1700000000000-1.keeper.stop").exists()  # cleared
     assert "the keeper did not take the stop request" in caplog.text
     assert "cloud session may remain" in caplog.text
+
+
+async def test_windows_pty_stop_warns_when_the_bridge_outlives_a_relayed_stop(
+    runner_config, monkeypatch, caplog
+) -> None:
+    """The keeper took the request but the grace ran out: the force kill is reported."""
+    runner, _ = _pty_runner(runner_config)
+    log_path = runner_config[0].state_dir / "logs" / "alpha-1700000000000-1.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    inst = _live_pty_instance(log_path)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen, consume=True, forced=True)
+
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        await runner.stop(inst.instance_id)
+
+    assert "did not exit after the keeper relayed the stop" in caplog.text
+    assert "cloud session may remain" in caplog.text
+    assert "did not take the stop request" not in caplog.text  # one warning, the right one
+
+
+@pytest.mark.parametrize(("alive", "forced"), [(True, True), (False, False)])
+async def test_await_exit_reports_whether_it_force_killed(
+    runner_config, monkeypatch, alive, forced
+) -> None:
+    """The wait says when the grace ran out, so a gentle stop's caller can report it."""
+    runner, _ = _pty_runner(runner_config)
+    kills: list[int] = []
+    monkeypatch.setattr(procutil, "is_live_bridge", lambda *a, **k: alive)
+    monkeypatch.setattr(procutil, "force_kill_tree", kills.append)
+    monkeypatch.setattr(procutil, "reap_if_exited", lambda pid: None)
+
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+
+    result = await runner._await_exit("alpha", 4343, 100.0, start_ticks=None, boot_id=None)
+
+    assert result is forced
+    assert kills == ([4343] if forced else [])
 
 
 async def test_windows_pty_stop_clears_the_request_when_the_wait_fails(
@@ -2238,8 +2285,9 @@ def test_clear_keeper_stop_logs_a_failed_unlink(tmp_path, monkeypatch, caplog) -
 
     monkeypatch.setattr(Path, "unlink", _refuse)
     with caplog.at_level("WARNING", logger="clauster.runner"):
-        SessionRunner._clear_keeper_stop(request, "inst-1")
+        taken = SessionRunner._clear_keeper_stop(request, "inst-1")
 
+    assert taken is False  # not known to be taken: no claim that the keeper relayed it
     assert "could not remove the keeper stop request" in caplog.text
     assert "inst-1" in caplog.text
 
@@ -2247,8 +2295,9 @@ def test_clear_keeper_stop_logs_a_failed_unlink(tmp_path, monkeypatch, caplog) -
 def test_clear_keeper_stop_is_quiet_when_the_keeper_took_it(tmp_path, caplog) -> None:
     """No request left means the keeper relayed the stop: the normal case logs nothing."""
     with caplog.at_level("DEBUG", logger="clauster.runner"):
-        SessionRunner._clear_keeper_stop(tmp_path / "alpha-1-1.keeper.stop", "inst-1")
+        taken = SessionRunner._clear_keeper_stop(tmp_path / "alpha-1-1.keeper.stop", "inst-1")
 
+    assert taken is True
     assert caplog.text == ""
 
 

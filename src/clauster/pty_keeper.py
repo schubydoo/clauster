@@ -1021,8 +1021,10 @@ class _StopRelay:
             _report_keeper_fault(f"could not type the stop key into the bridge console: {exc}")
             return
         if self._presses == 2:
-            # The pair is typed. If claude did not exit (the first Ctrl-C can only cancel a
-            # running turn), a later stop writes a new request, which gets its own pair.
+            # The pair is typed. If claude does not exit (the first Ctrl-C can only cancel a
+            # running turn), the runner force-kills it when the same grace ends. The reset
+            # matters only when that stop is cut short (cancelled, or Clauster restarts
+            # mid-grace): the request of a later stop then gets its own pair.
             self._presses = 0
 
 
