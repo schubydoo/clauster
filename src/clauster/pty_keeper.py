@@ -1013,7 +1013,9 @@ class _StopRelay:
         elif self._presses >= 2 or now - self._last_press < _STOP_KEY_GAP:
             return
         self._presses += 1
-        self._last_press = now
+        # The time of the key itself, not of the tick start: the request-file steps above
+        # can take long on a slow disk and would shorten the real gap (TASK-625).
+        self._last_press = time.monotonic()
         try:
             proc.write(_STOP_KEY)
         except Exception as exc:  # noqa: BLE001 — any pywinpty fault; report it, never raise
