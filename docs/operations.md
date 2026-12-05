@@ -600,7 +600,8 @@ these limits:
   update the card, but send nothing. A new bridge process, for example after a
   resume, starts with a clean card and a new 10-minute period.
 - **Only a running bridge alerts.** A refusal while a bridge starts gives no
-  alert.
+  alert, except in the last poll interval before the bridge is running: the
+  first poll after the start can count those refusals.
 - **Clauster sees only refusals while it runs.** A refusal while Clauster is
   stopped gives no alert. `clauster doctor` still shows it.
 - **It needs Linux.** On macOS and Windows there is no counter, so nothing alerts.
