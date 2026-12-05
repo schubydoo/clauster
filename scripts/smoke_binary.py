@@ -101,6 +101,25 @@ def _check_pty_keeper_routed(binary: Path) -> None:
     print("pty-keeper subcommand: routed OK")
 
 
+def _check_stream_keeper_routed(binary: Path) -> None:
+    """Assert the hidden ``__stream-keeper__`` frozen entry point routes to its keeper CLI.
+
+    The same check as :func:`_check_pty_keeper_routed`, for the keeper that holds a hosted
+    agent's pipes (TASK-611). A wired route reaches ``clauster.stream_keeper``'s own
+    argparse, whose required-arg error names ``--dir``.
+    """
+    result = subprocess.run(
+        [str(binary), "__stream-keeper__"], capture_output=True, text=True, timeout=60
+    )
+    out = result.stdout + result.stderr
+    if "unrecognized arguments" in out or "--dir" not in out:
+        raise SystemExit(
+            f"`__stream-keeper__` did not route to the keeper CLI (rc={result.returncode}) — "
+            f"hosted sessions on the stream keeper would fail to launch on the binary:\n{out}"
+        )
+    print("stream-keeper subcommand: routed OK")
+
+
 def _check_boot(binary: Path) -> None:
     """Boot ``<binary> run`` against a throwaway config and confirm ``/healthz`` serves.
 
@@ -508,6 +527,7 @@ def main() -> int:
         raise SystemExit(f"fake claude fixture not found: {FAKE_CLAUDE}")
     _check_version(binary)
     _check_pty_keeper_routed(binary)
+    _check_stream_keeper_routed(binary)
     _check_boot(binary)
     _check_child_env(binary)
     print("smoke OK")
