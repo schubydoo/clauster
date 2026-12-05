@@ -484,7 +484,8 @@ these files yourself, by hand or from a scheduled job. Delete only files that no
 running session writes. On Linux and macOS, a running session keeps writing to
 a file that you delete, and that output is lost. This
 command deletes the transcripts and session debug logs that nobody changed for
-30 days:
+30 days. If you set `state_dir`, replace `~/.clauster/logs` with the `logs`
+folder in it.
 
 ```sh
 find ~/.clauster/logs -type f \( -name 'bridge-transcript-*.jsonl*' \
