@@ -365,6 +365,8 @@ class RunnerState:
         :func:`atomicio.cross_process_lock`, which treats it as before.
         """
         target = (self._config.projects_root / name).expanduser()
+        if "\x00" in str(target):
+            return None  # POSIX realpath raises ValueError here, but Windows realpath returns it
         try:
             real = bounded_realpath(target)
         except ValueError:

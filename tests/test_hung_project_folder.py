@@ -340,6 +340,31 @@ def test_a_name_with_a_nul_byte_is_not_a_hang(runner_config):
     assert runner._registry._folder_key("ab\x00cd") is None
 
 
+def test_a_nul_byte_name_is_not_walked_where_realpath_accepts_it(runner_config, monkeypatch):
+    # On Windows, realpath returns a NUL path instead of raising ValueError (CI, 3.11 + 3.14).
+    walked: list[Path] = []
+
+    def _accepts(path):
+        walked.append(path)
+        return str(path)
+
+    monkeypatch.setattr(runner_state, "bounded_realpath", _accepts)
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    assert runner._registry._folder_key("ab\x00cd") is None
+    assert walked == []
+
+
+def test_a_realpath_value_error_is_not_a_hang(runner_config, monkeypatch):
+    def _raises(path):
+        raise ValueError("malformed")
+
+    monkeypatch.setattr(runner_state, "bounded_realpath", _raises)
+    config, claude_json = runner_config
+    runner = SessionRunner(config, claude_json=claude_json)
+    assert runner._registry._folder_key("alpha") is None
+
+
 @pytest.mark.parametrize("name", ["/mnt/hung/a/x", "..", "a/../../b", "ab\x00cd", ""])
 async def test_a_request_name_is_validated_before_any_walk(runner_config, monkeypatch, name):
     # Spawn and adopt take the name from the request. An absolute or ``..`` name must not
