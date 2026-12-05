@@ -1048,6 +1048,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#task-limit-event-task-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task-limit event (task-limit)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1582,6 +1593,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#task-limit-event-task-limit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task-limit event (task-limit)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1884,6 +1906,13 @@ can branch on the body without parsing <code>event</code>.</p>
 </code></pre></div>
 <p><code>status</code> is <code>done</code> or <code>error</code>. The clone <strong>URL is never sent</strong> (it can carry
   credentials); on a failure, <code>error</code> is the redacted failure detail.</p>
+<h3 id="task-limit-event-task-limit">Task-limit event (<code>task-limit</code>)<a class="headerlink" href="#task-limit-event-task-limit" title="Permanent link">&para;</a></h3>
+<p>Clauster sends <code>task-limit</code> when the task limit of a running bridge refuses a process or
+thread start (<code>instance_defaults.bridge_task_limit</code>). It sends at most one per bridge process in
+10 minutes. The event <strong>defaults to disabled</strong>. The body has the bridge-event shape above,
+with <code>"event": "task-limit"</code> and no <code>event_type</code>. See
+<a href="../operations/#contain-one-projects-task-use">Operations → Contain one project's task use</a>
+for when it fires.</p>
 
 
 

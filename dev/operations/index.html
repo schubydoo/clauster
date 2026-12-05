@@ -2281,6 +2281,7 @@ own dashboard. They are <strong>off by default</strong> and need no extra depend
 <a id="__codelineno-11-13" name="__codelineno-11-13" href="#__codelineno-11-13"></a><span class="w">    </span><span class="nt">bg-settled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <a id="__codelineno-11-14" name="__codelineno-11-14" href="#__codelineno-11-14"></a><span class="w">    </span><span class="nt">permission-needed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <a id="__codelineno-11-15" name="__codelineno-11-15" href="#__codelineno-11-15"></a><span class="w">    </span><span class="nt">clone-done</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-11-16" name="__codelineno-11-16" href="#__codelineno-11-16"></a><span class="w">    </span><span class="nt">task-limit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </code></pre></div>
 <h3 id="events">Events<a class="headerlink" href="#events" title="Permanent link">&para;</a></h3>
 <ul>
@@ -2292,6 +2293,10 @@ own dashboard. They are <strong>off by default</strong> and need no extra depend
   highest-value "come look" signal), and <code>clone-done</code> (a clone finished). <strong>Default
   off</strong> — opt in per key, so a sensitive attention signal never starts egressing on
   upgrade alone. Each carries an <code>event_type</code> discriminator and a distinct shape.</li>
+<li><strong><code>task-limit</code></strong> — the task limit of a running bridge refused a process or
+  thread start, at most once per bridge process in 10 minutes (see
+  <a href="#contain-one-projects-task-use">Contain one project's task use</a>). It has the
+  bridge-event payload. <strong>Default off.</strong></li>
 </ul>
 <p>Every payload is redaction-safe by construction — the raw <code>session_&lt;ULID&gt;</code> (a
 correlatable but non-reversible <code>session_ref</code> is sent instead), clone URLs, and
@@ -2518,6 +2523,28 @@ next start.</p>
   of <code>clauster.service</code> no longer apply to them. The user manager's limits apply.</li>
 <li><strong>A stopped user manager stops the scopes.</strong> Linger keeps the manager running
   after logout.</li>
+</ul>
+<p>When the limit refuses a process or thread start of a running bridge, Clauster
+shows it on the card of that bridge. The text gives the number of refused
+starts of that bridge process. Clauster reads the <code>pids.events</code> counter of the
+bridge scope at each poll and compares it with the previous poll. The alert has
+these limits:</p>
+<ul>
+<li><strong>Only a bridge in its own scope alerts.</strong> A bridge that started with no
+  limit shares the counter of the service cgroup, so Clauster cannot tell which
+  bridge a refusal belongs to.</li>
+<li><strong>An outbound alert is opt-in.</strong> Set <code>notifications.notify_on_task_limit: true</code>
+  for a notification, and <code>webhooks.events.task-limit: true</code> for the
+  <code>task-limit</code> webhook event. Both are off by default.</li>
+<li><strong>One alert per bridge process in 10 minutes.</strong> More refusals in that time
+  update the card, but send nothing. A new bridge process, for example after a
+  resume, starts with a clean card and a new 10-minute period.</li>
+<li><strong>Only a running bridge alerts.</strong> A refusal while a bridge starts gives no
+  alert, except in the last poll interval before the bridge is running: the
+  first poll after the start can count those refusals.</li>
+<li><strong>Clauster sees only refusals while it runs.</strong> A refusal while Clauster is
+  stopped gives no alert. <code>clauster doctor</code> still shows it.</li>
+<li><strong>It needs Linux.</strong> On macOS and Windows there is no counter, so nothing alerts.</li>
 </ul>
 <p>To see task use, run <code>clauster doctor</code>. The <code>service tasks</code> check shows the
 current count, the limit, and how many process or thread starts the limit

@@ -2176,7 +2176,7 @@ row in the table above.</p>
 <td><code>bridge_task_limit</code></td>
 <td>int | null</td>
 <td><code>null</code></td>
-<td>Start each bridge in its own systemd user scope with this task limit (<code>TasksMax</code>; threads count). One runaway project then cannot use up the service limit for the others. For example <code>30000</code>, which no heavy workload has confirmed yet. Off by default. <strong>Caveats:</strong> needs Linux, systemd and <code>loginctl enable-linger</code>; without them bridges start with no limit and <code>clauster doctor</code> warns. A standard bridge shares one limit across its sessions, and a bridge at its limit can still fail or die. Scoped bridges leave the service cgroup, so the unit's resource limits no longer apply to them. Accepts 128 to 4194304. Applies at the next bridge start. Set it in the config file: the dashboard config editor cannot change it.</td>
+<td>Start each bridge in its own systemd user scope with this task limit (<code>TasksMax</code>; threads count). One runaway project then cannot use up the service limit for the others. For example <code>30000</code>, which no heavy workload has confirmed yet. Off by default. <strong>Caveats:</strong> needs Linux, systemd and <code>loginctl enable-linger</code>; without them bridges start with no limit and <code>clauster doctor</code> warns. A standard bridge shares one limit across its sessions, and a bridge at its limit can still fail or die. When the limit refuses forks of a running bridge, its card shows it, and <code>notifications.notify_on_task_limit</code> and the <code>task-limit</code> webhook event alert at most once per bridge process in 10 minutes (both off by default). Scoped bridges leave the service cgroup, so the unit's resource limits no longer apply to them. Accepts 128 to 4194304. Applies at the next bridge start. Set it in the config file: the dashboard config editor cannot change it.</td>
 </tr>
 <tr>
 <td><code>session_name_prefix</code></td>
@@ -3008,6 +3008,12 @@ sends nothing — a notification failure never affects a bridge's lifecycle.</p>
 <td><code>false</code></td>
 <td>Notify when a resume/reconnect attempt fails to bring a bridge back up.</td>
 </tr>
+<tr>
+<td><code>notify_on_task_limit</code></td>
+<td>bool</td>
+<td><code>false</code></td>
+<td>Notify when the task limit of a running bridge refuses a new process or thread (<code>instance_defaults.bridge_task_limit</code>). At most one notification per bridge process in 10 minutes. Outbound only.</td>
+</tr>
 </tbody>
 </table>
 <!-- END GEN: notifications -->
@@ -3083,6 +3089,7 @@ session or <strong>reattached</strong> on restart emits no <code>spawn</code>/<c
 <a id="__codelineno-4-13" name="__codelineno-4-13" href="#__codelineno-4-13"></a><span class="w">    </span><span class="nt">bg-settled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <a id="__codelineno-4-14" name="__codelineno-4-14" href="#__codelineno-4-14"></a><span class="w">    </span><span class="nt">permission-needed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <a id="__codelineno-4-15" name="__codelineno-4-15" href="#__codelineno-4-15"></a><span class="w">    </span><span class="nt">clone-done</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-4-16" name="__codelineno-4-16" href="#__codelineno-4-16"></a><span class="w">    </span><span class="nt">task-limit</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </code></pre></div>
 <p>The <code>events</code> map (filtered from the generated table because it's a dict) selects
 which transitions emit. The four <strong>bridge</strong> keys — <code>spawn</code>, <code>ready</code>, <code>stop</code>,
@@ -3091,8 +3098,10 @@ you disable one with e.g. <code>crash: false</code>). The three <strong>extended
 <code>bg-settled</code> (a <code>claude --bg</code> job settled), <code>permission-needed</code> (a hosted session
 parked a tool-permission prompt), <code>clone-done</code> (a clone finished) — default to
 <strong>disabled</strong> when absent: you opt in to each, so a sensitive "come look" signal
-never starts egressing on upgrade alone. An unsupported key is rejected at startup
-rather than silently ignored.</p>
+never starts egressing on upgrade alone. <code>task-limit</code> (the task limit of a running
+bridge refused a process or thread start, see <code>instance_defaults.bridge_task_limit</code>)
+is also <strong>disabled</strong> when absent and sends the bridge-event body. An unsupported key
+is rejected at startup rather than silently ignored.</p>
 <p>Each bridge-event POST body is <code>{"event": "&lt;name&gt;", "project": ..., "label": ...,
 "status": ..., "resume_mode": ..., "spawn_mode": ..., "session_ref": ...}</code>.
 (The payload field <code>resume_mode</code> is the per-session bridge mode — <code>standard</code>/<code>pty</code>
