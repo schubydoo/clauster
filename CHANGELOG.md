@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.7.0 (2026-12-05)
+
+[Compare with 1.6.1](https://github.com/schubydoo/clauster/compare/v1.6.1...v1.7.0)
+
+### Features
+
+- An ended background agent with a recorded session now offers Continue as Interactive Session, which starts a new Interactive Session from its conversation (`--resume <session id> --fork-session`) that does not stop after an idle hour. ([#2033](https://github.com/schubydoo/clauster/pull/2033))
+- Rotate a running bridge's debug log at `logs.bridge_log_max_size_mb` (keeping `logs.keep_rotated` copies), add `logs.stderr_log_max_size_mb` for the `.stderr.log` cap, and document the CLI-owned `bridge-transcript-cse_*.jsonl` files. ([#2031](https://github.com/schubydoo/clauster/pull/2031))
+- Add `hosted.enabled` as the Direct Sessions switch, make the stream keeper the default transport on Linux and macOS, deprecate claustrum, and remove the stream keeper folders of forgotten sessions after `logs.retention_max_age_days`. Read UPGRADING before you upgrade with running claustrum sessions. ([#2051](https://github.com/schubydoo/clauster/pull/2051))
+- Add `hosted.transport` to run Direct Sessions on the stream keeper (Linux and macOS) instead of claustrum, with `clauster doctor` and preflight reporting the selected transport. ([#2042](https://github.com/schubydoo/clauster/pull/2042))
+- The environment reaper now says how many environments it did not consider because they are outside this instance's `projects_root`: an `out_of_scope` field in `GET /api/environments/ghosts`, a line in the dashboard panel, and a count in the `clauster reap-environments` summary. ([#2032](https://github.com/schubydoo/clauster/pull/2032))
+- When the task limit of a running scoped bridge refuses a process or thread start, its card shows the count, and the new `notifications.notify_on_task_limit` toggle and `task-limit` webhook event (both off by default) alert at most once per bridge process in 10 minutes. ([#2038](https://github.com/schubydoo/clauster/pull/2038))
+- New `auth.trusted_proxies` key: when the TCP peer is a listed proxy, the login throttle locks each client by the IP in `X-Forwarded-For` and the server log names that client on its request lines; every auth check still uses the TCP peer. ([#2030](https://github.com/schubydoo/clauster/pull/2030))
+
+### Fixes
+
+- The dead-anchor check before a Server Mode Restart or Resume now logs why it kept the bridge pointer, with no token, session id or environment id. ([#2034](https://github.com/schubydoo/clauster/pull/2034))
+- A Direct Session store that could not be read at startup no longer causes the next save to delete every stored Direct Session row. ([#2053](https://github.com/schubydoo/clauster/pull/2053))
+- Start, Stop, Resume, Adopt and Forget of a project whose folder does not answer now fail with a 409 within about 1 second, and do not run later when the folder answers. ([#2034](https://github.com/schubydoo/clauster/pull/2034))
+- On macOS, a process that exits while Clauster reads its command line no longer raises an error out of the liveness and kill checks. Clauster reads it as not running. ([#2049](https://github.com/schubydoo/clauster/pull/2049))
+- Plugin and marketplace actions refuse a `~/.claude.json` that holds a number the `claude plugin` CLI would rewrite as `null`, and the Settings tab refuses a save that changes `env.ANTHROPIC_BASE_URL` while a credential sent to it is still masked. ([#2029](https://github.com/schubydoo/clauster/pull/2029))
+- The pty keeper no longer runs from the project folder, so a project file named like a Python module (for example `json.py`) can no longer run inside it. ([#2040](https://github.com/schubydoo/clauster/pull/2040))
+- `logs.retention_*` no longer deletes or counts the files the `claude` CLI writes in the logs folder (session transcripts, session debug logs, the `latest` link), so delete those yourself: see the operations guide. ([#2037](https://github.com/schubydoo/clauster/pull/2037))
+- On Windows, the two Ctrl-C keys that stop a pty bridge now stay at least 0.4 s apart when the disk is slow, so claude reads them as two presses. ([#2052](https://github.com/schubydoo/clauster/pull/2052))
+- Add the stream keeper, a POSIX sidecar that will hold a hosted agent's pipes in place of the claustrum daemon; no session uses it yet. ([#2036](https://github.com/schubydoo/clauster/pull/2036))
+- Add the hosted transport over the stream keeper, with reattach after a restart, and record each hosted session's transport; no session uses the keeper yet. ([#2041](https://github.com/schubydoo/clauster/pull/2041))
+- Update the vendored Tabler UI to 1.8.0. ([#2046](https://github.com/schubydoo/clauster/pull/2046))
+- On Windows, stop an Interactive Session through its keeper (Ctrl-C into the ConPTY) and a `claude --bg` job with `claude stop`, so both run `claude`'s orderly shutdown instead of a hard kill, and detect a live `--bg` worker from its FILETIME `procStart`. ([#2039](https://github.com/schubydoo/clauster/pull/2039))
+- On Windows, Clauster now writes workspace trust and local-scope MCP settings under the `C:/proj` project key that Claude Code reads, and copies an older `C:\proj` trust grant to it when a session starts; local-scope MCP servers saved under the old key no longer show and must be added again. ([#2048](https://github.com/schubydoo/clauster/pull/2048))
+
 ## 1.6.1 (2026-12-04)
 
 [Compare with 1.6.0](https://github.com/schubydoo/clauster/compare/v1.6.0...v1.6.1)
