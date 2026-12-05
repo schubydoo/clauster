@@ -1475,10 +1475,12 @@ class HostedManager:
         # rows it has not loaded, because the store's save() prunes absent rows.
         self._restored = False
         # Set when the restore pass could not read the store and went on with no rows
-        # (TASK-611.5). The rows in memory then do not say which sessions exist.
+        # (TASK-611.5). The rows in memory then do not say which sessions exist, so
+        # _persist keeps the stored rows as before a restore (TASK-624).
         self._store_unread = False
         self._unloaded: dict[str, dict] | None = None
-        # Ids this process removed (forget, resume's retire) while not yet restored. The
+        # Ids this process removed (forget, resume's retire) while the rows are not
+        # complete (not yet restored, or restored from an unread store). The
         # unloaded-row merge never writes them back, whether or not the snapshot above
         # was read before the removal (review catch).
         self._removed: set[str] = set()
@@ -2937,6 +2939,12 @@ class HostedManager:
         first connection after a failed startup connect, or a shutdown with claustrum
         unavailable, would otherwise delete every earlier session's record while its
         agent may still run on the daemon (TASK-518 review catch).
+
+        The same holds after a restore pass that could not read the store
+        (:attr:`rows_complete` is False, TASK-624): the registry then misses every
+        stored row, so they are kept too. The stored rows are read strictly. While that
+        read fails, the save is skipped with a warning, because a save without them
+        would delete them. The next persist tries again.
         """
         if self._store is None:
             return
@@ -2945,11 +2953,19 @@ class HostedManager:
                 pid: self._record(self._synced(i), parked=self._parked_for(pid))
                 for pid, i in self._instances.items()
             }
-            if not self._restored:
+            if not self.rows_complete:
                 if self._unloaded is None:
-                    # Read once: the rows stored before this process registered any of its
-                    # own. A later forget() of a session spawned here must still prune it.
-                    stored = await asyncio.to_thread(self._store.load)
+                    # Read once (by the first read that succeeds): the rows stored before
+                    # this process registered any of its own. A later forget() of a session
+                    # spawned here must still prune it.
+                    try:
+                        stored = await asyncio.to_thread(self._store.load_strict)
+                    except (OSError, CorruptStateFile) as exc:
+                        logger.warning(
+                            "hosted: stored sessions unreadable, save skipped to keep them: %s",
+                            exc,
+                        )
+                        return
                     self._unloaded = {p: r for p, r in stored.items() if p not in subset}
                 subset = {
                     **{
