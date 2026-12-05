@@ -111,7 +111,7 @@ jobs:
         if: ${{ steps.changesets.outputs.has == 'true' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12" # pinned uv (Renovate-tracked); skip the flaky "latest" fetch
+          version: "0.13.13" # pinned uv (Renovate-tracked); skip the flaky "latest" fetch
           enable-cache: false
       # A SEPARATE, read-only mint for the third-party download step. The
       # binary fetch needs public read only, so it must not carry the
