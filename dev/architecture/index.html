@@ -1840,7 +1840,8 @@ a PTY keeper sidecar:</p>
 <li><strong>Genuinely restores prior conversation context</strong> on Resume (<code>--continue</code> true
   resume) — it restores rather than recaps.</li>
 <li>The keeper <strong>owns the PTY</strong> and outlives a Clauster restart; it is stopped by
-  signal.</li>
+  signal (on Windows, by a stop request file that it relays as Ctrl-C into the
+  ConPTY).</li>
 </ul>
 <p>The mode is recorded on a bridge's instance <strong>at launch</strong> — <code>claude.launch_mode</code>
 seeds new bridges only and never re-modes a running or stopped one. Stop and

@@ -1877,7 +1877,9 @@ can branch on the body without parsing <code>event</code>.</p>
 <a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="p">}</span>
 </code></pre></div>
 <p><code>settled</code> is <code>true</code> only for a confirmed cloud-deregistering stop; <code>removed</code> reports
-  whether the job row was dropped. <code>detail</code> (a human-readable note, or <code>null</code>) is redacted
+  whether the job row was dropped. A stop on Windows reports <code>settled: false</code>, because
+  Clauster does not confirm the cloud deregistration there
+  (<a href="../reference/platforms/#notes">Platform support</a>, note 3). <code>detail</code> (a human-readable note, or <code>null</code>) is redacted
   before egress.</p>
 <ul>
 <li><strong><code>permission-needed</code></strong> — a hosted session parked a tool-permission prompt that needs an

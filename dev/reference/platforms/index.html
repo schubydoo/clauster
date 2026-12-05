@@ -1497,8 +1497,9 @@ Bracketed numbers point at the <a href="#notes">notes</a> below.</p>
 </table>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ol>
-<li>Windows spawns the bridge with <code>CREATE_NEW_PROCESS_GROUP</code> and stops it via
-   <code>CTRL_BREAK_EVENT</code>; POSIX uses <code>start_new_session</code> + <code>SIGINT</code>.</li>
+<li>Windows spawns the bridge with <code>CREATE_NEW_PROCESS_GROUP</code> and stops a
+   Server Mode bridge via <code>CTRL_BREAK_EVENT</code> (an Interactive Session stops
+   through its keeper, see note 3); POSIX uses <code>start_new_session</code> + <code>SIGINT</code>.</li>
 <li>POSIX uses <code>pty.openpty</code> + <code>termios</code>; Windows drives a <strong>ConPTY</strong> keeper
    via <strong>pywinpty</strong>
    (<a href="https://github.com/schubydoo/clauster/pull/903">#903</a>), which needs the
@@ -1510,11 +1511,18 @@ Bracketed numbers point at the <a href="#notes">notes</a> below.</p>
    intentionally not bundled there, and <code>deps install</code> side-loads it instead
    (<a href="https://github.com/schubydoo/clauster/issues/904">#904</a>; see
    <a href="../cli/#clauster-deps-inspect-and-manage-optional-extras"><code>clauster deps</code></a>).</li>
-<li><strong>Stopping</strong> an Interactive Session on Windows is a hard kill: the bridge
-   lives in the keeper's <em>separate</em> ConPTY console, so the graceful
-   <code>CTRL_BREAK</code> can't reach it — the local process is reaped, but the cloud
-   session isn't deregistered (it re-registers on the next launch).
-   Linux/macOS get the orderly double-<code>SIGINT</code>.</li>
+<li><strong>Stopping</strong> an Interactive Session on Windows goes through the keeper.
+   The bridge lives in the keeper's separate ConPTY console, so a
+   <code>CTRL_BREAK</code> from Clauster cannot reach it. Clauster writes a stop request
+   file next to the keeper's sidecar, and the keeper types Ctrl-C twice into
+   the bridge console. <code>claude</code> then runs the same orderly shutdown as on
+   Linux/macOS, which get the double-<code>SIGINT</code>. If the bridge does not exit in
+   time, or the request file cannot be written, Clauster force-kills it, and
+   the cloud session can then stay registered until the next launch.
+   A background (<code>claude --bg</code>) job on Windows stops with <code>claude stop</code>, which
+   runs <code>claude</code>'s orderly shutdown there. The stop still reports
+   <code>settled: false</code>, because Clauster has not confirmed the cloud
+   deregistration on Windows: check <code>claude agents</code> afterward.</li>
 <li>Windows dials claustrum's named pipe (discovered via <code>rpc.pipe</code>) rather
    than the <code>AF_UNIX</code> socket, and clauster spawns the daemon with
    <code>-listen-pipe</code> plus a <code>-token-file</code> handoff (a numeric token fd isn't
