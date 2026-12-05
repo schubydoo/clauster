@@ -109,12 +109,12 @@ def test_ws_drops_a_held_fragment_when_the_log_is_cut(runner_config, tmp_path: P
     import time
 
     logf = tmp_path / "bridge.log"
-    logf.write_text("first line\n" + "half a line with no end " * 4)
+    logf.write_bytes(b"first line\n" + b"half a line with no end " * 4)
     inst = _running("alpha", bridge_debug_log_path=logf)
     with _client_with(runner_config, inst) as client:
         with client.websocket_connect("/ws/bridge-log/alpha") as ws:
             assert ws.receive_text() == "first line"
             time.sleep(0.3)
-            logf.write_text("after the cut\n")  # smaller than the old offset: a cut
+            logf.write_bytes(b"after the cut\n")  # smaller than the old offset: a cut
             line = ws.receive_text()
     assert line == "after the cut"
