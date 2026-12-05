@@ -8203,12 +8203,17 @@
   function reaper() {
     return {
       open: false, loading: false, loaded: false, error: null,
-      ghosts: [], total: 0, liveDirs: 0, busy: false, result: null, deleteTyped: "",
+      ghosts: [], total: 0, outOfScope: 0, liveDirs: 0, busy: false, result: null, deleteTyped: "",
       toggle() { this.open = !this.open; if (this.open && !this.loaded) this.load(); },
       summary() {
-        if (!this.ghosts.length) return "No leftover environments — nothing to clean up.";
+        // `total` is account-wide; say how many were skipped as another tree's (TASK-298).
+        const n = this.outOfScope;
+        const scope = !n ? "" : " " + n + (n === 1 ? " environment" : " environments") +
+          " outside this instance's projects_root " + (n === 1 ? "was" : "were") +
+          " not considered.";
+        if (!this.ghosts.length) return "No leftover environments — nothing to clean up." + scope;
         return this.ghosts.length + " leftover · " + this.liveDirs +
-          " live dir(s) kept · cloud Default never touched";
+          " live dir(s) kept · cloud Default never touched." + scope;
       },
       async load() {
         this.loading = true; this.error = null; this.result = null;
@@ -8216,7 +8221,10 @@
           const res = await fetch(ROOT + "/api/environments/ghosts");
           const body = await res.json();
           if (!res.ok) { this.error = body.detail || "failed to scan"; }
-          else { this.ghosts = body.ghosts || []; this.total = body.total; this.liveDirs = body.live_dirs; }
+          else {
+            this.ghosts = body.ghosts || []; this.total = body.total;
+            this.outOfScope = body.out_of_scope || 0; this.liveDirs = body.live_dirs;
+          }
         } catch (e) { this.error = String(e); }
         finally { this.loaded = true; this.loading = false; }
       },

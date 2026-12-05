@@ -1198,8 +1198,10 @@ def _reap_environments(config_path: str | None, archive: bool, force_delete: boo
     # projects_root scopes the classification: this instance may only reap
     # environments inside its own tree (#1100).
     ghosts = environments.find_ghosts(envs, live, projects_root=config.projects_root)
+    out_of_scope = environments.count_out_of_scope(envs, projects_root=config.projects_root)
     print(
-        f"clauster: {len(envs)} env(s), {len(live)} live dir(s), {len(ghosts)} ghost(s)",
+        f"clauster: {len(envs)} env(s), {len(live)} live dir(s), {len(ghosts)} ghost(s), "
+        f"{out_of_scope} outside projects_root (not considered)",
         file=sys.stderr,
     )
     for g in ghosts:

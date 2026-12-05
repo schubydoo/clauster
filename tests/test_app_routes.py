@@ -1462,8 +1462,33 @@ def test_reaper_preview_lists_only_ghosts(write_config, tmp_path, projects_root,
     body = _reaper_client(write_config, tmp_path).get("/api/environments/ghosts").json()
     assert body["enabled"] is True
     assert body["total"] == 4 and body["live_dirs"] == 1
+    assert body["out_of_scope"] == 0  # every bridge here is inside projects_root
     ids = {g["id"] for g in body["ghosts"]}
     assert ids == {"env_ghost1", "env_ghost2"}  # cloud + live excluded
+
+
+def test_reaper_preview_counts_out_of_scope(write_config, tmp_path, projects_root, monkeypatch):
+    # TASK-298: `total` is account-wide, so the preview also says how many environments
+    # were not considered because they sit outside this instance's projects_root.
+    # projects_root IS tmp_path, so "outside" must be a sibling (never created).
+    outside = tmp_path.parent / f"{tmp_path.name}-other-instance"
+    envs = [
+        *_make_envs(projects_root),
+        _env("env_other1", "bridge", str(outside / "a"), "other-a"),
+        _env("env_other2", "bridge", str(outside / "b"), "other-b"),
+    ]
+    _setup_reaper(monkeypatch, envs, {_live_dir(projects_root)}, [])
+    body = _reaper_client(write_config, tmp_path).get("/api/environments/ghosts").json()
+    assert body["total"] == 6 and body["out_of_scope"] == 2
+    assert {g["id"] for g in body["ghosts"]} == {"env_ghost1", "env_ghost2"}
+
+
+def test_reaper_summary_reads_out_of_scope_field(write_config, tmp_path):
+    # Route and dashboard script must agree on the field name: the summary reads
+    # `out_of_scope` from the ghosts response and shows it in plain words.
+    page = _reaper_client(write_config, tmp_path).get("/").text
+    assert "body.out_of_scope" in page
+    assert "outside this instance's projects_root " in page
 
 
 def test_reaper_archive_acts_only_on_ghosts(write_config, tmp_path, projects_root, monkeypatch):

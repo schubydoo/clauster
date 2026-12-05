@@ -280,7 +280,12 @@ async def api_environment_ghosts(config: ConfigDep) -> dict:
         _client, envs, live, ghosts = _gather_ghosts(config)
         return {
             "enabled": True,
+            # `total` is account-wide; `out_of_scope` says how many of those this
+            # instance did not consider because they sit outside its projects_root.
             "total": len(envs),
+            "out_of_scope": environments.count_out_of_scope(
+                envs, projects_root=config.projects_root
+            ),
             "live_dirs": len(live),
             "ghosts": [
                 {"id": g.id, "directory": g.config.directory, "name": g.name} for g in ghosts

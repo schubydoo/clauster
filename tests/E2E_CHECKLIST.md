@@ -142,7 +142,9 @@ These are off by default. Set the flag, restart, hard-refresh, then verify.
 - [ ] **Ghost-environment reaper UI** — set `reaper.ui_enabled: true`.
       - Panel "Clean up leftover environments" appears above the grid.
       - Ghost list renders (id / directory / name); summary line counts ghosts,
-        live dirs kept, and notes cloud `Default` is never touched.
+        live dirs kept, and notes cloud `Default` is never touched. When the
+        account has environments outside this instance's `projects_root`, it
+        also says how many were not considered.
       - **Archive (reversible)** button styled as a warning action.
       - **Permanently delete** stays **disabled** until `DELETE` is typed exactly.
       - With the flag unset, the panel is absent *and* `GET
