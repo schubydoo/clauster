@@ -4909,7 +4909,7 @@ async def test_a_failed_startup_load_never_deletes_the_stored_rows(
             mgr = HostedManager(store)
             if db_locked:  # a short lock: every read and write fails, then it lifts
                 fails = mock.patch.object(store, "_sessions", side_effect=SQLAlchemyError("lock"))
-            else:  # only the startup read fails: the restore pass's own save then runs
+            else:  # only the reads fail: the old restore pass saved {} here, now it skips
                 fails = mock.patch.object(store, "load_strict", side_effect=OSError("boom"))
             with fails:
                 await mgr.reattach_all(client)
