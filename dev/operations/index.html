@@ -1224,7 +1224,7 @@
   <a href="#bridge-transcripts" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Bridge transcripts in the logs folder
+        Files the claude CLI writes in the logs folder
       
     </span>
   </a>
@@ -1733,7 +1733,7 @@
   <a href="#bridge-transcripts" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Bridge transcripts in the logs folder
+        Files the claude CLI writes in the logs folder
       
     </span>
   </a>
@@ -2405,32 +2405,56 @@ default).</p>
 <code>clauster mcp</code>, or one that outlived a restart) has no <code>startup_grace_seconds</code> deadline of
 its own, so it never flips to <code>error</code>: it shows <code>starting</code> until it is observed ready,
 then moves to <code>running</code> on the next poll.</p>
-<h3 id="bridge-transcripts">Bridge transcripts in the logs folder<a class="headerlink" href="#bridge-transcripts" title="Permanent link">&para;</a></h3>
-<p>The <code>claude</code> CLI writes a transcript of each bridge session into the Clauster
-logs folder: <code>bridge-transcript-cse_&lt;id&gt;.jsonl</code>, and compressed copies with
-the <code>.jsonl.gz</code> extension. A transcript holds the conversation content. Clauster
-does not own these files, so it does not cut or rotate them, and
-<code>logs.bridge_log_max_size_mb</code> does not apply to them. A transcript grows for as
-long as its session runs.</p>
-<p>The <code>logs.retention_*</code> prune, which runs on each spawn, is the only Clauster
-function that deletes them. It counts each transcript as a log set of its own:</p>
+<h3 id="bridge-transcripts">Files the <code>claude</code> CLI writes in the logs folder<a class="headerlink" href="#bridge-transcripts" title="Permanent link">&para;</a></h3>
+<p>The <code>claude</code> CLI writes some files of its own into the Clauster logs folder.
+Clauster does not own these files:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bridge-transcript-&lt;session id&gt;.jsonl</code></td>
+<td>A transcript of one bridge session. It holds the conversation content. A compressed <code>.jsonl.gz</code> copy counts as the same kind of file.</td>
+</tr>
+<tr>
+<td><code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;-&lt;session id&gt;.log</code></td>
+<td>The debug log of one session process of the bridge. With <code>logs.redact_session_url: true</code> the name is <code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.raw-&lt;session id&gt;.log</code>. When the file gets large, the CLI moves it to <code>&lt;file&gt;.1</code>. A compressed <code>.gz</code> copy counts as the same kind of file.</td>
+</tr>
+<tr>
+<td><code>latest</code></td>
+<td>A symbolic link that the CLI points at its newest debug log.</td>
+</tr>
+</tbody>
+</table>
+<p>The session id starts with <code>cse_</code> or <code>session_</code>. Clauster does not cut, rotate
+or delete these files, and <code>logs.bridge_log_max_size_mb</code> does not apply to
+them. The <code>logs.retention_*</code> prune, which runs on each spawn, skips them:</p>
 <ul>
-<li><code>logs.retention_max_age_days</code> (default 30) deletes a transcript that nobody
-  wrote to for that many days.</li>
-<li><code>logs.retention_max_total_mb</code> (default <code>0</code>, off) deletes the oldest sets that
-  no live bridge uses, transcripts included, until the logs folder is under that
-  size or only the sets of live bridges are left.</li>
-<li><code>logs.retention_max_files</code> (default <code>0</code>, off) keeps that many of the newest
-  sets. Each transcript counts as one set, so a low value also deletes bridge
-  log sets.</li>
+<li><code>logs.retention_max_age_days</code> does not delete them.</li>
+<li>They do not count toward <code>logs.retention_max_files</code> or
+  <code>logs.retention_max_total_mb</code>, so they never push a bridge log set out.</li>
+<li>They stay in the folder until you delete them.</li>
 </ul>
-<p>To use less disk, lower <code>logs.retention_max_age_days</code> or set
-<code>logs.retention_max_total_mb</code>. These limits do not protect the transcript of a
-running session. To delete transcripts by hand, delete only files that no
-running session writes. The compressed <code>.jsonl.gz</code> copies are one example. This
-command deletes the copies that nobody changed for a week:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>find<span class="w"> </span>~/.clauster/logs<span class="w"> </span>-name<span class="w"> </span><span class="s1">'bridge-transcript-cse_*.jsonl.gz'</span><span class="w"> </span>-mtime<span class="w"> </span>+7<span class="w"> </span>-delete
+<p>A transcript grows for as long as its session runs. To use less disk, delete
+these files yourself, by hand or from a scheduled job. Delete only files that no
+running session writes. On Linux and macOS, a running session keeps writing to
+a file that you delete, and that output is lost. This
+command deletes the transcripts and session debug logs that nobody changed for
+30 days. If you set <code>state_dir</code>, replace <code>~/.clauster/logs</code> with the <code>logs</code>
+folder in it.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>find<span class="w"> </span>~/.clauster/logs<span class="w"> </span>-type<span class="w"> </span>f<span class="w"> </span><span class="se">\(</span><span class="w"> </span>-name<span class="w"> </span><span class="s1">'bridge-transcript-*.jsonl*'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>-o<span class="w"> </span>-name<span class="w"> </span><span class="s1">'*-[0-9]*-[0-9]*-cse_*.log*'</span><span class="w"> </span>-o<span class="w"> </span>-name<span class="w"> </span><span class="s1">'*-[0-9]*-[0-9]*-session_*.log*'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">  </span>-o<span class="w"> </span>-name<span class="w"> </span><span class="s1">'*.raw-cse_*.log*'</span><span class="w"> </span>-o<span class="w"> </span>-name<span class="w"> </span><span class="s1">'*.raw-session_*.log*'</span><span class="w"> </span><span class="se">\)</span><span class="w"> </span>-mtime<span class="w"> </span>+30<span class="w"> </span>-delete
 </code></pre></div>
+<p>A session that is idle for longer than the age you choose can still own an open
+transcript. Choose an age that is longer than your longest idle session. The
+patterns also match the Clauster logs of a project whose name contains <code>-cse_</code>
+or <code>-session_</code>. If you have such a project, run the command with <code>-print</code> in
+place of <code>-delete</code> first, and remove its logs from the list.</p>
 <h2 id="restart">The <code>KillMode</code> / <code>systemctl restart</code> caveat<a class="headerlink" href="#restart" title="Permanent link">&para;</a></h2>
 <p>This is the single operational gotcha most likely to surprise you.</p>
 <p>Clauster's spawned bridges run <strong>inside the service's cgroup</strong>. With systemd's

@@ -1491,7 +1491,7 @@ configured value if you changed it.</p>
 <td>Bridge debug logs</td>
 <td><code>~/.clauster/logs/&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.log</code></td>
 <td>The <code>claude</code> bridge's <code>--debug-file</code> output. May contain the session deep-link URL (which embeds session / environment ids).</td>
-<td>Rotated while the bridge runs. When the file passes <code>logs.bridge_log_max_size_mb</code> (default 10 MB), Clauster copies it to <code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.1.log</code> and cuts the live file back to its first 256 KiB of lines plus a note. Older copies move up one number, and Clauster keeps <code>logs.keep_rotated</code> copies (default 5). The copies are <code>0600</code>, like the live log. The startup lines stay in the live log, because they name the ids that the live log view masks. A line that the bridge writes during the copy can be lost. Only the running Clauster service rotates, on each poll, and not while the bridge is still starting up. Clauster does not rotate the <code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;-&lt;session id&gt;.log</code> debug logs that the session processes of the bridge write. If the log shows that the bridge does not append to it, Clauster stops rotating that log and logs a warning. Whole log <strong>sets</strong>, rotated copies included, are also auto-pruned by <code>logs.retention_max_age_days</code> (default 30: a spawn's set is deleted on the next spawn once its newest file is older than this), <code>logs.retention_max_files</code>, and <code>logs.retention_max_total_mb</code>.</td>
+<td>Rotated while the bridge runs. When the file passes <code>logs.bridge_log_max_size_mb</code> (default 10 MB), Clauster copies it to <code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.1.log</code> and cuts the live file back to its first 256 KiB of lines plus a note. Older copies move up one number, and Clauster keeps <code>logs.keep_rotated</code> copies (default 5). The copies are <code>0600</code>, like the live log. The startup lines stay in the live log, because they name the ids that the live log view masks. A line that the bridge writes during the copy can be lost. Only the running Clauster service rotates, on each poll, and not while the bridge is still starting up. Clauster does not rotate the <code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;-&lt;session id&gt;.log</code> debug logs that the session processes of the bridge write. If the log shows that the bridge does not append to it, Clauster stops rotating that log and logs a warning. Whole log <strong>sets</strong>, rotated copies included, are also auto-pruned by <code>logs.retention_max_age_days</code> (default 30: a spawn's set is deleted on the next spawn once its newest file is older than this), <code>logs.retention_max_files</code>, and <code>logs.retention_max_total_mb</code>. The prune skips the files that the <code>claude</code> CLI writes in the same folder (the next rows).</td>
 </tr>
 <tr>
 <td>Bridge stderr</td>
@@ -1519,9 +1519,15 @@ configured value if you changed it.</p>
 </tr>
 <tr>
 <td>Bridge transcripts</td>
-<td><code>~/.clauster/logs/bridge-transcript-cse_&lt;id&gt;.jsonl</code> and <code>.jsonl.gz</code></td>
+<td><code>~/.clauster/logs/bridge-transcript-cse_&lt;id&gt;.jsonl</code> and compressed <code>.jsonl.gz</code> copies</td>
 <td>Written by the <code>claude</code> CLI, not Clauster, into the Clauster logs folder: a transcript of a session that a bridge runs, with the conversation content.</td>
-<td>Owned by the <code>claude</code> CLI. Clauster does not write, cut, rotate or read these files, so no size key applies to them. A file grows for as long as its session runs. Only the <code>logs.retention_*</code> prune deletes them. See <a href="../operations/#bridge-transcripts">Bridge transcripts in the logs folder</a>.</td>
+<td>Owned by the <code>claude</code> CLI. Clauster does not write, cut, rotate, read or delete these files, so no size key applies to them. The <code>logs.retention_*</code> prune skips them. A file grows for as long as its session runs and stays until you delete it. See <a href="../operations/#bridge-transcripts">Files the <code>claude</code> CLI writes in the logs folder</a> for how to delete them.</td>
+</tr>
+<tr>
+<td>Session debug logs</td>
+<td><code>~/.clauster/logs/&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;-&lt;session id&gt;.log</code> (<code>&lt;name&gt;-&lt;ts&gt;-&lt;seq&gt;.raw-&lt;session id&gt;.log</code> with <code>logs.redact_session_url: true</code>), the CLI's <code>.log.1</code> copy, compressed <code>.gz</code> copies, and the <code>latest</code> link</td>
+<td>Written by the <code>claude</code> CLI, not Clauster: the debug log of each session process of a bridge, and a link to the newest debug log. Can contain session ids.</td>
+<td>Owned by the <code>claude</code> CLI. Clauster does not rotate or delete these files. The <code>logs.retention_*</code> prune skips them, so they stay until you delete them. See <a href="../operations/#bridge-transcripts">Files the <code>claude</code> CLI writes in the logs folder</a>.</td>
 </tr>
 <tr>
 <td>Claustrum socket + token</td>
@@ -1583,7 +1589,10 @@ Clauster service before deleting anything.</p>
 <li><strong>Clear all bridge logs</strong> — delete <code>~/.clauster/logs/</code> (recreated on the next
   spawn). This also clears the keeper sidecars and stderr/raw logs. By default
   old log sets are already auto-deleted after <code>logs.retention_max_age_days</code>
-  (default 30) on each new spawn, so most stale logs prune themselves.</li>
+  (default 30) on each new spawn, so most stale logs prune themselves. The
+  transcripts and session debug logs that the <code>claude</code> CLI writes there are
+  not pruned. Delete them yourself, and only when no running session writes
+  them (see <a href="../operations/#bridge-transcripts">Files the <code>claude</code> CLI writes in the logs folder</a>).</li>
 <li><strong>Reset all login sessions</strong> — delete <code>~/.clauster/session.secret</code> and
   <code>~/.clauster/session.epoch</code>; everyone is logged out and a fresh secret is
   minted on the next start.</li>

@@ -2541,19 +2541,19 @@ path.</p>
 <td><code>retention_max_age_days</code></td>
 <td>int</td>
 <td><code>30</code></td>
-<td>Delete a spawn's bridge-log set once its newest file is older than this many days (<code>0</code> = keep forever). Bounds unbounded disk growth and at-rest retention of session logs (which by default include the session URL). Pruned on each spawn.</td>
+<td>Delete a spawn's bridge-log set once its newest file is older than this many days (<code>0</code> = keep forever). Bounds unbounded disk growth and at-rest retention of session logs (which by default include the session URL). Pruned on each spawn. All three <code>retention_*</code> limits skip the files that the <code>claude</code> CLI writes in the logs folder: the <code>bridge-transcript-&lt;id&gt;.jsonl</code> session transcripts, the debug logs of the bridge's session processes (<code>&lt;stem&gt;-&lt;session id&gt;.log</code>, or <code>&lt;stem&gt;.raw-&lt;session id&gt;.log</code> with redaction on), their copies, and the <code>latest</code> link. Clauster never deletes them, so you manage them yourself (see the operations guide).</td>
 </tr>
 <tr>
 <td><code>retention_max_files</code></td>
 <td>int</td>
 <td><code>0</code></td>
-<td>Keep at most this many of the most recent bridge-log sets, deleting the oldest beyond it (<code>0</code> = unlimited). A 'set' is one spawn's <code>.log</code> + its <code>.raw.log</code> / <code>.stderr.log</code> / <code>.keeper.json</code> siblings and its rotated copies. Every other file in the logs folder counts as a set of its own.</td>
+<td>Keep at most this many of the most recent bridge-log sets, deleting the oldest beyond it (<code>0</code> = unlimited). A 'set' is one spawn's <code>.log</code> + its <code>.raw.log</code> / <code>.stderr.log</code> / <code>.keeper.json</code> siblings and its rotated copies. Every other file in the logs folder counts as a set of its own, except the files that the <code>claude</code> CLI writes there: they never count and are never deleted.</td>
 </tr>
 <tr>
 <td><code>retention_max_total_mb</code></td>
 <td>int</td>
 <td><code>0</code></td>
-<td>Cap the total size of the bridge-logs directory in MB, deleting the oldest sets until under the cap (<code>0</code> = unlimited).</td>
+<td>Cap the total size of the bridge-logs directory in MB, deleting the oldest sets until under the cap (<code>0</code> = unlimited). The files that the <code>claude</code> CLI writes there do not count toward the cap and are never deleted.</td>
 </tr>
 </tbody>
 </table>
