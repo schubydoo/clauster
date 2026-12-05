@@ -415,7 +415,8 @@ class BackgroundJob(BaseModel):
     redacts every free-text field before it gets here. ``worker_pid`` /
     ``worker_alive`` are Clauster-derived: a roster pid counts only after the
     pid+procStart liveness check (same posture as :class:`BridgePointer`).
-    ``worker_checked`` and ``live`` are Clauster-derived too (TASK-588).
+    ``worker_checked`` and ``live`` are Clauster-derived too (TASK-588), and so is
+    ``project``, which ``GET /api/agents`` sets (TASK-590).
     """
 
     id: str  # the supervisor's short id (jobs/<id>/ dir name), e.g. "3c509237"
@@ -439,6 +440,10 @@ class BackgroundJob(BaseModel):
     # worker_alive is the answer; False when there is no roster, or its entry for the job
     # has no usable pid or names a running pid that Clauster could not match (TASK-588).
     worker_checked: bool = False
+    # The discovered project whose directory is ``cwd``, or holds it as a worktree; None
+    # when there is no such single project. Set by GET /api/agents for the dashboard's
+    # Continue as Interactive Session, which starts a pty session there (TASK-590).
+    project: str | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property

@@ -497,6 +497,7 @@
       agentForm: { project: "", prompt: "", cloud: false, busy: false },
       agentStopping: {},   // job id -> true while a stop request is in flight
       agentResuming: {},   // job id -> true while a resume request is in flight (#336)
+      agentContinuing: {}, // job id -> true while its Interactive Session start is in flight (TASK-590)
       forgetting: {},      // bridge/hosted id -> true while a forget request is in flight
       launching: {},       // project name -> true while a launch is in flight (double-submit guard)
       // --- hosted live-view sessions (claustrum stream-json channel, CL-4c) ---
@@ -5750,6 +5751,48 @@
         // finally: reset on EVERY other path (incl. the 401 early-return) so the button can't
         // wedge on "Resuming…" if the login redirect is slow/blocked.
         finally { if (!held) this.agentResuming[j.id] = false; }
+        await this.refresh();
+      },
+      // Continue an ended bg agent as a NEW Interactive Session (TASK-590, issue 1958): the
+      // launch popover's Conversation pick, `--resume <uuid> --fork-session`, in the project
+      // GET /api/agents named for the job's directory. The fork gets a new session id, so the
+      // job's own conversation is not changed and its row stays ended.
+      // This one click has no typed bypass confirm and no permission picker, so a
+      // ceiling-gated default (bypassPermissions / inherit) starts at "default" (Ask each
+      // time) instead, like the TASK-480 demotion of the launch row: never a wider mode.
+      async continueAgentInteractive(j) {
+        const label = j.name || j.id;
+        if (this.agentContinuing[j.id] || this.agentResuming[j.id]) return;  // in flight
+        this.agentContinuing[j.id] = true;
+        try {
+          const res = await fetch(ROOT + "/api/instances", {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({
+              project: j.project,
+              resume_mode: "pty",
+              resume_session_id: j.session_id,
+              permission_mode: CEILING_GATED_MODES.includes(DEFAULT_PERMISSION_MODE)
+                ? "default" : DEFAULT_PERMISSION_MODE,
+            }),
+          });
+          if (this._authExpired(res)) return;
+          const b = await res.json().catch(() => ({}));
+          if (res.ok) {
+            if (b.instance_id) this._absorbRow(b);  // else the refresh below brings the row
+            for (const w of b.warnings || []) this.toast(w, "warning");
+            // A pty spawn that fails after its row exists still answers 201, status "error".
+            if (b.status === "error") {
+              this.toast(label + ": continue failed — "
+                + (b.error_detail || "the session did not start"), "error");
+            } else {
+              this.toast(label + ": continuing as an Interactive Session of " + j.project, "success");
+            }
+          }
+          else this.toast(label + ": continue failed — " + this._errDetail(res, b), "error");
+        } catch (e) { this.toast(label + ": continue failed", "error"); }
+        // reset on EVERY path incl. the 401 early-return so the button can't wedge.
+        finally { this.agentContinuing[j.id] = false; }
         await this.refresh();
       },
       // Forget = drop a stopped/ended session's record so it leaves Recent/resumable.

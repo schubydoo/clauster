@@ -37,8 +37,10 @@ from typing import NamedTuple
 import psutil
 import pytest
 from _driver import AgentBrowser
+from _helpers import BG_ENDED_JOB, BG_LIVE_JOB, BG_SESSION
 
 from clauster.auth import hash_password, make_hasher
+from clauster.pointers import sanitize_cwd
 from clauster.procutil import is_live_process
 
 
@@ -821,6 +823,47 @@ def bridge_server_pty(
     yield from _start_reaped_server(
         tmp, mutable_projects_tree, extra="  launch_mode: pty\n", child_pid_file=None
     )
+
+
+@pytest.fixture
+def bg_agents_server(
+    tmp_path_factory: pytest.TempPathFactory, mutable_projects_tree: Path
+) -> Iterator[Server]:
+    """A bridge-capable clauster whose HOME holds two background jobs in ``alpha``.
+
+    The jobs, the transcript of the ended job's session and the trust entry for ``alpha``
+    are written into the server's throwaway HOME before it starts: the supervisor and the
+    transcript paths resolve from HOME at import. Teardown stops every bridge the test
+    started (:func:`_start_reaped_server`).
+    """
+    tmp = tmp_path_factory.mktemp("e2e-bg-agents")
+    home = tmp / "home"
+    alpha = (mutable_projects_tree / "alpha").resolve()
+    for job_id, state in ((BG_ENDED_JOB, "done"), (BG_LIVE_JOB, "working")):
+        job_dir = home / ".claude" / "jobs" / job_id
+        job_dir.mkdir(parents=True)
+        (job_dir / "state.json").write_text(
+            json.dumps(
+                {
+                    "state": state,
+                    "name": f"bg {job_id}",
+                    "cwd": str(alpha),
+                    "sessionId": BG_SESSION,
+                }
+            ),
+            encoding="utf-8",
+        )
+    transcripts = home / ".claude" / "projects" / sanitize_cwd(alpha)
+    transcripts.mkdir(parents=True)
+    (transcripts / f"{BG_SESSION}.jsonl").write_text(
+        json.dumps({"cwd": str(alpha), "message": {"role": "user", "content": "the fork"}}) + "\n",
+        encoding="utf-8",
+    )
+    (home / ".claude.json").write_text(
+        json.dumps({"projects": {str(alpha): {"hasTrustDialogAccepted": True}}}),
+        encoding="utf-8",
+    )
+    yield from _start_reaped_server(tmp, mutable_projects_tree, child_pid_file=None)
 
 
 @pytest.fixture

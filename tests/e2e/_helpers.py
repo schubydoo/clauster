@@ -33,6 +33,13 @@ RECENT_TOGGLE = 'section.zone-active [data-test="recent-toggle"]'
 STOP_BUTTON = 'section.zone-active [data-test="stop-session"]'
 RESUME_BUTTON = 'section.zone-active [data-test="resume-session"]'
 
+# The background jobs that ``bg_agents_server`` seeds (TASK-590): one ended job and one live
+# one, both in ``alpha`` and both with a session id. With no roster file Clauster cannot
+# check the workers, so the last state decides: ``done`` is ended, ``working`` is live.
+BG_ENDED_JOB = "e2e00590"
+BG_LIVE_JOB = "e2e01958"
+BG_SESSION = "e2e00590-1958-4abc-8def-0123456789ab"
+
 
 def read_launch_argv(state_dir: Path, project: str) -> list[str]:
     """Return the argv of the LATEST fake ``claude`` spawned for ``project``.
