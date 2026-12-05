@@ -70,6 +70,13 @@ ROSTER_JSON = Path("~/.claude/daemon/roster.json").expanduser()
 # procutil.is_live_bridge uses for a pointer's independently-derived jiffies.
 _PROC_START_TOLERANCE = 2.0
 
+# On Windows the CLI writes ``procStart`` as a FILETIME: 100 ns intervals since 1601-01-01
+# (claude 2.1.337, TASK-237). This many of them lie between that day and the Unix epoch.
+_FILETIME_UNIX_EPOCH = 116_444_736_000_000_000
+# Seconds of slack for that compare. psutil's Windows create time is the same FILETIME,
+# fixed for the life of the process, so only float rounding separates the two values.
+_FILETIME_TOLERANCE = 0.001
+
 # Cap on the redacted output.result text returned to the API/UI; the full text
 # stays in the session transcript (transcript_path) — nothing is lost.
 _RESULT_MAX_CHARS = 4000
@@ -168,6 +175,8 @@ def worker_alive(
     :func:`_lstart_matches`), and ``tolerance`` does not apply to it. Where the create time
     drifts with the wall clock (Linux, which the CLI never writes this text on), the text
     is not compared at all and reads as not alive, as it did before.
+
+    On Windows the CLI writes a FILETIME, compared by :func:`_filetime_matches` (TASK-237).
     """
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
@@ -177,11 +186,28 @@ def worker_alive(
         jiffies = int(str(proc_start))
     except (TypeError, ValueError):
         return False
+    if sys.platform == "win32":
+        return _filetime_matches(pid, jiffies)
     if proc_start_ticks(pid) is None and jiffies_to_epoch(jiffies) is None:
         # Neither half is comparable: is_live_process would answer on alive alone.
         return False
     # str(): an int proc_start would read as an epoch in is_live_process, not as ticks.
     return is_live_process(pid, str(jiffies), tolerance=tolerance, start_ticks=jiffies)
+
+
+def _filetime_matches(pid: int, filetime: int) -> bool:
+    """Whether live ``pid`` started at the Windows FILETIME the CLI recorded (TASK-237).
+
+    Read as jiffies, that number named no real start time, so every Windows worker read as
+    not alive: Stop never reached the worker, and the dashboard showed "no process" for a
+    running one. A dead pid and an unreadable create time fail closed, and a recycled pid
+    started at another time, so it fails the compare.
+    """
+    created = proc_create_time(pid)
+    if created is None:
+        return False
+    started = (filetime - _FILETIME_UNIX_EPOCH) / 10_000_000
+    return abs(created - started) <= _FILETIME_TOLERANCE
 
 
 def _lstart_matches(pid: int, proc_start: str) -> bool:

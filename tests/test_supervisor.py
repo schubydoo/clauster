@@ -277,6 +277,7 @@ def test_worker_alive_bad_procstart_fails_closed(monkeypatch):
 
 
 def test_worker_alive_hands_procstart_over_as_ticks(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     # An int procStart is passed as a STRING: is_live_process reads a number as our own
     # epoch create-time, which would compare jiffies against seconds since 1970.
     seen: list = []
@@ -313,6 +314,7 @@ def _fake_worker(monkeypatch, *, ticks: int | None, create_time: float, btime: f
 
 
 def test_worker_alive_survives_a_clock_step(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     # TASK-504. psutil's Linux create_time is `starttime/CLK_TCK + btime`, and btime is
     # re-read on every call; an NTP step between the two reads moved one epoch 30s from the
     # other. The old epoch compare (2.0s) read this live worker as gone — and the stop path
@@ -322,6 +324,7 @@ def test_worker_alive_survives_a_clock_step(monkeypatch):
 
 
 def test_worker_alive_rejects_a_recycled_pid_on_ticks_even_when_epochs_agree(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     # Same boot, same pid, a different process one tick later: the exact tick match is the
     # PID-reuse defense now, so an epoch inside the old 2.0s bound no longer authenticates it.
     _fake_worker(monkeypatch, ticks=770580, create_time=1_007_705.79, btime=1_000_000.0)
@@ -329,12 +332,52 @@ def test_worker_alive_rejects_a_recycled_pid_on_ticks_even_when_epochs_agree(mon
 
 
 def test_worker_alive_without_ticks_keeps_the_epoch_bound(monkeypatch):
-    # macOS / Windows (no /proc): their create-time is an absolute timestamp, so the epoch
-    # compare with the 2.0s tolerance stays the identity check there.
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
+    # No /proc ticks: an absolute create-time, so the epoch compare with the 2.0s tolerance
+    # stays the identity check for a numeric procStart there (Windows reads a FILETIME below).
     _fake_worker(monkeypatch, ticks=None, create_time=1_007_705.79, btime=1_000_001.0)
     assert supervisor.worker_alive(4242, "770579") is True  # 1.0s apart
     _fake_worker(monkeypatch, ticks=None, create_time=1_007_705.79, btime=1_000_010.0)
     assert supervisor.worker_alive(4242, "770579") is False  # 10s apart: a different process
+
+
+# TASK-237. On Windows the CLI writes procStart as a FILETIME (100 ns since 1601-01-01).
+# Seen on Windows 11 with claude 2.1.337: "134409099595444654", while psutil read the same
+# worker's create time as 1796436359.5444653. As jiffies it matched nothing, so every
+# Windows worker read as not alive and Stop never reached one.
+_FILETIME = "134409099595444654"
+_FILETIME_EPOCH = 1796436359.5444653
+
+
+@pytest.mark.parametrize(
+    ("create_time", "alive"),
+    [
+        (_FILETIME_EPOCH, True),
+        (_FILETIME_EPOCH + 0.0009, True),  # float rounding only
+        (_FILETIME_EPOCH + 0.01, False),  # a pid recycled 10 ms later is another process
+        (_FILETIME_EPOCH - 1.0, False),
+    ],
+)
+def test_worker_alive_reads_a_windows_filetime_procstart(monkeypatch, create_time, alive):
+    monkeypatch.setattr(supervisor.sys, "platform", "win32")
+    _fake_worker(monkeypatch, ticks=None, create_time=create_time, btime=0.0)
+    assert supervisor.worker_alive(4242, _FILETIME) is alive
+    assert supervisor.worker_alive(4242, int(_FILETIME)) is alive
+
+
+def test_worker_alive_filetime_fails_closed_on_a_dead_pid(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "win32")
+    monkeypatch.setattr(supervisor, "proc_create_time", lambda pid: None)
+    assert supervisor.worker_alive(4242, _FILETIME) is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the CLI writes a FILETIME on Windows")
+def test_worker_alive_real_windows_filetime():
+    # The real psutil path on this test process, with the FILETIME the CLI would write.
+    created = procutil.psutil.Process(os.getpid()).create_time()
+    filetime = round(created * 10_000_000) + 116_444_736_000_000_000
+    assert supervisor.worker_alive(os.getpid(), str(filetime)) is True
+    assert supervisor.worker_alive(os.getpid(), str(filetime + 10_000_000)) is False
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="boot-relative ticks come from /proc")
@@ -480,6 +523,7 @@ def test_worker_alive_lstart_never_reaches_the_tick_path(monkeypatch, on_macos):
 
 
 def test_worker_alive_padded_ticks_stay_on_the_tick_path(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     seen: list = []
     monkeypatch.setattr(
         supervisor, "is_live_process", lambda pid, ps, **k: seen.append((pid, ps, k)) or True
