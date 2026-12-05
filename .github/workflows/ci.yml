@@ -213,6 +213,16 @@ jobs:
           cpus=$(uv run --python "$PYTHON_VERSION" python -c \
             'import os, psutil; print(f"{os.cpu_count()} / {psutil.cpu_count(logical=False)}")' \
             2>/dev/null || echo "unknown")
+          # Windows only: 1.5 workers per vCPU. A worker waits on subprocesses and sleeps
+          # for much of a run, so one worker per vCPU leaves CPUs idle. Each extra worker
+          # also imports and collects the whole suite under the coverage tracer, which
+          # is why this is 1.5x and not 2x. If the CPU probe failed, keep `logical`.
+          workers=logical
+          logical=${cpus%% /*}
+          if [ "$RUNNER_OS" = "Windows" ] && [ -n "$logical" ] \
+            && [ -z "${logical//[0-9]/}" ]; then
+            workers=$(( logical * 3 / 2 ))
+          fi
           start=$(date +%s)
           rc=0
           # Consistent 96% coverage floor on ALL THREE OSes (#929) — the gate lives in
@@ -224,7 +234,7 @@ jobs:
           # pty_keeper + `# pragma: skip-on-win`); the Windows-REACHABLE code then holds
           # the same 96%. Every OS still emits coverage.xml + junit.xml for its Codecov flag.
           if [ "$RUNNER_OS" = "Windows" ]; then
-            uv run --python "$PYTHON_VERSION" pytest -q -n logical --durations=15 \
+            uv run --python "$PYTHON_VERSION" pytest -q -n "$workers" --durations=15 \
               --cov-config=.coveragerc-win \
               --cov-report=xml --junitxml=junit.xml -o junit_family=legacy || rc=$?
           else
@@ -235,9 +245,9 @@ jobs:
           {
             echo "### ⏱ pytest timing"
             echo ""
-            echo "| OS | Python | CPUs (logical / physical) | Wall time | Result |"
-            echo "| --- | --- | --- | --- | --- |"
-            echo "| $MATRIX_OS | $PYTHON_VERSION | $cpus | ${dur}s | $([ "$rc" -eq 0 ] && echo pass || echo FAIL) |"
+            echo "| OS | Python | CPUs (logical / physical) | Workers | Wall time | Result |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            echo "| $MATRIX_OS | $PYTHON_VERSION | $cpus | $workers | ${dur}s | $([ "$rc" -eq 0 ] && echo pass || echo FAIL) |"
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       # The codecov-action uploader checks its own signature with gpg and exits before
