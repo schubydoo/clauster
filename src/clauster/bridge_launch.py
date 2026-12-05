@@ -23,7 +23,10 @@ flag form). They share no builder — do not unify them.
 
 from __future__ import annotations
 
+import glob
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
@@ -46,10 +49,10 @@ _SCOPE_SUPPORT: ContextVar[bridge_scope.ScopeSupport | None] = ContextVar(
     "clauster_scope_support", default=None
 )
 
-#: Size cap of a standard bridge's captured stdout+stderr, its ``.stderr.log`` (TASK-592). The
-#: ``claude remote-control`` status screen redraws on stdout for as long as the bridge runs, so
-#: without a cap one long-lived bridge wrote hundreds of MB there. Fixed, not configurable.
-STDERR_LOG_MAX_BYTES = 1024 * 1024
+#: The size cap of a standard bridge's captured stdout+stderr, its ``.stderr.log`` (TASK-592), is
+#: ``logs.stderr_log_max_size_mb`` (TASK-597). The ``claude remote-control`` status screen redraws
+#: on stdout for as long as the bridge runs, so without a cap one long-lived bridge wrote hundreds
+#: of MB there.
 #: How much of the start of the file a trim keeps, cut back to the last full line: the
 #: bridge's startup output, which is where a failed start leaves its reason.
 STDERR_LOG_KEEP_HEAD_BYTES = 64 * 1024
@@ -58,6 +61,15 @@ STDERR_LOG_KEEP_HEAD_BYTES = 64 * 1024
 #: (a bridge an older Clauster started) would grow back to its old size with zeros after a cut.
 CAPTURE_HEADER = b"[clauster] stdout and stderr of this bridge (append-only, size-capped)\n"
 _TRIM_NOTE_PREFIX = b"[clauster] This log reached its"
+#: How much of the start of a bridge debug log a rotation keeps in the live file, cut back to the
+#: last full line (TASK-599). The bridge names its environment, session and bridge ids there
+#: while it starts, and the bridge-log socket reads this much of the head to learn the ids it
+#: masks (``routes.websockets._LOG_HEAD_BYTES``), so a socket opened after a rotation masks the
+#: same ids as one opened before it.
+DEBUG_LOG_KEEP_HEAD_BYTES = 256 * 1024
+_ROTATE_NOTE_PREFIX = b"[clauster] This debug log reached its"
+#: Bytes read past the kept head, enough for a whole rotation note and the byte after it.
+_NOTE_SLACK = 1024
 
 # Win32 access and creation constants for `_append_fd`. `_winapi` exports only some.
 _FILE_APPEND_DATA = 0x0004
@@ -123,8 +135,8 @@ def open_capture_fd(path: Path) -> int:
     return fd
 
 
-def trim_capture_log(path: Path) -> bool:
-    """Cut a ``.stderr.log`` over the size cap back to its head, and return whether it did.
+def trim_capture_log(path: Path, *, max_bytes: int) -> bool:
+    """Cut a ``.stderr.log`` over ``max_bytes`` back to its head, and return whether it did.
 
     Keeps the first full lines up to ``STDERR_LOG_KEEP_HEAD_BYTES``, or the lines before an
     earlier note, and adds a note that output was removed. The bridge appends its new output
@@ -133,7 +145,7 @@ def trim_capture_log(path: Path) -> bool:
     ``OSError`` when the file cannot be read or cut; a missing file raises
     ``FileNotFoundError``.
     """
-    if path.stat().st_size <= STDERR_LOG_MAX_BYTES:
+    if path.stat().st_size <= max_bytes:
         return False
     with path.open("rb") as fh:
         head = fh.read(STDERR_LOG_KEEP_HEAD_BYTES)
@@ -148,11 +160,147 @@ def trim_capture_log(path: Path) -> bool:
         keep = head.rfind(b"\n") + 1
     os.truncate(path, keep)
     note = (
-        f"{_TRIM_NOTE_PREFIX.decode()} {STDERR_LOG_MAX_BYTES // 1024} KiB limit. "
+        f"{_TRIM_NOTE_PREFIX.decode()} {max_bytes // 1024} KiB limit. "
         "Output between the first lines and this line was removed.\n"
     )
     # No create: a file that retention deleted after the cut stays deleted. Append-only, so
     # the note cannot write over output the bridge appended after the cut.
+    fd = _append_fd(path, create=False)
+    try:
+        os.write(fd, note.encode())
+    finally:
+        os.close(fd)
+    return True
+
+
+def rotated_log_path(path: Path, n: int) -> Path:
+    """Return rotated copy ``n`` of the debug log ``path``: ``<stem>.<n>.log``."""
+    return path.with_name(f"{path.stem}.{n}{path.suffix}")
+
+
+def _drop_rotated_above(path: Path, keep: int) -> None:
+    """Delete the rotated copies of ``path`` numbered above ``keep``.
+
+    Also removes copies an earlier, larger ``logs.keep_rotated`` left behind.
+    """
+    copy_re = re.compile(rf"{re.escape(path.stem)}\.(\d+){re.escape(path.suffix)}")
+    for p in path.parent.glob(f"{glob.escape(path.stem)}.*{path.suffix}"):
+        m = copy_re.fullmatch(p.name)
+        if m and int(m.group(1)) > keep:
+            p.unlink(missing_ok=True)
+
+
+class DebugLogNotAppended(OSError):
+    """The bridge writes its debug log without append: a cut in place would leave zeros."""
+
+
+def _rotation_cut(head: bytes) -> int:
+    """Return where a rotation cuts the live log, given its first bytes ``head``.
+
+    ``head`` holds :data:`DEBUG_LOG_KEEP_HEAD_BYTES` plus :data:`_NOTE_SLACK`, so an earlier
+    note that starts inside the kept head is seen whole, with the byte after it. The cut is at
+    the start of that note, so notes do not stack, or else after the last full line of the
+    kept head. Raises :class:`DebugLogNotAppended` when zeros follow that earlier note: the
+    writer kept its old offset after the last cut (a ``claude`` that does not append), and a
+    further cut would only repeat that.
+    """
+    if head.startswith(_ROTATE_NOTE_PREFIX):
+        at = 0
+    else:
+        # A note that starts inside the kept head may end past it.
+        limit = DEBUG_LOG_KEEP_HEAD_BYTES + len(_ROTATE_NOTE_PREFIX) + 1
+        at = head.find(b"\n" + _ROTATE_NOTE_PREFIX, 0, limit) + 1
+        if not at:
+            return head.rfind(b"\n", 0, DEBUG_LOG_KEEP_HEAD_BYTES) + 1
+    note_end = head.find(b"\n", at)
+    if note_end != -1 and head[note_end + 1 : note_end + 2] == b"\x00":
+        raise DebugLogNotAppended("the bridge does not append to its debug log")
+    return at
+
+
+def partial_copy_path(path: Path) -> Path:
+    """Return the name a rotation copies ``path`` to before the copy is complete."""
+    return path.with_name(f"{path.stem}.part{path.suffix}")
+
+
+def _shift_in(path: Path, keep_rotated: int) -> None:
+    """Make copy ``0`` of ``path`` its copy ``1``, and keep at most ``keep_rotated`` copies.
+
+    Each copy ``n`` moves to ``n + 1``, after the copies that would pass ``keep_rotated`` are
+    deleted. ``keep_rotated`` must be at least ``1``.
+    """
+    _drop_rotated_above(path, keep_rotated - 1)
+    for n in range(keep_rotated - 1, -1, -1):
+        try:
+            os.replace(rotated_log_path(path, n), rotated_log_path(path, n + 1))
+        except FileNotFoundError:
+            continue
+
+
+def rotate_debug_log(path: Path, *, max_bytes: int, keep_rotated: int) -> bool:
+    """Rotate a bridge debug log over ``max_bytes``, and return whether it did (TASK-599).
+
+    Copies the whole file to a new ``0600`` copy (it is the verbatim log), first under
+    :func:`partial_copy_path` and then, once complete, as copy ``<stem>.0.log``. Then cuts the
+    live file back to its first full lines up to :data:`DEBUG_LOG_KEEP_HEAD_BYTES`, or the
+    lines before an earlier note, moves each copy ``n`` to ``n + 1`` (so the new copy is
+    ``<stem>.1.log``), deletes the copies that would pass ``keep_rotated``, and adds a note.
+    ``keep_rotated`` of ``0`` keeps no copy and only cuts.
+
+    No failure costs output that ``keep_rotated`` keeps. A failed copy or cut leaves the live
+    log whole and moves no older copy: the partial copy, or the copy the cut did not happen
+    for, is deleted. A failed move after the cut leaves the complete copy ``0``, which the next
+    rotation moves in first. Only a partial copy is ever deleted as one.
+
+    The live file keeps its inode, so it stays ``0600``. A cut in place works because the
+    ``claude`` CLI opens its ``--debug-file`` with ``O_APPEND`` for each write (claude 2.1.336,
+    measured with strace), so the bridge writes after the note. A line it writes between the
+    end of the copy and the cut is lost. Raises :class:`DebugLogNotAppended` when the log
+    shows that its writer does not append, ``OSError`` when a file cannot be read, copied, cut
+    or moved, and ``FileNotFoundError`` for a missing log.
+    """
+    if path.stat().st_size <= max_bytes:
+        return False
+    copy0 = rotated_log_path(path, 0)
+    if keep_rotated and copy0.exists():
+        _shift_in(path, keep_rotated)  # a complete copy that a failed move left behind
+    part = partial_copy_path(path)
+    # O_EXCL after the unlink refuses a file or symlink that appears in between.
+    part.unlink(missing_ok=True)
+    with path.open("rb") as src:
+        head = src.read(DEBUG_LOG_KEEP_HEAD_BYTES + _NOTE_SLACK)
+        keep = _rotation_cut(head)
+        if keep_rotated:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            try:
+                with os.fdopen(os.open(part, flags, 0o600), "wb") as dst:
+                    src.seek(0)
+                    shutil.copyfileobj(src, dst)
+            except BaseException:
+                part.unlink(missing_ok=True)
+                raise
+    if keep_rotated:
+        os.replace(part, copy0)
+    try:
+        os.truncate(path, keep)
+    except BaseException:
+        # The live log still holds all of it: this copy would only duplicate it later.
+        copy0.unlink(missing_ok=True)
+        raise
+    if keep_rotated:
+        _shift_in(path, keep_rotated)
+    else:
+        _drop_rotated_above(path, -1)
+    where = (
+        f"was moved to {rotated_log_path(path, 1).name}, which a later rotation renumbers"
+        if keep_rotated
+        else "was removed"
+    )
+    note = (
+        f"{_ROTATE_NOTE_PREFIX.decode()} {max_bytes // 1024} KiB rotation size. "
+        f"Output between the first lines and this line {where}.\n"
+    )
+    # No create: a log that retention deleted after the cut stays deleted.
     fd = _append_fd(path, create=False)
     try:
         os.write(fd, note.encode())

@@ -554,6 +554,8 @@ class SessionRunner:
         # runner keeps thin delegators (below) for the moved methods — see :class:`PollLoop`.
         # Which sessions each standard bridge's log says ended (TASK-557).
         self._session_ends = session_ends.SessionEndTracker()
+        # Debug logs whose writer does not append, already warned about (TASK-599).
+        self._unrotatable_logs: set[Path] = set()
         self._poll_loop = poll_loop.PollLoop(
             config=config,
             binary=self._binary,
@@ -565,6 +567,7 @@ class SessionRunner:
             can_own_sessions=lambda inst: self._can_own_sessions(inst),
             flush_redacted_mirror=lambda inst: self._flush_redacted_mirror(inst),
             cap_stderr_log=lambda inst: self._cap_stderr_log(inst),
+            rotate_debug_log=lambda inst: self._rotate_debug_log(inst),
             discovered=lambda: self._discovered(),
             connect_facts_for=lambda *a, **kw: self._connect_facts_for(*a, **kw),
             adopt_rows_from_store=lambda: self._adopt_rows_from_store(),
@@ -1916,10 +1919,17 @@ class SessionRunner:
         ".screen.json",
         ".log",
     )
+    # A rotated copy of the debug log (TASK-599, `bridge_launch.rotated_log_path`):
+    # `<stem>.<n>.log`, or `<stem>.raw.<n>.log` when on-disk redaction rotates the raw log, and
+    # a copy in progress (`bridge_launch.partial_copy_path`, `.part` in place of `<n>`).
+    # Anchored on the `-<ms>-<seq>` stem shape, so retention handles them with their set.
+    _ROTATED_LOG_RE = re.compile(r"(.+-\d+-\d+)(?:\.raw)?\.(?:\d+|part)\.log")
 
     @classmethod
     def _log_set_key(cls, filename: str) -> str:
         """Map a log filename to its spawn-set key (the shared `<name>-<ms>-<seq>` stem)."""
+        if m := cls._ROTATED_LOG_RE.fullmatch(filename):
+            return m.group(1)
         for suf in cls._LOG_SET_SUFFIXES:
             if filename.endswith(suf):
                 return filename[: -len(suf)]
@@ -2028,9 +2038,10 @@ class SessionRunner:
 
         No-op unless ``logs.redact_session_url`` redirected the bridge to a separate raw
         file. Re-redacts the whole raw file and overwrites the public log each call —
-        simple and correct under rotation/truncation (the debug log is bounded by
-        ``logs.bridge_log_max_size_mb``). Best-effort: a transient FS error must never
-        break the poll loop or a spawn, only delay the at-rest redaction by a tick.
+        simple and correct under rotation/truncation (the poll loop rotates the raw log at
+        ``logs.bridge_log_max_size_mb``, :meth:`_rotate_debug_log`). Best-effort: a transient
+        FS error must never break the poll loop or a spawn, only delay the at-rest redaction by
+        a tick.
         """
         raw = instance.bridge_raw_log_path
         public = instance.bridge_debug_log_path
@@ -2078,26 +2089,62 @@ class SessionRunner:
         """
         return log_path.with_name(log_path.stem + ".stderr.log")
 
-    @classmethod
-    def _cap_stderr_log(cls, instance: RemoteControlInstance) -> None:
-        """Hold a live standard bridge's ``.stderr.log`` under its fixed size cap (TASK-592).
+    def _cap_stderr_log(self, instance: RemoteControlInstance) -> None:
+        """Hold a live standard bridge's ``.stderr.log`` under its size cap (TASK-592/597).
 
         The bridge keeps the file open and redraws its status screen on stdout for as long as
-        it runs, so the poll loop calls this on each tick. Over
-        ``bridge_launch.STDERR_LOG_MAX_BYTES`` the file is cut back to its startup output; the
-        bridge appends after that. A file that ``bridge_launch.open_capture_fd`` did not open
-        (no ``CAPTURE_HEADER``) is left alone. A pty bridge has no such file. Best-effort like the
-        redacted-mirror flush: an FS error is logged and never breaks the poll loop.
+        it runs, so the poll loop calls this on each tick. Over ``logs.stderr_log_max_size_mb``
+        the file is cut back to its startup output; the bridge appends after that. A file that
+        ``bridge_launch.open_capture_fd`` did not open (no ``CAPTURE_HEADER``) is left alone. A
+        pty bridge has no such file. Best-effort like the redacted-mirror flush: an FS error is
+        logged and never breaks the poll loop.
         """
         log_path = instance.bridge_debug_log_path
         if log_path is None or instance.resume_mode == "pty":
             return
+        max_bytes = self._config.logs.stderr_log_max_size_mb * 1024 * 1024
         try:
-            bridge_launch.trim_capture_log(cls._stderr_path_for(log_path))
+            bridge_launch.trim_capture_log(self._stderr_path_for(log_path), max_bytes=max_bytes)
         except FileNotFoundError:
             return
         except OSError as exc:
             _log.warning("could not cap the stderr log of %s: %s", instance.project, exc)
+
+    def _rotate_debug_log(self, instance: RemoteControlInstance) -> None:
+        """Rotate a live bridge's debug log at ``logs.bridge_log_max_size_mb`` (TASK-599).
+
+        Rotates the file the bridge writes: the private ``.raw.log`` when it exists, else the
+        one verbatim log. Chosen from disk, not from ``logs.redact_session_url``: a bridge that
+        outlived a restart after that key changed still writes the file it started with, and
+        a raw sibling exists only when the bridge writes it (stems are unique per spawn). The
+        redacted mirror then follows the cut raw log on its next flush. Both bridge modes.
+        Best-effort like :meth:`_cap_stderr_log`: an FS error is logged and never breaks the
+        poll loop. A log whose writer does not append is left alone, with one warning.
+        """
+        public = instance.bridge_debug_log_path
+        if public is None:
+            return
+        raw = public.with_name(public.stem + ".raw.log")  # `_raw_log_path_for` when on
+        log_path = raw if raw.exists() else public
+        logs = self._config.logs
+        try:
+            bridge_launch.rotate_debug_log(
+                log_path,
+                max_bytes=logs.bridge_log_max_size_mb * 1024 * 1024,
+                keep_rotated=logs.keep_rotated,
+            )
+        except FileNotFoundError:
+            return
+        except bridge_launch.DebugLogNotAppended:
+            if log_path not in self._unrotatable_logs:
+                self._unrotatable_logs.add(log_path)
+                _log.warning(
+                    "not rotating the debug log of %s: the bridge does not append to it, so "
+                    "the log grows until the bridge stops",
+                    instance.project,
+                )
+        except OSError as exc:
+            _log.warning("could not rotate the debug log of %s: %s", instance.project, exc)
 
     def _bridge_env_overlay(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         """Build the config-driven env overlay (delegates to :class:`BridgeLaunch`).

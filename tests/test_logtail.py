@@ -101,3 +101,20 @@ def test_ws_log_stream_abrupt_disconnect_is_swallowed(runner_config, tmp_path: P
     with _client_with(runner_config, inst) as client:
         with client.websocket_connect("/ws/bridge-log/alpha"):
             pass  # the handler hit the disconnect arm; no server error escaped
+
+
+def test_ws_drops_a_held_fragment_when_the_log_is_cut(runner_config, tmp_path: Path):
+    # TASK-599: a rotation cuts the log under an open socket. The unterminated line the socket
+    # held belongs to the old content, so it must not be glued onto the first line after the cut.
+    import time
+
+    logf = tmp_path / "bridge.log"
+    logf.write_bytes(b"first line\n" + b"half a line with no end " * 4)
+    inst = _running("alpha", bridge_debug_log_path=logf)
+    with _client_with(runner_config, inst) as client:
+        with client.websocket_connect("/ws/bridge-log/alpha") as ws:
+            assert ws.receive_text() == "first line"
+            time.sleep(0.3)
+            logf.write_bytes(b"after the cut\n")  # smaller than the old offset: a cut
+            line = ws.receive_text()
+    assert line == "after the cut"

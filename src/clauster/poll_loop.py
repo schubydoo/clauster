@@ -102,6 +102,7 @@ class PollLoop:
         can_own_sessions: Callable[[RemoteControlInstance], bool],
         flush_redacted_mirror: Callable[[RemoteControlInstance], None],
         cap_stderr_log: Callable[[RemoteControlInstance], None],
+        rotate_debug_log: Callable[[RemoteControlInstance], None],
         discovered: Callable[[], dict[str, Project]],
         connect_facts_for: Callable[..., dict],
         adopt_rows_from_store: Callable[[], Awaitable[None]],
@@ -139,6 +140,7 @@ class PollLoop:
         self._can_own_sessions = can_own_sessions
         self._flush_redacted_mirror = flush_redacted_mirror
         self._cap_stderr_log = cap_stderr_log
+        self._rotate_debug_log = rotate_debug_log
         self._discovered = discovered
         self._connect_facts_for = connect_facts_for
         self._adopt_rows_from_store = adopt_rows_from_store
@@ -341,6 +343,7 @@ class PollLoop:
         # because nothing else on the poll path writes and a restart would otherwise
         # re-open the same lottery.
         stamped = False
+        to_rotate: list[RemoteControlInstance] = []
         for gone in self._task_counts.keys() - self._registry._instances.keys():
             del self._task_counts[gone]
         for instance in list(self._registry._instances.values()):
@@ -460,6 +463,10 @@ class PollLoop:
                     # watch is not seen here; its file rarely passes the cap before registration.
                     if not self._startup_owned(instance):
                         await asyncio.to_thread(self._cap_stderr_log, instance)
+                        # The debug log grows for as long as the bridge runs (TASK-599). Not
+                        # while startup owns the row: its readiness read parses the whole log.
+                        # Rotated below, after this tick's session-end scan has read it.
+                        to_rotate.append(instance)
 
         if stamped and side_effects:
             # At most once per tick-less row, ever: after this the row carries ticks and the
@@ -473,6 +480,11 @@ class PollLoop:
         # Also above the cross-check, for the same reason: a degraded `agents --json` must not
         # leave a card linking a session that ended (TASK-557).
         await self._retire_ended_starters()
+        # After that scan, so a line the bridge logged before this tick reaches it through the
+        # live log, and after the mirror flush, so the mirror lags a cut raw log by a tick at
+        # most. A line logged since is read from the rotated copy (`SessionEndTracker`).
+        for instance in to_rotate:
+            await asyncio.to_thread(self._rotate_debug_log, instance)
 
         try:
             sessions = await asyncio.to_thread(inspector.list_working_sessions, self._binary)
