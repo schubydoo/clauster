@@ -1690,7 +1690,7 @@ changed.</p>
 <tr>
 <td>GET</td>
 <td><code>/agents</code></td>
-<td>List <code>claude --bg</code> background sessions. <code>live</code> is <code>true</code> while the worker process runs; <code>worker_checked</code> is <code>false</code> when the roster file of Claude Code could not be read, has an entry for the job that Clauster cannot use, or names a running process that Clauster could not match, and <code>live</code> then follows a last state of <code>working</code> or <code>blocked</code></td>
+<td>List <code>claude --bg</code> background sessions. <code>live</code> is <code>true</code> while the worker process runs; <code>worker_checked</code> is <code>false</code> when the roster file of Claude Code could not be read, has an entry for the job that Clauster cannot use, or names a running process that Clauster could not match, and <code>live</code> then follows a last state of <code>working</code> or <code>blocked</code>. <code>project</code> names the discovered project whose directory is the job's <code>cwd</code>, or holds it under <code>.claude/worktrees</code>, and is <code>null</code> when no single project does or a path does not answer in time</td>
 </tr>
 <tr>
 <td>POST</td>

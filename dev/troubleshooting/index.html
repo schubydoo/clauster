@@ -3100,6 +3100,25 @@ names, it uses the last state, and a <code>working</code> or <code>blocked</code
    running. If you get a copy, the old row stays ended, and you can click
    <strong>Forget</strong> on it.</li>
 </ol>
+<p>A resumed agent is a background agent again, so it also stops after an idle hour.
+To keep the conversation in a session that does not stop when it is idle, click
+<strong>Continue as Interactive Session</strong> on the row of the ended agent. Clauster starts
+a new Interactive Session in the project that holds the agent's directory, with
+<code>--resume &lt;session id&gt; --fork-session</code>. The fork gets a new session id, so the
+agent's own conversation does not change, and its row stays ended. The desktop
+app shows the whole conversation in the new session. The session starts in
+<code>instance_defaults.permission_mode</code>. If that mode is <code>bypassPermissions</code> or
+<code>inherit</code>, the session starts in <code>default</code> instead, because this button does not
+ask you to confirm a bypass mode. To use a bypass mode, start the session from the
+project's launch popover.</p>
+<p>The row shows this button only when all of these are true:</p>
+<ul>
+<li>The agent has ended and has a recorded session id.</li>
+<li>The agent's directory is a project directory, or a worktree under the
+  <code>.claude/worktrees</code> folder of a project.</li>
+<li>The host can start an Interactive Session. On Windows, that needs the <code>pty</code>
+  extra.</li>
+</ul>
 <p>Do not click <strong>Stop</strong> on a live agent that you want to keep. Stop ends the worker
 and removes the agent from the list, and you cannot resume it after that. The
 conversation itself stays on disk. To continue it after a Stop, click <strong>Run Claude
