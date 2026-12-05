@@ -868,7 +868,12 @@ class LogsConfig(BaseModel):
         description="Delete a spawn's bridge-log set once its newest file is older than "
         "this many days (`0` = keep forever). Bounds unbounded disk growth and at-rest "
         "retention of session logs (which by default include the session URL). Pruned on "
-        "each spawn.",
+        "each spawn. All three `retention_*` limits skip the files that the `claude` CLI "
+        "writes in the logs folder: the `bridge-transcript-<id>.jsonl` session transcripts, "
+        "the debug logs of the bridge's session processes (`<stem>-<session id>.log`, or "
+        "`<stem>.raw-<session id>.log` with redaction on), their copies, and the `latest` "
+        "link. Clauster never deletes them, so you manage them yourself (see the operations "
+        "guide).",
     )
     retention_max_files: int = Field(
         default=0,
@@ -876,13 +881,15 @@ class LogsConfig(BaseModel):
         description="Keep at most this many of the most recent bridge-log sets, deleting "
         "the oldest beyond it (`0` = unlimited). A 'set' is one spawn's `.log` + its "
         "`.raw.log` / `.stderr.log` / `.keeper.json` siblings and its rotated copies. Every "
-        "other file in the logs folder counts as a set of its own.",
+        "other file in the logs folder counts as a set of its own, except the files that the "
+        "`claude` CLI writes there: they never count and are never deleted.",
     )
     retention_max_total_mb: int = Field(
         default=0,
         ge=0,
         description="Cap the total size of the bridge-logs directory in MB, deleting the "
-        "oldest sets until under the cap (`0` = unlimited).",
+        "oldest sets until under the cap (`0` = unlimited). The files that the `claude` CLI "
+        "writes there do not count toward the cap and are never deleted.",
     )
 
 

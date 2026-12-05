@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -49,6 +50,36 @@ _log = logging.getLogger("clauster.bridge_prune")
 # non-live AND older than this — a live or recently-stopped-resumable session is never
 # touched (its reattach is preserved). Clearing keeps the environment id (#1580).
 _STALE_POINTER_TTL_SECONDS = 14 * 24 * 60 * 60
+
+# TASK-614: the `claude` CLI writes files of its own into the logs folder. Clauster does not own
+# them (safety invariant 5), so retention never counts, sizes or deletes them. The names follow
+# the CLI: a session child's debug file is the bridge's `--debug-file` with `-<session id>`
+# before the extension, and the CLI logger rotates it to `<file>.1`. With
+# `logs.redact_session_url` the bridge writes `<stem>.raw.log`, so the child's is
+# `<stem>.raw-<session id>.log`. A session transcript is `bridge-transcript-<session id>.jsonl`.
+# The CLI replaces each id character outside `[A-Za-z0-9_-]` with `_`. A `.gz` copy of either
+# file counts as that file.
+# Strict on purpose: the child log needs the `-<ms>-<seq>` bridge stem and a `cse_`/`session_`
+# id with no `-` or `.`, so no Clauster file (whose name ends `-<seq>` plus a suffix) matches,
+# whatever the project name. No Clauster file ends `.jsonl`.
+_CLI_SESSION_LOG_RE = re.compile(
+    r".+-\d+-\d+(?:\.raw)?-(?:cse|session)_[A-Za-z0-9]+\.log(?:\.1)?(?:\.gz)?"
+)
+_CLI_TRANSCRIPT_RE = re.compile(r"bridge-transcript-[A-Za-z0-9_-]+\.jsonl(?:\.gz)?")
+# The CLI logger keeps a `latest` symlink to its newest debug file, in that file's folder.
+_CLI_LATEST_LINK = "latest"
+
+
+def is_cli_owned(path: Path) -> bool:
+    """Whether a file in the logs folder is one the ``claude`` CLI writes, not Clauster (TASK-614).
+
+    Retention skips these: a session transcript, a session child's debug log (with its CLI
+    rotation and a ``.gz`` copy of either), and the CLI's ``latest`` symlink.
+    """
+    name = path.name
+    if name == _CLI_LATEST_LINK:
+        return path.is_symlink()
+    return bool(_CLI_TRANSCRIPT_RE.fullmatch(name) or _CLI_SESSION_LOG_RE.fullmatch(name))
 
 
 class BridgePrune:
@@ -83,8 +114,10 @@ class BridgePrune:
         deletes whole sets that exceed the configured age / count / total-size limits,
         oldest first. ``protected`` (the set keys of live instances' logs, snapshotted on
         the event loop by the caller) is never pruned. A ``0`` limit disables that
-        dimension. Runs off the event loop (via ``to_thread``) on each spawn; a transient
-        FS error is logged and never aborts the spawn.
+        dimension. A file the ``claude`` CLI writes there (:func:`is_cli_owned`) is not
+        Clauster's: it is left out before grouping, so it is never counted, sized or deleted.
+        Runs off the event loop (via ``to_thread``) on each spawn; a transient FS error is
+        logged and never aborts the spawn.
         """
         logs = self._config.logs
         max_age_days, max_files, max_total_mb = (
@@ -95,7 +128,7 @@ class BridgePrune:
         if not (max_age_days or max_files or max_total_mb):
             return
         try:
-            entries = [p for p in self._log_dir.iterdir() if p.is_file()]
+            entries = [p for p in self._log_dir.iterdir() if not is_cli_owned(p) and p.is_file()]
         except OSError as exc:
             _log.warning("bridge-log retention: could not list %s: %s", self._log_dir, exc)
             return

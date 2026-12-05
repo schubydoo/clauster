@@ -459,36 +459,44 @@ A bridge **adopted from another Clauster process** (one started by `clauster sta
 its own, so it never flips to `error`: it shows `starting` until it is observed ready,
 then moves to `running` on the next poll.
 
-### Bridge transcripts in the logs folder { #bridge-transcripts }
+### Files the `claude` CLI writes in the logs folder { #bridge-transcripts }
 
-The `claude` CLI writes a transcript of each bridge session into the Clauster
-logs folder: `bridge-transcript-cse_<id>.jsonl`, and compressed copies with
-the `.jsonl.gz` extension. A transcript holds the conversation content. Clauster
-does not own these files, so it does not cut or rotate them, and
-`logs.bridge_log_max_size_mb` does not apply to them. A transcript grows for as
-long as its session runs.
+The `claude` CLI writes some files of its own into the Clauster logs folder.
+Clauster does not own these files:
 
-The `logs.retention_*` prune, which runs on each spawn, is the only Clauster
-function that deletes them. It counts each transcript as a log set of its own:
+| File | What it is |
+| --- | --- |
+| `bridge-transcript-<session id>.jsonl` | A transcript of one bridge session. It holds the conversation content. A compressed `.jsonl.gz` copy counts as the same kind of file. |
+| `<name>-<ts>-<seq>-<session id>.log` | The debug log of one session process of the bridge. With `logs.redact_session_url: true` the name is `<name>-<ts>-<seq>.raw-<session id>.log`. When the file gets large, the CLI moves it to `<file>.1`. A compressed `.gz` copy counts as the same kind of file. |
+| `latest` | A symbolic link that the CLI points at its newest debug log. |
 
-- `logs.retention_max_age_days` (default 30) deletes a transcript that nobody
-  wrote to for that many days.
-- `logs.retention_max_total_mb` (default `0`, off) deletes the oldest sets that
-  no live bridge uses, transcripts included, until the logs folder is under that
-  size or only the sets of live bridges are left.
-- `logs.retention_max_files` (default `0`, off) keeps that many of the newest
-  sets. Each transcript counts as one set, so a low value also deletes bridge
-  log sets.
+The session id starts with `cse_` or `session_`. Clauster does not cut, rotate
+or delete these files, and `logs.bridge_log_max_size_mb` does not apply to
+them. The `logs.retention_*` prune, which runs on each spawn, skips them:
 
-To use less disk, lower `logs.retention_max_age_days` or set
-`logs.retention_max_total_mb`. These limits do not protect the transcript of a
-running session. To delete transcripts by hand, delete only files that no
-running session writes. The compressed `.jsonl.gz` copies are one example. This
-command deletes the copies that nobody changed for a week:
+- `logs.retention_max_age_days` does not delete them.
+- They do not count toward `logs.retention_max_files` or
+  `logs.retention_max_total_mb`, so they never push a bridge log set out.
+- They stay in the folder until you delete them.
+
+A transcript grows for as long as its session runs. To use less disk, delete
+these files yourself, by hand or from a scheduled job. Delete only files that no
+running session writes. On Linux and macOS, a running session keeps writing to
+a file that you delete, and that output is lost. This
+command deletes the transcripts and session debug logs that nobody changed for
+30 days:
 
 ```sh
-find ~/.clauster/logs -name 'bridge-transcript-cse_*.jsonl.gz' -mtime +7 -delete
+find ~/.clauster/logs -type f \( -name 'bridge-transcript-*.jsonl*' \
+  -o -name '*-[0-9]*-[0-9]*-cse_*.log*' -o -name '*-[0-9]*-[0-9]*-session_*.log*' \
+  -o -name '*.raw-cse_*.log*' -o -name '*.raw-session_*.log*' \) -mtime +30 -delete
 ```
+
+A session that is idle for longer than the age you choose can still own an open
+transcript. Choose an age that is longer than your longest idle session. The
+patterns also match the Clauster logs of a project whose name contains `-cse_`
+or `-session_`. If you have such a project, run the command with `-print` in
+place of `-delete` first, and remove its logs from the list.
 
 ## The `KillMode` / `systemctl restart` caveat { #restart }
 

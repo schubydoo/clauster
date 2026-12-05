@@ -131,8 +131,9 @@ auth:
 #   redact_session_url: false      # false = verbatim on disk, redacted over WS
 #   strip_ansi_in_stream: true
 #   # retention_max_age_days: 30   # drop a spawn's log set once its newest file is older (0 = forever)
-# The claude CLI also writes bridge-transcript-cse_*.jsonl files into the logs folder. Clauster
-# does not rotate them, and only the retention_* keys delete them (docs/operations.md).
+# The claude CLI also writes files of its own into the logs folder: bridge-transcript-*.jsonl
+# session transcripts and <stem>[.raw]-<session id>.log session debug logs. Clauster does not rotate
+# or delete them, and the retention_* keys skip them. Delete them yourself (docs/operations.md).
 
 # Project create/clone guards (clone URLs are user-supplied + hit the network). The scalars plus
 # `allowed_schemes` / `allowed_private_cidrs` are also editable from the **Advanced settings**
