@@ -84,7 +84,7 @@ from .config import (
     ResumeMode,
     SpawnMode,
 )
-from .discovery import invalidate_discovery_cache, unanswered_entries
+from .discovery import invalidate_discovery_cache, is_valid_project_name, unanswered_entries
 from .field_decode import _row_int, _sidecar_notice
 from .models import InstanceStatus, Project, RemoteControlInstance
 from .recap import ensure_recap_hook_installed
@@ -367,6 +367,14 @@ class SpawnCoordinator:
         ``warnings`` carries non-blocking advisories (the pty no-worktree collision
         warning) so the API can surface them (#778).
         """
+        # A hung folder is refused before the spawn lock, not queued behind it (TASK-610).
+        # The name comes from the request, so validate it before that bounded walk: an
+        # absolute or ``..`` name would walk a folder outside projects_root on the loop.
+        if not is_valid_project_name(name):
+            from .runner import UnknownProject
+
+            raise UnknownProject(f"invalid project name: {name!r}")
+        self._registry._refuse_hung_folder(name)
         async with (
             self._registry._spawn_lock_for(name),
             self._registry._bridge_flock(name),

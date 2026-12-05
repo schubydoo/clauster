@@ -55,6 +55,7 @@ from ..hosted_transport import HostedTransportError
 from ..models import InstanceStatus, RemoteControlInstance, WorkingSession
 from ..redact import redact_for_disk
 from ..runner import (
+    BridgeFolderUnanswered,
     InstanceStillLive,
     InvalidSpawnOption,
     PermissionModeNotAllowed,
@@ -626,6 +627,8 @@ async def api_stop(
         return await runner.stop(resolved)
     except UnknownProject as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BridgeFolderUnanswered as exc:  # a hung project folder (TASK-610)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/api/instances/{instance_id}/resume")
@@ -923,6 +926,8 @@ async def _restart_bridge(
         await runner.stop(resolved)
     except UnknownProject as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BridgeFolderUnanswered as exc:  # a hung project folder (TASK-610)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     identity: dict[str, str] = {}
     if env_client is not None and env_id is not None:
         # Read before the discard deletes the file: the replacement pointer needs it (TASK-561).
@@ -1251,7 +1256,7 @@ async def api_forget(
             await runner.forget(runner.resolve_bridge_id(instance_id) or instance_id)
     except UnknownProject as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (InstanceStillLive, HostedSessionError) as exc:
+    except (InstanceStillLive, HostedSessionError, BridgeFolderUnanswered) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"id": instance_id, "forgotten": True}
 

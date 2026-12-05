@@ -20,6 +20,7 @@ from clauster.__main__ import main
 from clauster.config import LEGACY_SANDBOX_VALUES, SANDBOX_REMOVED_NOTE
 from clauster.models import InstanceStatus, RemoteControlInstance
 from clauster.runner import (
+    BridgeFolderUnanswered,
     CapacityExceeded,
     InvalidSpawnOption,
     NotTrusted,
@@ -373,3 +374,12 @@ def test_stop_signalling_oserror_exit_1_not_traceback(cfg, capsys):
     _FakeEngine.raise_on_stop = OSError("no such process")
     assert main(["stop", "-c", cfg, "abc1234567"]) == 1
     assert "could not stop" in capsys.readouterr().err
+
+
+def test_stop_of_a_hung_project_folder_exit_1_not_traceback(cfg, capsys):
+    # TASK-610: the bridge lock refuses a folder that does not answer. The CLI reports it
+    # like any other stop that was tried and could not finish.
+    _FakeEngine.raise_on_stop = BridgeFolderUnanswered("the folder of 'alpha' did not answer")
+    assert main(["stop", "-c", cfg, "abc1234567"]) == 1
+    err = capsys.readouterr().err
+    assert "could not stop" in err and "did not answer" in err
