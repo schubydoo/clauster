@@ -38,6 +38,7 @@ from . import (
     procutil,
     pty_keeper,
     pty_screen,
+    stream_keeper,
     usage,
 )
 from .app import create_app
@@ -55,7 +56,7 @@ from .config import (
 from .db.bootstrap import MigrationError
 from .db.persistence import Persistence
 from .logging_config import setup_logging
-from .procutil import KEEPER_SUBCOMMAND
+from .procutil import KEEPER_SUBCOMMAND, STREAM_KEEPER_SUBCOMMAND
 from .recap import RECAP_SUBCOMMAND
 from .tls_provision import generate_self_signed
 
@@ -136,6 +137,9 @@ def main(argv: list[str] | None = None) -> int:
     # when sys.executable is the binary. See runner._keeper_launch_cmd / procutil.
     if argv and argv[0] == KEEPER_SUBCOMMAND:
         return pty_keeper.main(argv[1:])
+    # And for the stream keeper that holds a hosted agent's pipes (TASK-611).
+    if argv and argv[0] == STREAM_KEEPER_SUBCOMMAND:
+        return stream_keeper.main(argv[1:])
     parser = argparse.ArgumentParser(
         prog="clauster",
         description=__doc__,

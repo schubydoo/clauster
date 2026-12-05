@@ -28,6 +28,8 @@ omit =
     # POSIX pty keeper + Windows ConPTY runtime: never spawned for real in the test
     # suite (fake `_load_pty_process` seam), so it's covered on Linux, not Windows.
     */clauster/pty_keeper.py
+    # POSIX stream keeper (TASK-611): Windows keeps claustrum and never runs it there.
+    */clauster/stream_keeper.py
 
 [report]
 exclude_also =

@@ -51,6 +51,12 @@ _KEEPER_MODULE = "clauster.pty_keeper"
 # Lives here so the cmdline gate below recognizes either form.
 KEEPER_SUBCOMMAND = "__pty-keeper__"
 
+# The same pair for the stream keeper (:mod:`clauster.stream_keeper`, TASK-611), which
+# holds a hosted agent's pipes. It is a different process from a PTY keeper, so it has
+# its own gate (:func:`is_stream_keeper_cmdline`): neither gate accepts the other's form.
+_STREAM_KEEPER_MODULE = "clauster.stream_keeper"
+STREAM_KEEPER_SUBCOMMAND = "__stream-keeper__"
+
 # A proc_start we measured ourselves (a float create_time) is the SAME
 # measurement as the live process's create_time, so the same process matches it
 # near-exactly — only a hair of float jitter is plausible. A reused PID, having
@@ -305,6 +311,10 @@ def is_hosted_cmdline(cmdline: list[str]) -> bool:
     """
     if not cmdline:
         return False
+    # The stream keeper that holds a hosted agent (TASK-611) carries the agent's argv after
+    # `--`, so the substring test below would take the keeper for its own agent.
+    if is_stream_keeper_cmdline(cmdline):
+        return False
     joined = " ".join(cmdline)
     return _BRIDGE_BINARY_HINT in joined and "stream-json" in joined
 
@@ -326,19 +336,35 @@ def is_keeper_cmdline(cmdline: list[str]) -> bool:
     a ``python -c`` script) is never mistaken for a keeper and killed in the TOCTOU window
     (#301 / RUNOPS-1).
     """
+    return _is_launcher_cmdline(cmdline, module=_KEEPER_MODULE, subcommand=KEEPER_SUBCOMMAND)
+
+
+def is_stream_keeper_cmdline(cmdline: list[str]) -> bool:
+    """Whether a command line is a clauster stream keeper (source or frozen form).
+
+    The :func:`is_keeper_cmdline` rule for :mod:`clauster.stream_keeper`:
+    ``<python> -m clauster.stream_keeper …`` or ``<clauster-exe> __stream-keeper__ …``.
+    """
+    return _is_launcher_cmdline(
+        cmdline, module=_STREAM_KEEPER_MODULE, subcommand=STREAM_KEEPER_SUBCOMMAND
+    )
+
+
+def _is_launcher_cmdline(cmdline: list[str], *, module: str, subcommand: str) -> bool:
+    """Whether ``cmdline`` runs ``module`` as ``python -m`` or as the frozen ``subcommand``."""
     if not cmdline:
         return False
-    # Frozen form: `<clauster-exe> __pty-keeper__ …` — the binary, then the subcommand.
+    # Frozen form: `<clauster-exe> <subcommand> …` — the binary, then the subcommand.
     if (
         len(cmdline) > 1
-        and cmdline[1] == KEEPER_SUBCOMMAND
+        and cmdline[1] == subcommand
         and "clauster" in os.path.basename(cmdline[0]).lower()
     ):
         return True
-    # Source form: `<python> -m clauster.pty_keeper …`.
-    if _KEEPER_MODULE not in cmdline:
+    # Source form: `<python> -m <module> …`.
+    if module not in cmdline:
         return False
-    idx = cmdline.index(_KEEPER_MODULE)
+    idx = cmdline.index(module)
     return "python" in cmdline[0].lower() and idx > 0 and cmdline[idx - 1] == "-m"
 
 
@@ -938,8 +964,10 @@ def bridge_ancestor(pid: int, *, max_depth: int = _MAX_BRIDGE_ANCESTRY) -> int |
             # keeper not yet reaped hands the walk to the keeper, which is a different pid
             # from the one the caller excludes as managed: our own keeper would become
             # evidence for deleting our own card. Checked FIRST because a keeper satisfies
-            # both predicates.
-            if is_keeper_cmdline(cmdline):
+            # both predicates. A stream keeper (TASK-611) carries a `--cwd <project>` and
+            # a `claude … stream-json` argv, so a project path with `remote-control` in it
+            # makes it match too.
+            if is_keeper_cmdline(cmdline) or is_stream_keeper_cmdline(cmdline):
                 return None
             # A session worker is never a bridge. The match is a substring test and the
             # worker's --debug-file starts with the project name, so a project called

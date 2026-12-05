@@ -913,6 +913,20 @@ def test_pty_keeper_subcommand_forwards_to_keeper_main(monkeypatch):
     assert seen["argv"] == ["--sidecar", "/s.json", "--", "claude", "--rc", "p"]
 
 
+def test_stream_keeper_subcommand_forwards_to_keeper_main(monkeypatch):
+    # TASK-611: the frozen binary runs the stream keeper as `<exe> __stream-keeper__ …`.
+    seen: dict[str, list[str]] = {}
+
+    def fake_keeper_main(argv):
+        seen["argv"] = argv
+        return 8
+
+    monkeypatch.setattr(cli.stream_keeper, "main", fake_keeper_main)
+    rc = cli.main(["__stream-keeper__", "--dir", "/d", "--", "/bin/claude", "-p"])
+    assert rc == 8
+    assert seen["argv"] == ["--dir", "/d", "--", "/bin/claude", "-p"]
+
+
 def test_install_service_write_to_path(tmp_path, capsys):
     dest = tmp_path / "clauster.service"
     rc = cli.main(
