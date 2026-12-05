@@ -142,6 +142,9 @@ a PTY keeper sidecar:
 - The keeper **owns the PTY** and outlives a Clauster restart; it is stopped by
   signal (on Windows, by a stop request file that it relays as Ctrl-C into the
   ConPTY).
+- Only `claude` runs in the project folder. The keeper runs in its log directory,
+  and a source install starts it with `python -P`. So a project file with the name
+  of a Python module, for example `json.py`, never runs inside the keeper.
 
 The mode is recorded on a bridge's instance **at launch** — `claude.launch_mode`
 seeds new bridges only and never re-modes a running or stopped one. Stop and

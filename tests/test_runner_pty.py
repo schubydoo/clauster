@@ -96,8 +96,11 @@ def test_keeper_launch_cmd_uses_module_form_when_not_frozen(monkeypatch) -> None
     cmd = SessionRunner._keeper_launch_cmd(
         Path("/s.json"), Path("/cwd"), ["claude", "x"], state_dir=Path("/state")
     )
-    assert cmd[:3] == [sys.executable, "-m", "clauster.pty_keeper"]
+    # `-P` keeps the working directory off the keeper's sys.path (TASK-616).
+    assert cmd[:4] == [sys.executable, "-P", "-m", "clauster.pty_keeper"]
     assert procutil.KEEPER_SUBCOMMAND not in cmd
+    # the flag sits before `-m`, so the cmdline gate still recognizes the keeper
+    assert procutil.is_keeper_cmdline(cmd)
 
 
 def test_keeper_launch_cmd_uses_subcommand_when_frozen(monkeypatch) -> None:
@@ -974,6 +977,105 @@ async def test_spawn_pty_reaches_running_then_stops(runner_config) -> None:
     # both the bridge and its keeper are gone after stop
     assert procutil.proc_create_time(inst.bridge_pid) is None
     assert procutil.proc_create_time(inst.keeper_pid) is None
+
+
+# Names the keeper imports when it starts: two from the standard library and one dependency.
+_SHADOWED_MODULES = ("json", "argparse", "psutil")
+
+
+@_POSIX_ONLY
+async def test_spawn_pty_keeper_never_imports_a_project_module(runner_config, tmp_path) -> None:
+    # TASK-616: the keeper ran `python -m` with the project as its working directory, so
+    # a project file named like a module it imports ran inside the keeper. Each planted
+    # file records its import; none may run, while the bridge still runs in the project.
+    project = runner_config[0].projects_root / "alpha"
+    marker = tmp_path / "shadow-imported"
+    for name in _SHADOWED_MODULES:
+        (project / f"{name}.py").write_bytes(
+            f"open({str(marker)!r}, 'a').write({name!r} + '\\n')\n".encode()
+        )
+    runner, _ = _pty_runner(runner_config)
+    inst = await runner.spawn("alpha")
+    try:
+        assert not marker.exists(), marker.read_text(encoding="utf-8")
+        assert inst.status is InstanceStatus.RUNNING
+        sidecar = SessionRunner._sidecar_path_for(Path(inst.bridge_debug_log_path))
+        keeper_cwd = procutil.proc_cwd(inst.keeper_pid)
+        bridge_cwd = procutil.proc_cwd(inst.bridge_pid)
+        assert keeper_cwd is not None and bridge_cwd is not None
+        # The keeper runs in its own log directory, and only the bridge in the project.
+        assert keeper_cwd.resolve() == sidecar.parent.resolve()
+        assert bridge_cwd.resolve() == project.resolve()
+    finally:
+        await runner.stop(inst.instance_id)
+
+
+def test_popen_keeper_makes_paths_absolute_before_it_moves_the_keeper(
+    runner_config, monkeypatch, tmp_path
+) -> None:
+    # TASK-616: the keeper starts in the sidecar's directory, not in the project, so a
+    # relative path must not resolve against a different directory in the keeper.
+    captured: dict = {}
+
+    def _fake_popen(cmd, **kwargs):
+        captured.update(kwargs, cmd=cmd)
+        return types.SimpleNamespace(pid=4321)
+
+    # The bridge env overlay probes nvm through bash; keep that off the stubbed Popen.
+    monkeypatch.setattr(procutil, "cached_nvm_default_node_bin_dir", lambda: None)
+    monkeypatch.setattr(subprocess, "Popen", _fake_popen)
+    monkeypatch.chdir(tmp_path)
+    base = Path.cwd()  # what the relative paths resolve against (a resolved tmp_path)
+    (base / "logs").mkdir()
+    runner, _ = _pty_runner(runner_config)
+    runner._launch._popen_keeper(
+        Path("proj"),
+        Path("logs") / "b.keeper.json",
+        ["claude", "--remote-control"],
+        Path("logs") / "b.screen.json",
+        state_dir=Path("state"),
+    )
+    cmd = captured["cmd"]
+    assert captured["cwd"] == str(base / "logs")
+
+    def _value(flag: str) -> str:
+        return cmd[cmd.index(flag) + 1]
+
+    assert _value("--cwd") == str(base / "proj")
+    assert _value("--sidecar") == str(base / "logs" / "b.keeper.json")
+    assert _value("--screen-sidecar") == str(base / "logs" / "b.screen.json")
+    assert _value("--state-dir") == str(base / "state")
+
+
+@_POSIX_ONLY
+async def test_spawn_pty_passes_an_absolute_debug_file(
+    runner_config, monkeypatch, tmp_path
+) -> None:
+    # TASK-616: the bridge resolves `--debug-file` in the project and the keeper reads it back
+    # from its own log directory, so a relative `state_dir` must not reach either as relative.
+    config, claude_json = runner_config
+    monkeypatch.chdir(tmp_path)
+    runner = SessionRunner(
+        ClausterConfig(
+            projects_root=config.projects_root,
+            state_dir=Path("rel-state"),
+            claude={"binary": config.claude.binary, "launch_mode": "pty"},
+        ),
+        claude_json=claude_json,
+    )
+    seen: list[list[str]] = []
+
+    def _capture(self, cwd, sidecar, bridge_argv, screen_sidecar=None, *, state_dir):
+        seen.append(list(bridge_argv))
+        raise OSError("launch stubbed out")
+
+    monkeypatch.setattr(BridgeLaunch, "_popen_keeper", _capture)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.ERROR  # the stub refused the launch
+    (argv,) = seen
+    debug_file = Path(argv[argv.index("--debug-file") + 1])
+    assert debug_file.is_absolute()
+    assert debug_file.is_relative_to(Path.cwd() / "rel-state")
 
 
 # A stand-in for the one-file bootloader a frozen keeper launch now is (TASK-503): it starts

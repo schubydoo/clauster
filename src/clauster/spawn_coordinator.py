@@ -1340,7 +1340,9 @@ class SpawnCoordinator:
             if self._config.claude.pty_screen_enabled
             else None
         )
-        debug_path = instance.bridge_raw_log_path or log_path
+        # Absolute: the bridge resolves it in the project and the keeper, which reads it back
+        # for the login check, in its own log directory (TASK-616).
+        debug_path = Path(os.path.abspath(instance.bridge_raw_log_path or log_path))
         bridge_argv = self._launch._build_pty_bridge_argv(
             debug_path,
             name,
