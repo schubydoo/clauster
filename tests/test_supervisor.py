@@ -9,6 +9,7 @@ import logging
 import os
 import signal
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -1046,16 +1047,71 @@ def test_stop_no_live_worker_is_unconfirmed_not_clean(tmp_path, monkeypatch, cap
     assert "cloud deregistration not confirmed" in caplog.text
 
 
-def test_stop_on_windows_is_hard_kill_not_a_clean_stop(tmp_path, monkeypatch):
-    # On Windows os.kill(SIGINT) is a hard TerminateProcess (SIGINT isn't a console event), so
-    # the worker is force-killed and the cloud session isn't deregistered — report settled=False
-    # with an honest note, never a false clean stop (#914).
-    roster, kills = _stop_setup(monkeypatch, tmp_path, alive_seq=[True, False])
+def _windows_stop_setup(monkeypatch, tmp_path, *, alive_seq, stop):
+    """Wire a Windows stop: ``stop`` answers ``claude stop`` (a proc or an exception)."""
+    roster, kills = _stop_setup(monkeypatch, tmp_path, alive_seq=alive_seq)
     monkeypatch.setattr(supervisor.sys, "platform", "win32")  # override the setup's POSIX pin
+    runs: list = []
+
+    def _run(argv, **_k):
+        runs.append(argv)
+        if argv[1] == "stop":
+            if isinstance(stop, BaseException):
+                raise stop
+            return stop
+        return _FakeProc(stdout="removed 2045a6c1")
+
+    monkeypatch.setattr(supervisor.subprocess, "run", _run)
+    return roster, kills, runs
+
+
+def test_stop_on_windows_uses_claude_stop_not_a_kill(tmp_path, monkeypatch):
+    # TASK-237: on Windows os.kill(SIGINT) is a TerminateProcess, and the daemon respawns the
+    # worker it saw crash. `claude stop` runs claude's orderly shutdown in the worker instead.
+    # Its cloud deregistration is not verified on Windows, so it is not reported as settled.
+    roster, kills, runs = _windows_stop_setup(
+        monkeypatch, tmp_path, alive_seq=[True, False], stop=_FakeProc(stdout="stopped 2045a6c1")
+    )
     res = supervisor.stop_background_job(_JID, roster_json=roster)
-    assert res["settled"] is False  # hard-killed, not an orderly cloud-deregistering stop
+    assert kills == []  # never a TerminateProcess
+    assert runs == [["/abs/claude", "stop", _JID], ["/abs/claude", "rm", _JID]]
+    assert res["settled"] is False
     assert res["removed"] is True
-    assert "hard-killed on Windows" in res["detail"]
+    assert "with `claude stop`" in res["detail"]
+    assert "not confirmed" in res["detail"]
+    assert "hard-killed" not in res["detail"]
+
+
+@pytest.mark.parametrize(
+    ("stop", "match"),
+    [
+        (
+            _FakeProc(returncode=1, stderr="couldn't confirm 2045a6c1 was stopped"),
+            "failed: couldn",
+        ),
+        (_FakeProc(returncode=3), "failed: exit 3"),
+        (subprocess.TimeoutExpired(["claude"], 30), "timed out"),
+        (OSError("no such file"), "could not run"),
+    ],
+)
+def test_stop_on_windows_fails_closed_when_claude_stop_fails(tmp_path, monkeypatch, stop, match):
+    roster, kills, runs = _windows_stop_setup(
+        monkeypatch, tmp_path, alive_seq=[True, False], stop=stop
+    )
+    with pytest.raises(supervisor.StopError, match=match):
+        supervisor.stop_background_job(_JID, roster_json=roster)
+    assert kills == []  # no fallback kill: escalation is the operator's call
+    assert runs == [["/abs/claude", "stop", _JID]]  # and no rm of a job that may still run
+
+
+def test_stop_on_windows_raises_when_the_worker_outlives_claude_stop(tmp_path, monkeypatch):
+    roster, kills, runs = _windows_stop_setup(
+        monkeypatch, tmp_path, alive_seq=[True, True, True], stop=_FakeProc(stdout="stopped")
+    )
+    with pytest.raises(supervisor.StopError, match="did not exit within 0s of `claude stop`"):
+        supervisor.stop_background_job(_JID, roster_json=roster, settle_timeout=0)
+    assert kills == []
+    assert runs == [["/abs/claude", "stop", _JID]]
 
 
 def test_stop_job_absent_from_roster_just_rm(tmp_path, monkeypatch):
