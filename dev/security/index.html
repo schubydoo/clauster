@@ -2121,6 +2121,13 @@ honoring a parent directory's grant for nested git repos, so a projects-root gra
 no longer cascades to the repos under it. A non-repo directory still inherits from a
 trusted ancestor. Clauster mirrors this exactly, so the dashboard never shows a repo
 as trusted that the CLI would reject at spawn — it fails <strong>closed</strong>.</p>
+<p>On Windows the key uses forward slashes (<code>C:/work/proj</code>), because that is the only
+form the CLI reads. Older Clauster versions wrote <code>C:\work\proj</code>. Clauster still
+counts such an older key and never deletes it. When Clauster starts a session in
+that directory or below it, it copies to the forward-slash key the one older grant
+that its trust check used, so the CLI does not stop at its trust prompt. Until that
+first start, the dashboard shows the directory as trusted, but <code>claude</code> started by
+hand in it still asks.</p>
 <p>Two trust actions, both setting the flag for the project's own key:</p>
 <ul>
 <li><strong>Trust &amp; start</strong> — launching a session in an untrusted directory shows a

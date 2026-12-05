@@ -3622,6 +3622,11 @@ space at the start or the end is part of the name.</p>
 <td>Fix the file on the host near that line and column, then reopen the tab. Clauster counts the position from the first character that is not blank. So the line number skips blank lines at the start of the file, and on that first line the column also skips its leading spaces and tabs</td>
 </tr>
 <tr>
+<td>On Windows, local-scope MCP servers or server approvals saved with an older Clauster no longer show</td>
+<td>Older versions saved them under a <code>C:\proj</code> key in <code>~/.claude.json</code>. Claude Code reads only the <code>C:/proj</code> key, so it never used them. Clauster now reads and writes the <code>C:/proj</code> key. It does not move or delete the old entries</td>
+<td>Add the servers and approvals again. The old entries stay in <code>~/.claude.json</code> until you remove them</td>
+</tr>
+<tr>
 <td>The Plugins tab shows "returned output nested too deeply (more than 64 levels)"</td>
 <td>The <code>claude plugin list --json</code> or <code>claude plugin marketplace list --json</code> output nests objects and lists more than 64 levels deep. Clauster reads no output nested deeper than 64 levels</td>
 <td>Find the plugin or marketplace entry with the deep value in the output of that command on the host, and fix or remove it</td>
