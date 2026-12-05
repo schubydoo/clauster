@@ -415,6 +415,9 @@ def run_doctor(
     hosted = _check_hosted_transport(config)
     if hosted is not None:
         checks.append(hosted)
+    deprecation = config.claustrum_deprecation
+    if deprecation is not None:  # TASK-611.5: WARN, so a working claustrum setup still passes
+        checks.append(Check("claustrum-deprecated", WARN, deprecation))
     checks.extend(_check_binary_deps(config))
 
     return checks, all(c.status != FAIL for c in checks)
@@ -476,15 +479,19 @@ def _check_hosted_transport(config: ClausterConfig) -> Check | None:
     and the claustrum binary row is skipped (its gate is :attr:`ClausterConfig.uses_claustrum`).
     The stream keeper needs POSIX: on Windows the row is a FAIL, because every hosted spawn
     is refused there and nothing falls back to claustrum. With claustrum selected the row
-    only names it, and the ``binary:claustrum`` row reports the binary itself.
+    only names it, and the ``binary:claustrum`` row reports the binary itself. The channel is
+    off unless ``hosted.enabled`` (or, unset, ``claustrum.enabled``) turns it on (TASK-611.5).
     """
-    if config.hosted.transport == "stream-keeper":
+    if not config.hosted_enabled:
+        return None
+    if config.hosted_transport == "stream-keeper":
         if not stream_keeper.is_supported():
             return Check(
                 "hosted-transport",
                 FAIL,
                 "hosted.transport is stream-keeper, which needs Linux or macOS; hosted "
-                "sessions are refused on this host. Set hosted.transport: claustrum here.",
+                "sessions are refused on this host. Remove hosted.transport here to use "
+                "the Windows default (claustrum).",
             )
         ignored = " (the claustrum section is ignored)" if config.claustrum.enabled else ""
         return Check(
@@ -492,9 +499,8 @@ def _check_hosted_transport(config: ClausterConfig) -> Check | None:
             OK,
             f"stream keeper: hosted sessions run without claustrum{ignored}",
         )
-    if config.uses_claustrum:
-        return Check("hosted-transport", OK, "claustrum daemon (see binary:claustrum)")
-    return None
+    default = " (the Windows default)" if config.hosted.transport is None else ""
+    return Check("hosted-transport", OK, f"claustrum daemon{default} (see binary:claustrum)")
 
 
 #: Managed binaries only relevant when a capability is switched on — skip their doctor line

@@ -2841,7 +2841,12 @@ def test_bundle_env_suspects_lists_each_live_tracked_process_and_nothing_else(
 
     short_state = Path(tempfile.mkdtemp(prefix="cld-"))
     config = load_config(
-        str(write_config(f"state_dir: {short_state}\nclaustrum:\n  enabled: true\n"))
+        str(
+            write_config(
+                f"state_dir: {short_state}\nhosted:\n  transport: claustrum\n"
+                "claustrum:\n  enabled: true\n"
+            )
+        )
     )
     try:
         _assert_bundle_env_suspects(config, tmp_path, monkeypatch)

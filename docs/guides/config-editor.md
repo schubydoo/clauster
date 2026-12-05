@@ -18,8 +18,8 @@ the single home for key-by-key detail.
 ## Editing `clauster.yml`
 
 The pencil button opens the **Configuration** modal. Fields are grouped into
-sections — General, Claude, Instance defaults, Direct Session (live-view),
-Logs, Reaper, Usage, Metrics, Observability, Notifications — with jump chips
+sections — General, Claude, Instance defaults, Direct Sessions, claustrum
+(deprecated), Logs, Reaper, Usage, Metrics, Observability, Notifications — with jump chips
 at the top and a search box that filters by label, key, or description. Each
 field renders as a typed control (toggle, bounded number, text, or a select
 with human-readable option labels), with its raw YAML key shown as subtext so
@@ -36,7 +36,7 @@ re-validation. That covers **exclusive** bounds too: a timeout that must be
 `min="0"` alone cannot express.
 
 A switch whose feature needs an **optional dependency** that isn't installed
-(Direct Sessions → the `claustrum` binary, notifications → `apprise`, the live
+(the deprecated `claustrum.enabled` → the `claustrum` binary, notifications → `apprise`, the live
 terminal view → `pyte`) can't be turned on and shows a "Requires … — run
 `clauster deps install …`" note, so you're told what a feature needs at the
 moment you'd enable it rather than discovering it dormant later. Availability is
@@ -53,6 +53,7 @@ Only the **Tier-A allowlist** of day-to-day operational fields appears here:
 | `api` | `openapi_enabled` |
 | `claude` | `min_version`, `agents_json_poll_interval_seconds`, `startup_grace_seconds`, `auto_enable_remote_control`, `resume_recap`, `resume_recap_max_chars`, `launch_mode`, `pty_screen_enabled` |
 | `instance_defaults` | `spawn_mode`, `permission_mode`, `verbose`, `allow_force_restart`, `session_name_prefix`, `capacity`, `max_bridges` |
+| `hosted` | `enabled` |
 | `claustrum` | `enabled`, `socket_path`, `spawn_timeout_seconds`, `keep_children`, `request_timeout_seconds` |
 | `logs` | `bridge_log_max_size_mb`, `keep_rotated`, `stderr_log_max_size_mb`, `redact_session_url`, `strip_ansi_in_stream`, `retention_max_age_days`, `retention_max_files`, `retention_max_total_mb` |
 | `reaper` | `ui_enabled` |

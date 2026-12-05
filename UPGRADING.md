@@ -29,6 +29,74 @@ run a database migration by hand. (The separate `clauster migrate` command is a
 *legacy* helper that only upgrades an older flat-file `state.json`; on a 0.12+
 deployment it has nothing to do.)
 
+## After 1.6.1: Direct Sessions run on the stream keeper
+
+Direct Sessions (the **Here in the browser** launch choice) now have their own
+on/off switch, `hosted.enabled`. On Linux and macOS they now run on the stream
+keeper by default. A stream keeper is a detached Clauster helper process that holds
+the pipes of one `claude` process, so the session keeps running when Clauster
+restarts. The claustrum daemon is deprecated, and Clauster 2.0 removes it. On
+Windows nothing changes: no stream keeper runs there, so `claustrum` stays the
+default transport.
+
+The upgrade keeps Direct Sessions on or off as they were:
+
+| Your `clauster.yml` | After the upgrade |
+| --- | --- |
+| No `claustrum.enabled: true` | Direct Sessions stay off. Set `hosted.enabled: true` to turn them on. |
+| `claustrum.enabled: true` | Direct Sessions stay on. On Linux and macOS they run on the stream keeper, so the claustrum daemon is no longer started. On Windows they stay on claustrum. |
+
+`hosted.transport` is new. It selects the transport, `stream-keeper` or
+`claustrum`. Selecting a transport does not turn Direct Sessions on. For that, set
+`hosted.enabled: true`.
+
+### End running claustrum sessions before you upgrade
+
+If Direct Sessions run on claustrum on Linux or macOS, do these steps before the
+upgrade. To keep Direct Sessions on claustrum instead, skip them, and add
+`hosted.transport: claustrum` to `clauster.yml` before you start the new version.
+
+1. In the dashboard of the old Clauster, click **Stop** on each running Direct
+   Session.
+2. Upgrade Clauster and restart it.
+3. To continue a session, click **Resume** on its card.
+
+A session that still runs under claustrum after the switch is not reattached. Its
+card shows the red `Error` badge with `not reattached: this session's agent runs
+under the claustrum daemon`. Clauster cannot stop, kill, forget or resume that
+card, because its `claude` process can still run under the daemon. To end it, set
+`hosted.transport: claustrum` in `clauster.yml`, restart Clauster, stop the
+session, then remove the key and restart again.
+
+A stopped claustrum session comes back through `--resume` on the stream keeper,
+not through a reattach. Resume starts a new `claude` process with `--resume` and
+the session id of the old one, so the conversation continues. The old process and
+its live output are not taken over.
+
+### Replace the deprecated keys
+
+When a `claustrum` key is set, or when `claustrum` is the selected transport,
+Clauster logs `config: claustrum is deprecated` at startup, and `clauster doctor`
+shows a `claustrum-deprecated` warning. On Windows the warning stays while Direct
+Sessions run on claustrum, because no other transport runs there. On Linux and
+macOS, replace the keys after your sessions moved to the stream keeper:
+
+```yaml
+hosted:
+  enabled: true      # replaces claustrum.enabled: true
+```
+
+Then remove the `claustrum` section and a `hosted.transport: claustrum` line. You can
+also remove the claustrum binary with `clauster deps uninstall claustrum`.
+
+The stream keeper keeps the output of each session under
+`<state_dir>/stream-keeper/`, without redaction. While Direct Sessions run on the
+stream keeper, Clauster removes the folder of a session that you forgot or resumed,
+once nothing wrote to it for `logs.retention_max_age_days` days (30 by default, `0`
+keeps every folder). For the
+details, see the [`hosted` configuration
+reference](docs/reference/config.md#hosted-hosted-channel-switch-and-transport-hostedconfig).
+
 ## After 1.3.3: `inherit` needs `allow_bypass_permissions`
 
 The `inherit` permission mode (**No forced mode**) passes no `--permission-mode`

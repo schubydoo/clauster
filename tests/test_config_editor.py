@@ -75,7 +75,7 @@ def test_editable_values_extracts_only_tier_a(write_config) -> None:
     assert set(vals) == set(EDITABLE_FIELDS)
     assert vals["usage.fx_rate"] == 2.5
     # No secret/auth/bind field is ever surfaced.
-    assert not any(k.startswith(("auth.", "host", "port")) for k in vals)
+    assert not any(k.startswith("auth.") or k in ("host", "port") for k in vals)
     assert "auth.password_hash" not in vals
 
 
@@ -337,13 +337,48 @@ def test_field_specs_exposes_claustrum_block_with_depends() -> None:
     ]
     assert "claustrum.binary" not in EDITABLE_FIELDS
     assert specs["claustrum.enabled"]["type"] == "bool"
-    assert specs["claustrum.enabled"]["section_label"] == "Direct Session (live-view)"
+    assert specs["claustrum.enabled"]["section_label"] == "claustrum (deprecated)"
     assert specs["claustrum.enabled"]["depends_on"] is None  # the master switch itself
     # The 4 operational fields all depend on the master toggle (greyed when the channel is off).
     for path in claustrum[1:]:
-        assert specs[path]["depends_on"] == "claustrum.enabled"
+        assert specs[path]["depends_on"] == "hosted.enabled"
     assert specs["claustrum.spawn_timeout_seconds"]["unit"] == "seconds"
     assert specs["claustrum.socket_path"]["placeholder"]
+
+
+def test_the_direct_sessions_switch_is_editable_and_claustrum_enabled_is_deprecated(
+    write_config,
+) -> None:
+    # TASK-611.5 AC 6: the editor turns Direct Sessions on with hosted.enabled, which needs
+    # no claustrum binary. The old switch stays only while the file still names it.
+    specs = field_specs(present={"hosted.enabled"})
+    assert specs["hosted.enabled"]["type"] == "bool"
+    assert specs["hosted.enabled"]["section_label"] == "Direct Sessions"
+    assert specs["hosted.enabled"]["deprecated"] is False
+    assert "dep_status" not in specs["hosted.enabled"]
+    assert specs["claustrum.enabled"]["deprecated"] is True
+    assert specs["claustrum.enabled"]["hidden"] is True
+    assert field_specs(present={"claustrum.enabled"})["claustrum.enabled"]["hidden"] is False
+    assert "hosted.transport" not in EDITABLE_FIELDS  # a deliberate file edit plus a restart
+    candidate = validate_edits(_raw(write_config), {"hosted.enabled": True})
+    assert candidate["hosted"]["enabled"] is True
+
+
+@pytest.mark.parametrize(
+    ("body", "shown"),
+    [
+        ("", False),
+        ("claustrum:\n  enabled: true\n", True),  # the old switch still turns them on
+        ("claustrum:\n  enabled: true\nhosted:\n  enabled: false\n", False),
+        ("hosted:\n  enabled: true\n", True),
+    ],
+)
+def test_the_direct_sessions_switch_shows_the_state_it_resolves_to(
+    write_config, body, shown
+) -> None:
+    # An unset hosted.enabled shown off while claustrum.enabled keeps Direct Sessions on
+    # would write false on the next unrelated save.
+    assert editable_values(load_config(write_config(body)))["hosted.enabled"] is shown
 
 
 def test_field_specs_exposes_notifications_block_with_depends() -> None:

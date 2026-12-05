@@ -38,7 +38,7 @@ body is returned:
 | `claude_login_method` | How it is authenticated (`null` until probed). |
 | `claude_login_expires_at` | Login expiry as a Unix-epoch **millisecond** timestamp, or `null` if not applicable/unknown — alert as it approaches. |
 | `instances_running` | Count of bridges Clauster currently considers running. |
-| `claustrum` | Present only when the hosted channel is enabled — the daemon's health (`{enabled, running, …}`). |
+| `claustrum` | Present only when Direct Sessions are on with the `claustrum` transport: the daemon's health (`{enabled, running, …}`). |
 
 When auth is **on** and the caller is **unauthenticated**, the body is just
 `{"status": "ok"}` — Clauster deliberately does not leak the `claude` version or
@@ -202,8 +202,8 @@ runner state:
 | `clauster_bridge_crashes_total{project="…"}` | counter | Per-project bridge crashes since process start. Only emitted once a bridge has crashed — absent (not `0`) on a process with no crashes yet, so guard `absent()` rules accordingly. |
 | `clauster_bridge_cpu_percent{project="…"}` | gauge | Per-**project** process-tree CPU percent, summed across that project's live bridges. Emitted only when the `metrics` sampler is enabled and has a fresh sample; otherwise absent. |
 | `clauster_bridge_rss_bytes{project="…"}` | gauge | Per-**project** process-tree resident memory, summed across that project's live bridges. Sampler-gated, as above. |
-| `clauster_hosted_sessions` | gauge | Live hosted (claustrum) sessions. Emitted only when `claustrum.enabled`; absent otherwise. |
-| `clauster_claustrum_up` | gauge | `1` if the claustrum daemon is connected, else `0`. Emitted only when `claustrum.enabled`; absent otherwise. |
+| `clauster_hosted_sessions` | gauge | Live Direct Sessions (hosted sessions) on either transport. Always emitted: `0` when Direct Sessions are off. |
+| `clauster_claustrum_up` | gauge | `1` if the claustrum daemon is connected, else `0`. Emitted only when Direct Sessions are on with the `claustrum` transport; absent otherwise. |
 
 ### Scrape token — let Prometheus in without a session
 

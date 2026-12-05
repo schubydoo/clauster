@@ -45,11 +45,13 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal as signal_module
 import stat
 import subprocess
+import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import IO, Any
 
@@ -219,6 +221,139 @@ def _try_record(agent_dir: Path) -> dict[str, Any] | None:
         return _read_record(agent_dir)
     except OSError:
         return None
+
+
+def _is_private_dir(info: os.stat_result) -> bool:
+    """Whether ``lstat`` info names a real directory of this user that no one else can open.
+
+    Where there is no ``geteuid`` (Windows, where no keeper runs), nothing is private.
+    """
+    geteuid = getattr(os, "geteuid", None)
+    return (
+        geteuid is not None
+        and stat.S_ISDIR(info.st_mode)
+        and info.st_uid == geteuid()
+        and not stat.S_IMODE(info.st_mode) & 0o077
+    )
+
+
+def _proven_gone(side: Mapping[str, Any], prefix: str, *, required: bool = False) -> bool:
+    """Whether the ``<prefix>`` process of ``keeper.json`` provably no longer runs.
+
+    A record with no pid names no process, unless ``required``. A pid that is not a whole
+    number, or a pid with no start identity, cannot be told from a later process with the
+    same pid, so it is not proven gone (fail closed). A different boot id proves it gone.
+    Else it needs positive evidence (:func:`clauster.procutil.hosted_agent_gone`): no such
+    process, a zombie, or a different start identity. "Not provably live" is not enough
+    here, because the answer decides a deletion: a process that it may not inspect, or
+    whose start time it cannot compare exactly, is not proven gone.
+    """
+    if side.get(f"{prefix}_pid") is None:
+        return not required
+    pid = _int_field(side, f"{prefix}_pid")
+    proc_start = _float_field(side, f"{prefix}_proc_start")
+    ticks = _int_field(side, f"{prefix}_start_ticks")
+    if pid is None or pid <= 0 or (proc_start is None and ticks is None):
+        return False
+    recorded_boot, boot_now = _str_field(side, "boot_id"), procutil.proc_boot_id()
+    if recorded_boot is not None and boot_now is not None and recorded_boot != boot_now:
+        return True  # a reboot since the record: nothing from that boot still runs
+    return procutil.hosted_agent_gone(pid, proc_start, start_ticks=ticks)
+
+
+def _newest_mtime(agent_dir: Path) -> float:
+    """Return the newest ``lstat`` mtime of ``agent_dir`` and the entries directly in it."""
+    newest = os.lstat(agent_dir).st_mtime
+    with os.scandir(agent_dir) as entries:
+        for entry in entries:
+            newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
+    return newest
+
+
+def _agent_dir_expired(agent_dir: Path, cutoff: float) -> bool:
+    """Whether retention may remove ``agent_dir`` (TASK-611.5); ``OSError`` means keep it.
+
+    Only a real directory of this user (never a symlink) with a regular ``keeper.json``,
+    whose files were all last written before ``cutoff``, and whose keeper and agent are both
+    proven gone. A record that says the agent ended needs no keeper pid. A record that
+    still says ``starting`` or ``running`` is a keeper that died without recording the end
+    (a reboot, an OOM kill): it needs a keeper pid that is proven gone. A folder without a
+    record, or with a record in any other state, is kept: nothing says that its agent ended.
+    """
+    if not _is_private_dir(os.lstat(agent_dir)):
+        return False
+    try:
+        record = os.lstat(agent_dir / stream_keeper.SIDECAR_NAME)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(record.st_mode) or _newest_mtime(agent_dir) >= cutoff:
+        return False
+    side = _read_record(agent_dir)
+    if _ended(side) is not None:
+        keeper_required = False
+    elif side.get("state") in _LIVE_STATES:
+        keeper_required = True
+    else:
+        return False
+    return _proven_gone(side, "agent") and _proven_gone(side, "keeper", required=keeper_required)
+
+
+def prune_ended_agents(
+    root: Path,
+    *,
+    max_age_seconds: float,
+    protected: Collection[str],
+    now: float | None = None,
+) -> int:
+    """Remove the agent folders under ``root`` whose agent ended long ago (TASK-611.5).
+
+    An agent folder keeps the agent's unredacted output, so it does not stay for ever. A
+    folder goes once nothing in it was written for more than ``max_age_seconds``, and
+    neither its keeper nor its agent still runs as recorded (see :func:`_agent_dir_expired`).
+    ``protected`` names the process ids that the hosted engine still needs: a row that has
+    not yet read its agent's end. Their folders are kept whatever their age. Anything else
+    that cannot be decided is kept too (an unreadable record, a pid with no start
+    identity). Only entries named like a process id directly under ``root`` are looked at,
+    and only when ``root`` is a private directory of this user. A symlink is never
+    followed or removed. Returns how many folders went. POSIX only, like the keeper;
+    ``max_age_seconds`` of ``0`` or less removes nothing. Blocking: run it in a thread.
+    """
+    if max_age_seconds <= 0 or not stream_keeper.is_supported():
+        return 0
+    try:
+        if not _is_private_dir(os.lstat(root)):
+            logger.warning(
+                "stream keeper retention: the root is not a private directory; nothing removed"
+            )
+            return 0
+        names = sorted(os.listdir(root))
+    except FileNotFoundError:
+        return 0
+    except OSError as exc:
+        logger.warning(
+            "stream keeper retention: cannot list the root (%s)",
+            exc.strerror or type(exc).__name__,
+        )
+        return 0
+    cutoff = (time.time() if now is None else now) - max_age_seconds
+    removed = 0
+    for name in names:
+        if not _PROCESS_ID_RE.fullmatch(name) or name in protected:
+            continue
+        agent_dir = root / name
+        try:
+            if not _agent_dir_expired(agent_dir, cutoff):
+                continue
+            shutil.rmtree(agent_dir)
+        except OSError as exc:
+            logger.warning(
+                "stream keeper retention: kept %s (%s)", name, exc.strerror or type(exc).__name__
+            )
+            continue
+        removed += 1
+    if removed:
+        logger.info("stream keeper retention: removed %d ended agent folder(s)", removed)
+    return removed
 
 
 def _stream_end(agent_dir: Path) -> int:

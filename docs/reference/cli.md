@@ -201,7 +201,8 @@ into `<state_dir>/deps/bin`:
 
 - `clauster deps install claustrum` — the
   [claustrum](https://github.com/schubydoo/claustrum) daemon that carries
-  Direct Sessions (see
+  Direct Sessions on the deprecated `claustrum` transport. The default stream
+  keeper on Linux and macOS needs no extra binary (see
   [`claustrum` in the config reference](config.md#claustrum-hosted-live-view-channel-claustrumconfig)).
 - `clauster deps install shawl` (Windows only) — the
   [Shawl](https://github.com/mtkennerly/shawl) service wrapper used by

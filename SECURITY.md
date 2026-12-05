@@ -18,8 +18,9 @@ fixes.
 ## Scope & threat model
 
 Clauster spawns and manages `claude` bridges and agent sessions (the standard
-and pty `remote-control` bridges, `claude --bg` background agents, and the hosted
-claustrum channel) on the host it runs on — it is **trusted, host-local
+and pty `remote-control` bridges, `claude --bg` background agents, and Direct
+Sessions on the stream keeper or the deprecated claustrum daemon) on the host
+it runs on — it is **trusted, host-local
 infrastructure**, not a multi-tenant service. Key considerations:
 
 - Loopback-only by default; binding to a network interface requires auth

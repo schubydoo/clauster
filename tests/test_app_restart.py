@@ -26,6 +26,9 @@ from clauster.runner import PermissionModeNotAllowed, SessionRunner, SpawnError,
 from test_app_hosted import _HID, _app, _StubDaemon, _StubManager
 from test_sandbox_removed import _argv
 
+# claustrum on, pinned as the transport on every OS (the default is the stream keeper).
+_CLAUSTRUM_ON = "hosted:\n  transport: claustrum\nclaustrum:\n  enabled: true\n"
+
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="pty mode is POSIX-only")
 
 
@@ -970,7 +973,7 @@ def _dashboard(write_config, monkeypatch) -> str:
     from test_app_hosted import _NoopDaemon
 
     monkeypatch.setattr(app_module, "ClaustrumDaemon", _NoopDaemon)
-    app = create_app(load_config(write_config("claustrum:\n  enabled: true\n")))
+    app = create_app(load_config(write_config(_CLAUSTRUM_ON)))
     app.state.hosted = _StubManager()
     with TestClient(app) as client:
         return client.get("/").text

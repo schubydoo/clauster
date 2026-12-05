@@ -847,8 +847,8 @@ class LogsConfig(BaseModel):
         "stderr), in MB (≥1). The bridge status screen redraws on stdout all the time, so "
         "on each poll Clauster cuts a larger file back to its first 64 KiB of lines and "
         "adds a note. Applies only to a file that starts with the Clauster header line. "
-        "With `hosted.transport: stream-keeper`, it is also the size of the output that "
-        "each stream keeper keeps for its agent, in two log segments.",
+        "When Direct Sessions run on the stream keeper, it is also the size of the output "
+        "that each stream keeper keeps for its agent, in two log segments.",
     )
     redact_session_url: bool = Field(
         default=False,
@@ -878,7 +878,16 @@ class LogsConfig(BaseModel):
         "the debug logs of the bridge's session processes (`<stem>-<session id>.log`, or "
         "`<stem>.raw-<session id>.log` with redaction on), their copies, and the `latest` "
         "link. Clauster never deletes them, so you manage them yourself (see the operations "
-        "guide).",
+        "guide). The same age applies to the agent folders of Direct Sessions under "
+        "`<state_dir>/stream-keeper/` (Linux and macOS). These folders hold the unredacted "
+        "output of the agent. While Direct Sessions run on the stream keeper, Clauster "
+        "removes a folder that nothing wrote to for this many days, at startup and then "
+        "every hour, once the agent and its keeper both no longer run. It keeps the folder "
+        "of every session that is still in the dashboard list, so a folder goes only after "
+        "you forget or resume its session. It also keeps the folder of an agent or keeper "
+        "that it cannot prove ended, and of an agent whose state it cannot read. With Direct "
+        "Sessions off, or on claustrum, or when the startup restore of Direct Sessions "
+        "fails, the folders stay.",
     )
     retention_max_files: int = Field(
         default=0,
@@ -1336,31 +1345,53 @@ class WebhooksConfig(BaseModel):
 HostedTransportName = Literal["claustrum", "stream-keeper"]
 
 
-class HostedConfig(BaseModel):
-    """Which transport runs the hosted (Direct Session) channel (TASK-611.4).
+def _stream_keeper_supported() -> bool:
+    """Whether a stream keeper can run on this host (:func:`clauster.stream_keeper.is_supported`).
 
-    ``claustrum`` (the default) keeps the claustrum daemon, which ``claustrum.enabled``
-    turns on. ``stream-keeper`` runs each hosted agent under a Clauster stream keeper and
-    turns the hosted channel on without claustrum. Only one transport is in use at a
-    time: a session that ran under the other one is shown as an error row that is not
-    reattached.
+    Read at call time, so a test that patches ``is_supported`` sees the same answer here.
+    """
+    from . import stream_keeper  # local: stream_keeper's imports reach back into config
+
+    return stream_keeper.is_supported()
+
+
+class HostedConfig(BaseModel):
+    """The hosted (Direct Session) channel: its on/off switch and its transport.
+
+    ``enabled`` turns the channel on (TASK-611.5). Unset, the deprecated
+    ``claustrum.enabled`` decides, so a configuration from before the switch keeps its
+    state. ``transport`` picks what runs the agents (TASK-611.4). Unset, it is
+    ``stream-keeper`` on Linux and macOS and ``claustrum`` on Windows, where no stream
+    keeper runs. Selecting a transport never turns the channel on. Only one transport is in
+    use at a time: a session that ran under the other one is shown as an error row that is
+    not reattached. :class:`ClausterConfig` resolves both (``hosted_enabled``,
+    ``hosted_transport``).
     """
 
-    transport: HostedTransportName = Field(
-        default="claustrum",
-        description="The transport that runs hosted (Direct Session) agents. `claustrum` "
-        "(default) uses the claustrum daemon, and the hosted channel is on only when "
-        "`claustrum.enabled` is true. `stream-keeper` runs each agent under a Clauster "
-        "stream keeper, a detached helper process that holds the agent's pipes and keeps "
-        "its output in files under `<state_dir>/stream-keeper/`. It turns the hosted "
-        "channel on without claustrum and ignores the `claustrum` section. "
-        "`stream-keeper` needs Linux or macOS: on Windows, hosted sessions are refused "
-        "and `clauster doctor` reports a failure. Clauster uses one transport at a "
-        "time. After a change, a session still running under the other transport shows "
-        "as an error and is not reattached. To end its agent, select that transport "
-        "again. If the hosted channel is off (`claustrum` with `claustrum.enabled` "
-        "false), Clauster shows no hosted sessions, and a stream keeper agent runs on "
-        "until you select `stream-keeper` again. "
+    enabled: bool | None = Field(
+        default=None,
+        description="Turns Direct Sessions (the hosted channel) on or off. Off by "
+        "default. If this key is not set, Clauster reads the deprecated "
+        "`claustrum.enabled` instead, so a configuration that turned Direct Sessions on "
+        "with `claustrum.enabled: true` keeps them on. When this key is set, Clauster "
+        "ignores `claustrum.enabled`. Selecting a transport with `hosted.transport` does "
+        "not turn Direct Sessions on. Restart Clauster for a change to take effect.",
+    )
+    transport: HostedTransportName | None = Field(
+        default=None,
+        description="The transport that runs hosted (Direct Session) agents. If this key "
+        "is not set, Clauster uses `stream-keeper` on Linux and macOS and `claustrum` on "
+        "Windows. `stream-keeper` runs each agent under a Clauster stream keeper, a "
+        "detached helper process that holds the agent's pipes and keeps its output in "
+        "files under `<state_dir>/stream-keeper/`. It needs no claustrum binary and "
+        "ignores the `claustrum` section. It needs Linux or macOS: on Windows, hosted "
+        "sessions are refused and `clauster doctor` reports a failure. `claustrum` uses "
+        "the claustrum daemon. It is deprecated, and Clauster 2.0 removes it. Clauster "
+        "uses one transport at a time. After a change, a session still running under the "
+        "other transport shows as an error and is not reattached, stopped or forgotten. "
+        "To end its agent, select that transport again. If Direct Sessions are off "
+        "(`hosted.enabled`), Clauster shows no hosted sessions, and a stream keeper agent "
+        "runs on until you turn them on again. "
         "Restart Clauster for a change to take effect.",
     )
 
@@ -1378,8 +1409,9 @@ class ClaustrumConfig(BaseModel):
 
     enabled: bool = Field(
         default=False,
-        description="Master switch for the claustrum hosted channel. When true, "
-        "Clauster connect-or-spawns the daemon at startup.",
+        description="Deprecated: use `hosted.enabled`. Turns Direct Sessions on, but only "
+        "when `hosted.enabled` is not set. With `claustrum` as the selected "
+        "`hosted.transport`, Clauster then connect-or-spawns the daemon at startup.",
     )
     binary: str = Field(
         default="claustrum",
@@ -1652,24 +1684,76 @@ class ClausterConfig(BaseModel):
         return self.tls is not None
 
     @property
-    def uses_claustrum(self) -> bool:
-        """Whether the claustrum daemon runs the hosted channel (TASK-611.4).
+    def hosted_transport(self) -> HostedTransportName:
+        """Return the transport that runs hosted sessions (TASK-611.5).
 
-        True only when ``hosted.transport`` is ``claustrum`` and ``claustrum.enabled`` is
-        set. With the stream keeper selected, the ``claustrum`` section is ignored.
+        ``hosted.transport`` when it is set. Unset, ``stream-keeper`` where a stream keeper
+        can run (Linux and macOS) and ``claustrum`` on Windows, so a new Windows install
+        does not get a transport that refuses every spawn. An explicit ``stream-keeper`` on
+        Windows stays selected and is refused there (fail closed, no fallback).
         """
-        return self.hosted.transport == "claustrum" and self.claustrum.enabled
+        if self.hosted.transport is not None:
+            return self.hosted.transport
+        return "stream-keeper" if _stream_keeper_supported() else "claustrum"
 
     @property
     def hosted_enabled(self) -> bool:
-        """Whether the hosted (Direct Session) channel is on (TASK-611.4).
+        """Whether the hosted (Direct Session) channel is on (TASK-611.5).
 
-        It is on when the stream keeper is selected, or when claustrum is in use
-        (:attr:`uses_claustrum`). The stream keeper on Windows still counts as on: the
-        dashboard offers the channel and a spawn answers with the reason it cannot run,
-        rather than the choice silently disappearing.
+        ``hosted.enabled`` decides when it is set, either way. Unset, the deprecated
+        ``claustrum.enabled`` decides, so a configuration from before the switch keeps its
+        state. Both default to off. The transport never turns the channel on. The stream
+        keeper on Windows still counts as on: the dashboard offers the channel and a spawn
+        answers with the reason it cannot run, rather than the choice silently disappearing.
         """
-        return self.hosted.transport == "stream-keeper" or self.uses_claustrum
+        if self.hosted.enabled is not None:
+            return self.hosted.enabled
+        return self.claustrum.enabled
+
+    @property
+    def uses_claustrum(self) -> bool:
+        """Whether the claustrum daemon runs the hosted channel (TASK-611.4).
+
+        True only when the channel is on and claustrum is the transport
+        (:attr:`hosted_transport`). With the stream keeper selected, the ``claustrum``
+        section is ignored.
+        """
+        return self.hosted_enabled and self.hosted_transport == "claustrum"
+
+    @property
+    def claustrum_deprecation(self) -> str | None:
+        """Return the claustrum deprecation notice for this configuration, or ``None``.
+
+        TASK-611.5. A notice is due when a ``claustrum.*`` key is set, or when claustrum is
+        the selected transport: set explicitly, or the Windows default with the channel on.
+        The Windows default with the channel off stays quiet, because nothing runs on it.
+        The text names keys and values only, never a path.
+        """
+        keys = sorted(f"claustrum.{name}" for name in self.claustrum.model_fields_set)
+        selected = self.hosted_transport == "claustrum" and (
+            self.hosted.transport is not None or self.hosted_enabled
+        )
+        if not keys and not selected:
+            return None
+        keeper = _stream_keeper_supported()
+        parts = ["claustrum is deprecated, and Clauster 2.0 removes it."]
+        if selected:
+            parts.append("It is the selected hosted transport.")
+        if keys:
+            parts.append(f"Set in the configuration: {', '.join(keys)}.")
+            if "claustrum.enabled" in keys and self.hosted.enabled is None:
+                parts.append("Use hosted.enabled in place of claustrum.enabled.")
+        if selected and keeper:
+            parts.append(
+                "Set hosted.transport: stream-keeper to use the stream keeper. End running "
+                "claustrum sessions first (see Upgrading)."
+            )
+        elif keeper:
+            parts.append(
+                "The stream keeper is the hosted transport here. A claustrum session that "
+                "still runs is not reattached (see Upgrading)."
+            )
+        return " ".join(parts)
 
     def allows_bypass(self, project_name: str) -> bool:
         """Whether the config hard-ceiling permits bypassPermissions for this project."""

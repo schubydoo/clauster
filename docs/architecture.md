@@ -52,8 +52,8 @@ Key modules under `src/clauster/`:
 | `claustrum_daemon.py` | Connect-or-spawn lifecycle + auth-token management + health for the per-deployment claustrum daemon (experimental). |
 | `hosted.py` | Hosted-channel session engine — `HostedSession` (stream-json spawn, stdout control-plane routing, redaction + ring buffer + fan-out, fail-closed permission parking) and `HostedManager` (registry, separate from the bridge runner). Has a live-view + permissions UI and reattaches across restarts; experimental. |
 | `hosted_transport.py` | The transport contract between `hosted.py` and the process host of an agent: `HostedTransport` (spawn, stdin, kill, reattach, stream, adopt-stream, lost-connection signal), `TransportStream`, and the transport error base. `claustrum_client.py` and `keeper_transport.py` implement it, and `hosted.py` imports no transport implementation. |
-| `hosted_channel.py` | Picks the hosted transport from `hosted.transport` and serves only that kind, so a session of the other kind is refused rather than reattached. |
-| `keeper_transport.py` | The hosted transport over the stream keeper (POSIX): tails the stdout log from a byte offset, writes turns to the stdin FIFO, and reattaches after a Clauster restart. Selected with `hosted.transport: stream-keeper`. |
+| `hosted_channel.py` | Picks the hosted transport from `hosted.transport`, or its platform default, and serves only that kind, so a session of the other kind is refused rather than reattached. |
+| `keeper_transport.py` | The hosted transport over the stream keeper (POSIX): tails the stdout log from a byte offset, writes turns to the stdin FIFO, and reattaches after a Clauster restart. It also removes the folders of agents that ended (retention). The default transport on Linux and macOS. |
 | `stream_keeper.py` | POSIX sidecar that holds a hosted agent's pipes for `keeper_transport.py`: it runs the agent detached, takes its stdin from a FIFO, and appends its stdout to size-capped log segments named by byte offset. |
 | `hosted_state.py` | Legacy `hosted_state.json` store for hosted sessions, keyed by `claustrum_process_id` — now an import source only (hosted-session records live in `clauster.db`, letting a Clauster restart reattach them). |
 | `hooks/resume_recap.py` | The `SessionStart` hook that recaps the prior conversation into a restarted bridge. |
@@ -81,8 +81,10 @@ the serialized wire tokens (`standard`, `pty`, `hosted`) never change.
 - **Background Agent** — a fire-and-forget `claude --bg` agent-view run that
   executes a task on its own and reports back, with no attached interactive
   session. (the `--bg` / agent-view substrate)
-- **Direct Session** — clauster drives `claude` itself over the claustrum-daemon
-  stream-json channel and renders the conversation in its own UI, rather than
+- **Direct Session** — clauster drives `claude` itself over a stream-json channel
+  (a stream keeper on Linux and macOS, or the deprecated claustrum daemon, which is
+  the Windows default) and renders the
+  conversation in its own UI, rather than
   proxying a remote-control bridge. (wire token: session channel `"hosted"`)
 
 Reference: <https://code.claude.com/docs/en/remote-control> — Server mode is the
@@ -91,7 +93,9 @@ Reference: <https://code.claude.com/docs/en/remote-control> — Server mode is t
 
 > Orthogonal to these modes is the experimental **Direct Session** channel
 > (`hosted.py`, wire token `channel` `"hosted"`): a headless stream-json `claude` run
-> on the claustrum daemon's pipes rather than as a remote-control bridge. It is a
+> on the pipes of a stream keeper (`keeper_transport.py`, the default on Linux and
+> macOS) or of the deprecated claustrum daemon (the Windows default), rather than as
+> a remote-control bridge. `hosted.enabled` turns it on. It is a
 > separate `channel` axis on the instance model, not a third bridge mode. It has its
 > own dashboard panel — start a session, watch it stream live, drive it, approve/deny
 > tool prompts, and resume it after a restart — backed by `WS /ws/hosted/{id}` and
@@ -103,7 +107,9 @@ Reference: <https://code.claude.com/docs/en/remote-control> — Server mode is t
 > but is *never* attachable from the Claude app. Starting a Direct Session and then
 > trying to open it on your phone is a dead end by design.
 >
-> With `claustrum.keep_children` (default on) the daemon is spawned with
+> A stream keeper is a detached process, so its agent survives a Clauster restart, and
+> Clauster reattaches to it from the keeper's files. On the claustrum transport,
+> with `claustrum.keep_children` (default on) the daemon is spawned with
 > `-keep-children`, so a daemon restart or upgrade leaves hosted agents running:
 > on reconnect Clauster reattaches the sessions it can, and marks survivors it
 > can no longer drive as recoverable **orphans** (Kill / Resume from the

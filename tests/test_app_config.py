@@ -28,18 +28,12 @@ def test_get_config_returns_tier_a_only(write_config, tmp_path):
     # Redaction regression net: no auth / secret / bind / clone / structural key is ever
     # surfaced (the GET only returns the Tier-A allowlist — this guards against a future
     # allowlist edit accidentally widening it).
-    forbidden_prefixes = (
-        "auth.",
-        "reverse_proxy.",
-        "clone.",
-        "host",
-        "port",
-        "state_dir",
-        "projects_root",
-    )
+    forbidden_prefixes = ("auth.", "reverse_proxy.", "clone.")
+    # Top-level bind and structural keys, matched whole: `hosted.enabled` is not `host`.
+    forbidden_keys = ("host", "port", "state_dir", "projects_root")
     secret_keys = ("password_hash", "shared_secret", "urls", "binary")
     keys = list(body["fields"])
-    assert not any(k.startswith(forbidden_prefixes) for k in keys)
+    assert not any(k.startswith(forbidden_prefixes) or k in forbidden_keys for k in keys)
     assert not any(any(s in k for s in secret_keys) for k in keys)
 
 

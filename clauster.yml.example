@@ -186,16 +186,19 @@ clone:
 #     permission-needed: false   # extended events (absent = DISABLED — opt in explicitly)
 #     task-limit: false          # a running bridge hit its task limit (absent = DISABLED)
 
-# Direct Session (hosted) transport. `claustrum` (default) needs the claustrum section below.
-# `stream-keeper` runs each Direct Session under a Clauster stream keeper, needs no claustrum
-# binary, and turns the channel on by itself (Linux and macOS only, Windows refuses it). One
-# transport at a time: a session still running under the other one is not reattached.
+# Direct Sessions (hosted browser sessions). LOCAL live-view only: they are NOT attachable from
+# claude.ai/code or the mobile app. Off by default. `enabled` is the on/off switch. If it is not
+# set, the deprecated `claustrum.enabled` decides. The transport does not turn them on. Not set,
+# the transport is `stream-keeper` on Linux and macOS (no extra binary) and `claustrum` on
+# Windows. One transport at a time: a session still running under the other one is not
+# reattached, so end running claustrum sessions before you switch (see UPGRADING.md).
 # Full detail: docs/reference/config.md (hosted section).
 # hosted:
-#   transport: claustrum         # or: stream-keeper
+#   enabled: true
+#   transport: stream-keeper     # or: claustrum (deprecated, Clauster 2.0 removes it)
 
-# Claustrum Direct Session live-view channel (EXPERIMENTAL). LOCAL live-view only — Direct Sessions
-# are NOT attachable from claude.ai/code or the mobile app. Ignored when hosted.transport is
-# stream-keeper. Full detail: docs/reference/config.md (claustrum section).
+# Claustrum daemon (DEPRECATED, Clauster 2.0 removes it). Read only when `claustrum` is the
+# selected hosted.transport. `claustrum.enabled` is the old Direct Sessions switch: use
+# hosted.enabled instead. Full detail: docs/reference/config.md (claustrum section).
 # claustrum:
-#   enabled: false
+#   binary: claustrum

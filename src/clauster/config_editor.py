@@ -60,6 +60,7 @@ EDITABLE_FIELDS: tuple[str, ...] = (
     "instance_defaults.session_name_prefix",
     "instance_defaults.capacity",
     "instance_defaults.max_bridges",
+    "hosted.enabled",
     "claustrum.enabled",
     "claustrum.socket_path",
     "claustrum.spawn_timeout_seconds",
@@ -293,8 +294,15 @@ def editable_values(
     Defaults to the Tier-A allowlist; the Tier-B "Advanced" surface passes
     :data:`TIER_B_FIELDS`. Nothing here re-checks ``fields``, so callers must pass an
     allowlist constant — an arbitrary dotted path would be resolved and returned verbatim.
+
+    An unset ``hosted.enabled`` reads as the state it resolves to (TASK-611.5): the
+    deprecated ``claustrum.enabled`` decides then, and a switch shown off while Direct
+    Sessions run would write ``false`` on the next unrelated save.
     """
-    return {path: _get_by_path(config, path) for path in fields}
+    values = {path: _get_by_path(config, path) for path in fields}
+    if "hosted.enabled" in values and values["hosted.enabled"] is None:
+        values["hosted.enabled"] = config.hosted_enabled
+    return values
 
 
 def editable_values_on_disk(
@@ -586,7 +594,8 @@ SECTION_LABELS: dict[str, str] = {
     "": "General",
     "claude": "Claude",
     "instance_defaults": "Instance defaults",
-    "claustrum": "Direct Session (live-view)",
+    "hosted": "Direct Sessions",
+    "claustrum": "claustrum (deprecated)",
     "logs": "Logs",
     "reaper": "Reaper",
     "usage": "Usage",
@@ -613,7 +622,8 @@ FIELD_LABELS: dict[str, str] = {
     "instance_defaults.session_name_prefix": "Session name prefix",
     "instance_defaults.capacity": "Sessions per Server Mode bridge",
     "instance_defaults.max_bridges": "Max concurrent bridges",
-    "claustrum.enabled": "Enable Direct Session live-view channel",
+    "hosted.enabled": "Enable Direct Sessions",
+    "claustrum.enabled": "Enable Direct Sessions (deprecated key)",
     "claustrum.socket_path": "Daemon socket path",
     "claustrum.spawn_timeout_seconds": "Daemon spawn timeout",
     "claustrum.keep_children": "Keep sessions on daemon restart",
@@ -703,10 +713,10 @@ FIELD_MAP_KEYS: dict[str, tuple[tuple[str, bool], ...]] = {
 # Child field -> master switch: the child is disabled in the UI when the master is off.
 FIELD_DEPENDS: dict[str, str] = {
     "claude.resume_recap_max_chars": "claude.resume_recap",
-    "claustrum.socket_path": "claustrum.enabled",
-    "claustrum.spawn_timeout_seconds": "claustrum.enabled",
-    "claustrum.keep_children": "claustrum.enabled",
-    "claustrum.request_timeout_seconds": "claustrum.enabled",
+    "claustrum.socket_path": "hosted.enabled",
+    "claustrum.spawn_timeout_seconds": "hosted.enabled",
+    "claustrum.keep_children": "hosted.enabled",
+    "claustrum.request_timeout_seconds": "hosted.enabled",
     "metrics.normalize_cpu": "metrics.enabled",
     "metrics.show_disk": "metrics.enabled",
     "metrics.sample_interval_seconds": "metrics.enabled",
@@ -742,7 +752,7 @@ FIELD_DEPENDS_VALUE: dict[str, tuple[str, str]] = {}
 
 # Fields kept only for back-compat — the API marks them deprecated (and the UI points at the
 # replacement) instead of surfacing the raw Pydantic deprecation docstring.
-DEPRECATED_FIELDS: frozenset[str] = frozenset({"usage.show_cost"})
+DEPRECATED_FIELDS: frozenset[str] = frozenset({"usage.show_cost", "claustrum.enabled"})
 
 # Plain-text UI description overrides, keyed by dotted path. Used where the model's own
 # description is raw markdown unsuitable for the panel (e.g. a deprecation note).
@@ -759,6 +769,16 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
         "installs a SessionStart hook in the runtime user's ~/.claude/settings.json that recaps "
         "the most recent prior transcript for the cwd into a restarted Server Mode bridge (edits "
         "the user's Claude settings and injects prior turns)."
+    ),
+    "hosted.enabled": (
+        "Turns Direct Sessions on or off. When this is not set, the deprecated "
+        "claustrum.enabled switch decides. The transport is hosted.transport in clauster.yml: "
+        "the stream keeper on Linux and macOS unless you set it. Takes effect after a Clauster "
+        "restart."
+    ),
+    "claustrum.enabled": (
+        "Deprecated. Use “Enable Direct Sessions” (hosted.enabled). This switch applies only "
+        "when hosted.enabled is not set."
     ),
     "usage.show_cost": (
         "Deprecated. Use “Usage badge mode” → Off to hide the badge; usage.mode now takes "

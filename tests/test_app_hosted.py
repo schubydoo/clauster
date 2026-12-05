@@ -20,13 +20,16 @@ from fastapi.testclient import TestClient
 
 import clauster.app as app_module
 import clauster.routes.instances as instances_module
-from clauster import claude_cli
+from clauster import claude_cli, stream_keeper
 from clauster.app import create_app
 from clauster.claustrum_client import ClaustrumClient, ClaustrumError
 from clauster.config import CEILING_GATED_MODES, PERMISSION_MODES, ClausterConfig, load_config
 from clauster.hosted import HostedAgentMayBeRunning, HostedManager, HostedSessionError
 from clauster.hosted_transport import HostedTransportError
 from clauster.models import InstanceStatus, RemoteControlInstance
+
+# claustrum on, pinned as the transport on every OS (the default is the stream keeper).
+_CLAUSTRUM_ON = "hosted:\n  transport: claustrum\nclaustrum:\n  enabled: true\n"
 
 _HID = "hid-1"
 
@@ -211,7 +214,8 @@ def _app(
     daemon: _StubDaemon | None = None,
     extra_config: str = "",
 ):
-    config = load_config(write_config(extra_config))
+    # The stub daemon is a claustrum one, so claustrum is the selected transport here.
+    config = load_config(write_config(f"hosted:\n  transport: claustrum\n{extra_config}"))
     app = create_app(config)
     app.state.hosted = manager if manager is not None else _StubManager()
     app.state.claustrum_daemon = daemon
@@ -513,7 +517,7 @@ def test_hosted_history_resolver_reads_the_on_disk_transcript(
     (tdir / "sess-1.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
 
     monkeypatch.setattr(app_module, "ClaustrumDaemon", _NoopDaemon)
-    config = load_config(write_config("claustrum:\n  enabled: true\n"))
+    config = load_config(write_config(_CLAUSTRUM_ON))
     app = create_app(config)
     manager = _StubManager()
     app.state.hosted = manager
@@ -566,7 +570,7 @@ def test_dashboard_shows_hosted_panel_when_enabled(write_config, projects_root, 
     # unified Active list (with inline permission Allow/Deny). When claustrum is
     # enabled, the hosted JS + browser launch mode + the gated row markup all ship.
     monkeypatch.setattr(app_module, "ClaustrumDaemon", _NoopDaemon)
-    config = load_config(write_config("claustrum:\n  enabled: true\n"))
+    config = load_config(write_config(_CLAUSTRUM_ON))
     app = create_app(config)
     app.state.hosted = _StubManager()
     with TestClient(app) as client:
@@ -581,15 +585,15 @@ def test_dashboard_shows_hosted_panel_when_enabled(write_config, projects_root, 
 def test_dashboard_offers_hosted_with_the_keeper_and_no_claustrum(
     write_config, projects_root, monkeypatch
 ):
-    # TASK-611.4 AC 3: the stream keeper turns the hosted channel on by itself. The
-    # claustrum section is absent (claustrum not installed or enabled), and nothing may
-    # build a daemon manager for it.
+    # TASK-611.4 AC 3: with Direct Sessions on (TASK-611.5), the stream keeper runs the
+    # hosted channel. The claustrum section is absent (claustrum not installed or enabled),
+    # and nothing may build a daemon manager for it.
     class _NoDaemon:
         def __init__(self, *_args, **_kwargs):
             raise AssertionError("the claustrum daemon must not start with the keeper")
 
     monkeypatch.setattr(app_module, "ClaustrumDaemon", _NoDaemon)
-    config = load_config(write_config("hosted:\n  transport: stream-keeper\n"))
+    config = load_config(write_config("hosted:\n  enabled: true\n  transport: stream-keeper\n"))
     assert config.hosted_enabled and not config.uses_claustrum
     app = create_app(config)
     with TestClient(app) as client:
@@ -600,6 +604,25 @@ def test_dashboard_offers_hosted_with_the_keeper_and_no_claustrum(
     assert "respondHosted(h.claustrum_process_id" in body  # the hosted rows render
     assert app.state.claustrum_daemon is None
     assert "claustrum" not in health  # no claustrum block while it is not in use
+
+
+@pytest.mark.parametrize("extra", ["", "hosted:\n  transport: stream-keeper\n"])
+def test_selecting_the_keeper_alone_keeps_direct_sessions_off(
+    write_config, projects_root, monkeypatch, extra
+):
+    # TASK-611.5 AC 1 and AC 6: a new install selects the keeper, and Direct Sessions stay
+    # off until hosted.enabled turns them on, also with the keeper named explicitly.
+    monkeypatch.setattr(stream_keeper, "is_supported", lambda: True)
+    config = load_config(write_config(extra))
+    assert config.hosted_transport == "stream-keeper"
+    assert not config.hosted_enabled
+    app = create_app(config)
+    assert app.state.hosted_channel.keeper is None  # nothing reattaches or spawns
+    with TestClient(app) as client:
+        assert "const HOSTED_ENABLED = false" in client.get("/").text
+        refused = client.post("/api/instances", json={"project": "alpha", "channel": "hosted"})
+    assert refused.status_code == 503
+    assert "Direct Sessions are off" in refused.json()["detail"]
 
 
 def test_dashboard_keeps_hosted_off_with_claustrum_selected_but_disabled(
@@ -631,7 +654,7 @@ def test_hosted_resume_gate_says_the_same_thing_in_all_five_places(
     reflow forces a re-read instead of passing silently.
     """
     monkeypatch.setattr(app_module, "ClaustrumDaemon", _NoopDaemon)
-    config = load_config(write_config("claustrum:\n  enabled: true\n"))
+    config = load_config(write_config(_CLAUSTRUM_ON))
     app = create_app(config)
     app.state.hosted = _StubManager()
     with TestClient(app) as client:
@@ -681,7 +704,7 @@ def test_hosted_ended_banner_is_built_from_the_row_on_every_render(
     keep the shape in the required suite, which has no JS runner.
     """
     monkeypatch.setattr(app_module, "ClaustrumDaemon", _NoopDaemon)
-    config = load_config(write_config("claustrum:\n  enabled: true\n"))
+    config = load_config(write_config(_CLAUSTRUM_ON))
     app = create_app(config)
     app.state.hosted = _StubManager()
     with TestClient(app) as client:
@@ -716,7 +739,7 @@ def test_hosted_status_badge_colors_match_bridge(write_config, projects_root, mo
     # bridge's vocabulary (azure / orange / amber); crashed=amber also matches the
     # hosted dot (bg-yellow), so the badge and dot agree within the row.
     monkeypatch.setattr(app_module, "ClaustrumDaemon", _NoopDaemon)
-    config = load_config(write_config("claustrum:\n  enabled: true\n"))
+    config = load_config(write_config(_CLAUSTRUM_ON))
     app = create_app(config)
     app.state.hosted = _StubManager()
     with TestClient(app) as client:
@@ -1363,7 +1386,7 @@ def _live_app(write_config, monkeypatch, tmp_path, *, daemon_cls=_LiveFakeDaemon
     # real HostedManager would read/persist hosted_state.json there, leaking state
     # across tests (and touching the live account's state dir). Isolate it.
     state_dir = tmp_path / "live-state"
-    config = load_config(write_config(f"state_dir: {state_dir}\nclaustrum:\n  enabled: true\n"))
+    config = load_config(write_config(f"state_dir: {state_dir}\n{_CLAUSTRUM_ON}"))
     app = create_app(config)
     return app
 

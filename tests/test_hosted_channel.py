@@ -1,9 +1,10 @@
 """Tests for picking the hosted transport (TASK-611.4).
 
-``hosted.transport`` selects claustrum (the default) or the stream keeper. These cover the
-configuration key, :class:`~clauster.hosted_channel.HostedChannel`, the app wiring (one
-keeper transport per app, the lifespan reattach, the routes), the doctor and preflight row,
-and the manager's refusal to end an agent over a transport of another kind.
+``hosted.transport`` selects the stream keeper (the default on Linux and macOS) or
+claustrum (the default on Windows), and ``hosted.enabled`` turns the channel on (TASK-611.5).
+These cover the configuration keys, :class:`~clauster.hosted_channel.HostedChannel`, the app
+wiring (one keeper transport per app, the lifespan reattach, the routes), the doctor and
+preflight row, and the manager's refusal to end an agent over a transport of another kind.
 
 The tests that start a real keeper are POSIX only, like the keeper. The Windows refusal is
 tested on every OS by patching :func:`clauster.stream_keeper.is_supported`.
@@ -35,38 +36,67 @@ from clauster.models import InstanceStatus
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="stream keeper is POSIX-only")
 
-_KEEPER = "hosted:\n  transport: stream-keeper\n"
+_KEEPER = "hosted:\n  enabled: true\n  transport: stream-keeper\n"
 _UUID = "11111111-2222-4333-8444-555555555555"
 
 
 # -- the configuration key ---------------------------------------------------------------
 
 
-def test_the_transport_defaults_to_claustrum_and_refuses_an_unknown_name():
-    assert HostedConfig().transport == "claustrum"
+def test_the_hosted_keys_default_to_unset_and_refuse_an_unknown_transport():
+    assert HostedConfig().transport is None and HostedConfig().enabled is None
     with pytest.raises(ValidationError):
         HostedConfig(transport="claustrum-ng")  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(("supported", "default"), [(True, "stream-keeper"), (False, "claustrum")])
+def test_the_unset_transport_is_the_keeper_where_it_runs(
+    tmp_path, monkeypatch, supported, default
+):
+    # TASK-611.5 AC 1: a new install uses the keeper on Linux and macOS. Windows keeps
+    # claustrum, because the keeper refuses every spawn there. An explicit value always wins.
+    monkeypatch.setattr(stream_keeper, "is_supported", lambda: supported)
+    assert ClausterConfig(projects_root=tmp_path).hosted_transport == default
+    for name in ("claustrum", "stream-keeper"):
+        config = ClausterConfig(projects_root=tmp_path, hosted=HostedConfig(transport=name))
+        assert config.hosted_transport == name
+
+
 @pytest.mark.parametrize(
-    ("transport", "enabled", "uses_claustrum", "hosted_enabled"),
+    ("hosted", "claustrum", "transport", "hosted_enabled", "uses_claustrum"),
     [
-        ("claustrum", False, False, False),
-        ("claustrum", True, True, True),
-        ("stream-keeper", False, False, True),
-        ("stream-keeper", True, False, True),  # the claustrum section is ignored
+        # A new install: Direct Sessions off, the keeper selected (AC 1, AC 6).
+        ("", "", "stream-keeper", False, False),
+        # Selecting a transport alone does not turn the channel on (AC 6).
+        ("  transport: stream-keeper\n", "", "stream-keeper", False, False),
+        ("  transport: claustrum\n", "", "claustrum", False, False),
+        # An old config: claustrum.enabled keeps Direct Sessions on, on the new default.
+        ("", "  enabled: true\n", "stream-keeper", True, False),
+        ("  transport: claustrum\n", "  enabled: true\n", "claustrum", True, True),
+        # hosted.enabled decides when set, either way, and claustrum.enabled is ignored.
+        ("  enabled: true\n", "", "stream-keeper", True, False),
+        ("  enabled: true\n  transport: claustrum\n", "", "claustrum", True, True),
+        ("  enabled: false\n", "  enabled: true\n", "stream-keeper", False, False),
+        (
+            "  enabled: false\n  transport: claustrum\n",
+            "  enabled: true\n",
+            "claustrum",
+            False,
+            False,
+        ),
     ],
 )
-def test_the_transport_decides_which_channel_is_on(
-    tmp_path, transport, enabled, uses_claustrum, hosted_enabled
+def test_hosted_enabled_and_the_transport_combine(
+    write_config, monkeypatch, hosted, claustrum, transport, hosted_enabled, uses_claustrum
 ):
-    config = ClausterConfig(
-        projects_root=tmp_path,
-        hosted=HostedConfig(transport=transport),
-        claustrum=ClaustrumConfig(enabled=enabled),
+    monkeypatch.setattr(stream_keeper, "is_supported", lambda: True)
+    text = (f"hosted:\n{hosted}" if hosted else "") + (
+        f"claustrum:\n{claustrum}" if claustrum else ""
     )
-    assert config.uses_claustrum is uses_claustrum
+    config = load_config(write_config(text))
+    assert config.hosted_transport == transport
     assert config.hosted_enabled is hosted_enabled
+    assert config.uses_claustrum is uses_claustrum
 
 
 # -- HostedChannel ---------------------------------------------------------------------
@@ -268,6 +298,89 @@ def test_doctor_and_preflight_report_the_keeper_and_skip_claustrum(
     assert checks["hosted-transport"]["status"] == "ok"
     assert "without claustrum" in checks["hosted-transport"]["detail"]
     assert "binary:claustrum" not in checks
+    assert "claustrum-deprecated" not in checks  # nothing names claustrum here
+
+
+def test_a_new_windows_install_keeps_claustrum_with_direct_sessions_off(
+    write_config, projects_root, monkeypatch
+):
+    # TASK-611.5: where no keeper runs, the unset transport is claustrum, not a keeper that
+    # refuses every spawn. Direct Sessions stay off, so no row and no deprecation notice.
+    monkeypatch.setattr(stream_keeper, "is_supported", lambda: False)
+    path = write_config("")
+    config = load_config(path)
+    assert config.hosted_transport == CLAUSTRUM_KIND and not config.hosted_enabled
+    assert config.claustrum_deprecation is None
+    names = {c.name for c in ops.run_doctor(str(path), check_port=False)[0]}
+    assert "hosted-transport" not in names and "claustrum-deprecated" not in names
+    # With Direct Sessions on, the row names the Windows default and the notice is due.
+    config = load_config(write_config("hosted:\n  enabled: true\n"))
+    row = ops._check_hosted_transport(config)
+    assert row is not None and row.status == ops.OK and "Windows default" in row.detail
+    notice = config.claustrum_deprecation
+    assert notice is not None and "selected hosted transport" in notice
+    assert "stream-keeper" not in notice  # no advice that cannot work on this host
+
+
+@pytest.mark.parametrize(
+    ("text", "due", "names"),
+    [
+        ("", False, ()),
+        ("hosted:\n  enabled: true\n", False, ()),
+        ("claustrum:\n  enabled: true\n", True, ("claustrum.enabled", "Use hosted.enabled")),
+        ("claustrum:\n  binary: /opt/claustrum\n", True, ("claustrum.binary",)),
+        ("hosted:\n  transport: claustrum\n", True, ("selected hosted transport",)),
+        (
+            "hosted:\n  enabled: true\nclaustrum:\n  enabled: false\n",
+            True,
+            ("claustrum.enabled",),
+        ),
+    ],
+)
+def test_the_claustrum_deprecation_is_due_for_a_key_or_the_transport(
+    write_config, monkeypatch, text, due, names
+):
+    # TASK-611.5 AC 2.
+    monkeypatch.setattr(stream_keeper, "is_supported", lambda: True)
+    notice = load_config(write_config(text)).claustrum_deprecation
+    assert (notice is not None) is due
+    for name in names:
+        assert notice is not None and name in notice
+    if notice is not None:
+        assert "Clauster 2.0 removes it" in notice and "(see Upgrading)" in notice
+        selected = "transport: claustrum" in text
+        assert ("End running claustrum sessions first" in notice) is selected
+        assert ("is not reattached" in notice) is not selected
+        assert "/opt/claustrum" not in notice  # keys, never values
+    if "hosted:\n  enabled: true" in text and notice is not None:
+        assert "Use hosted.enabled" not in notice  # already set
+
+
+def test_startup_and_doctor_show_the_claustrum_deprecation(
+    write_config, projects_root, monkeypatch, caplog
+):
+    # TASK-611.5 AC 2: a log line at startup and a WARN row in doctor, never a FAIL.
+    class _NoDaemon:
+        def __init__(self, *_args, **_kwargs):
+            raise AssertionError("the claustrum daemon must not start with the keeper")
+
+    monkeypatch.setattr(stream_keeper, "is_supported", lambda: True)
+    monkeypatch.setattr(app_module, "ClaustrumDaemon", _NoDaemon)
+    config = load_config(write_config("claustrum:\n  enabled: true\n"))
+    assert config.hosted_transport == STREAM_KEEPER_KIND and config.hosted_enabled
+    with caplog.at_level("WARNING", logger="clauster.app"), TestClient(create_app(config)) as c:
+        checks = {x["name"]: x for x in c.get("/api/doctor").json()["checks"]}
+    assert "config: claustrum is deprecated" in caplog.text
+    assert checks["claustrum-deprecated"]["status"] == "warn"
+    assert "claustrum.enabled" in checks["claustrum-deprecated"]["detail"]
+    # The control: a configuration that names no claustrum key logs nothing.
+    caplog.clear()
+    with (
+        caplog.at_level("WARNING", logger="clauster.app"),
+        TestClient(create_app(load_config(write_config(_KEEPER)))),
+    ):
+        pass
+    assert "claustrum is deprecated" not in caplog.text
 
 
 def test_the_hosted_transport_row_names_each_configuration(tmp_path, monkeypatch):

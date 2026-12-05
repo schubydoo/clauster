@@ -102,7 +102,7 @@ session sources the dashboard already surfaces:
   Interactive Sessions, so `project` is not unique — key on `id`, which is the
   bridge's stable instance id (**changed in 1.0**: it was the project name, which
   collided across a project's bridges);
-- **hosted** — Direct Session (claustrum stream-json) sessions, from their
+- **hosted** — Direct Sessions (stream-json, on the stream keeper or claustrum), from their
   persisted records;
 - **background-agents** — agent-view background jobs (`claude --bg`). `live` is
   the rule that the dashboard uses for Stop versus Resume: whether the worker
