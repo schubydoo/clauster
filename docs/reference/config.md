@@ -569,7 +569,7 @@ as it wrote it.
 <!-- BEGIN GEN: hosted -->
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `transport` | `claustrum` \| `stream-keeper` | `claustrum` | The transport that runs hosted (Direct Session) agents. `claustrum` (default) uses the claustrum daemon, and the hosted channel is on only when `claustrum.enabled` is true. `stream-keeper` runs each agent under a Clauster stream keeper, a detached helper process that holds the agent's pipes and keeps its output in files under `<state_dir>/stream-keeper/`. It turns the hosted channel on without claustrum and ignores the `claustrum` section. `stream-keeper` needs Linux or macOS: on Windows, hosted sessions are refused and `clauster doctor` reports a failure. Clauster uses one transport at a time. After a change, a session still running under the other transport shows as an error and is not reattached. To end its agent, select that transport again. Restart Clauster for a change to take effect. |
+| `transport` | `claustrum` \| `stream-keeper` | `claustrum` | The transport that runs hosted (Direct Session) agents. `claustrum` (default) uses the claustrum daemon, and the hosted channel is on only when `claustrum.enabled` is true. `stream-keeper` runs each agent under a Clauster stream keeper, a detached helper process that holds the agent's pipes and keeps its output in files under `<state_dir>/stream-keeper/`. It turns the hosted channel on without claustrum and ignores the `claustrum` section. `stream-keeper` needs Linux or macOS: on Windows, hosted sessions are refused and `clauster doctor` reports a failure. Clauster uses one transport at a time. After a change, a session still running under the other transport shows as an error and is not reattached. To end its agent, select that transport again. If the hosted channel is off (`claustrum` with `claustrum.enabled` false), Clauster shows no hosted sessions, and a stream keeper agent runs on until you select `stream-keeper` again. Restart Clauster for a change to take effect. |
 <!-- END GEN: hosted -->
 
 ```yaml
@@ -585,7 +585,9 @@ hosted:
     transport again and restart Clauster. A session of the other transport that you
     ended with Stop or Kill can still resume: its conversation continues under the
     selected transport. A session of the other transport that crashed also shows as
-    an error row until you select its transport again. On Windows, `stream-keeper` refuses every hosted session, and
+    an error row until you select its transport again. If the hosted channel is off
+    (`claustrum` with `claustrum.enabled: false`), Clauster shows no hosted sessions,
+    and a stream keeper agent runs on until you select `stream-keeper` again. On Windows, `stream-keeper` refuses every hosted session, and
     `clauster doctor` reports a `hosted-transport` failure. Clauster does not fall
     back to claustrum.
 

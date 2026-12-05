@@ -932,6 +932,9 @@ running, and the claustrum daemon cannot be reached to end it`.
 restart Clauster. Then stop or resume the session, and change the transport
 again. A session of the other transport that you ended with Stop or Kill does
 not need this: Resume continues its conversation under the selected transport.
+If you switched to `claustrum` with `claustrum.enabled: false`, the hosted
+channel is off and Clauster shows no hosted sessions. A stream keeper agent then
+runs on with no card. Select `stream-keeper` again to see and end it.
 
 ### "claustrum daemon unavailable at startup"
 

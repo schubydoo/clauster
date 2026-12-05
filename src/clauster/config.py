@@ -1358,7 +1358,9 @@ class HostedConfig(BaseModel):
         "and `clauster doctor` reports a failure. Clauster uses one transport at a "
         "time. After a change, a session still running under the other transport shows "
         "as an error and is not reattached. To end its agent, select that transport "
-        "again. "
+        "again. If the hosted channel is off (`claustrum` with `claustrum.enabled` "
+        "false), Clauster shows no hosted sessions, and a stream keeper agent runs on "
+        "until you select `stream-keeper` again. "
         "Restart Clauster for a change to take effect.",
     )
 
