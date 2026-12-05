@@ -1750,6 +1750,10 @@ Tabler UI from <code>templates/</code> (with <code>jinja2-fragments</code>) and 
 <td>The transport contract between <code>hosted.py</code> and the process host of an agent: <code>HostedTransport</code> (spawn, stdin, kill, reattach, stream, adopt-stream, lost-connection signal), <code>TransportStream</code>, and the transport error base. <code>claustrum_client.py</code> is its only implementation, and <code>hosted.py</code> imports no transport implementation.</td>
 </tr>
 <tr>
+<td><code>stream_keeper.py</code></td>
+<td>POSIX sidecar that will replace the claustrum daemon as the process host of a hosted agent: it runs the agent detached, takes its stdin from a FIFO, and appends its stdout to size-capped log segments named by byte offset. No transport uses it yet.</td>
+</tr>
+<tr>
 <td><code>hosted_state.py</code></td>
 <td>Legacy <code>hosted_state.json</code> store for hosted sessions, keyed by <code>claustrum_process_id</code> — now an import source only (hosted-session records live in <code>clauster.db</code>, letting a Clauster restart reattach them).</td>
 </tr>
