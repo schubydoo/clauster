@@ -38,6 +38,7 @@ from . import (
     pointers,
     poll_loop,
     procutil,
+    pty_keeper,
     pty_screen,
     record_facade,
     redact,
@@ -1953,6 +1954,8 @@ class SessionRunner:
         ".stderr.log",
         ".keeper.json",
         ".keeper.log",
+        # A Windows stop request a dead keeper never consumed (TASK-237) prunes with its set.
+        pty_keeper.STOP_REQUEST_SUFFIX,
         ".screen.json",
         ".log",
     )
@@ -2236,7 +2239,7 @@ class SessionRunner:
     @staticmethod
     def _sidecar_path_for(log_path: Path) -> Path:
         """Discovery JSON the keeper writes beside the bridge's --debug-file."""
-        return log_path.with_name(log_path.stem + ".keeper.json")  # pragma: skip-on-win
+        return log_path.with_name(log_path.stem + ".keeper.json")
 
     @staticmethod
     def _screen_sidecar_path_for(log_path: Path) -> Path:
@@ -2875,14 +2878,37 @@ class SessionRunner:
                 # The flag-form (pty) bridge's TUI treats the first SIGINT as "press
                 # again to exit"; a second confirms. The subcommand bridge stops on one.
                 twice = instance.resume_mode == "pty"
-                await asyncio.to_thread(self._signal_stop, pid, twice=twice)
-                await self._await_exit(
-                    project_name,
-                    pid,
-                    instance.bridge_proc_start,
-                    start_ticks=instance.bridge_start_ticks,
-                    boot_id=instance.bridge_boot_id,
-                )
+                stop_request: Path | None = None
+                if twice and sys.platform == "win32":
+                    # A pty bridge runs on its keeper's ConPTY, which no signal from here
+                    # reaches, so the keeper types the two presses (TASK-237).
+                    stop_request = await asyncio.to_thread(self._request_keeper_stop, instance)
+                else:
+                    await asyncio.to_thread(self._signal_stop, pid, twice=twice)
+                forced = False
+                try:
+                    forced = await self._await_exit(
+                        project_name,
+                        pid,
+                        instance.bridge_proc_start,
+                        start_ticks=instance.bridge_start_ticks,
+                        boot_id=instance.bridge_boot_id,
+                    )
+                finally:
+                    if stop_request is not None:
+                        taken = await asyncio.to_thread(
+                            self._clear_keeper_stop, stop_request, instance.instance_id
+                        )
+                        if taken and forced:
+                            # The keeper typed the keys (or failed to, after it took the
+                            # request), but the bridge outlived the grace: say so, as the
+                            # other force-kill paths of this stop do.
+                            _log.warning(
+                                "stop of %s: the bridge did not exit after the keeper relayed "
+                                "the stop; it was force-killed and its cloud session may "
+                                "remain",
+                                instance.instance_id,
+                            )
             if keeper_pid is not None:  # pragma: skip-on-win
                 await asyncio.to_thread(
                     self._cleanup_keeper,
@@ -3122,6 +3148,70 @@ class SessionRunner:
                         "forget(%s): could not clear bridge-pointer: %s", instance_id, exc
                     )
 
+    def _request_keeper_stop(self, instance: RemoteControlInstance) -> Path | None:
+        """Ask a Windows pty bridge's keeper to stop it; return the request file written.
+
+        The bridge runs on the keeper's ConPTY, and ``CTRL_BREAK_EVENT`` reaches only the
+        processes on the caller's own console, so :meth:`_signal_stop` cannot stop it. The
+        keeper watches a request file beside its sidecar and types Ctrl-C twice into the
+        console it owns (``pty_keeper._StopRelay``, TASK-237). ``None`` when no request was
+        written: the row has no log path to derive the sidecar from, or the write failed.
+        Either is logged, and :meth:`_await_exit` then ends in the force kill, which leaves
+        the cloud session behind, so the warning says that.
+        """
+        log_path = instance.bridge_debug_log_path
+        if log_path is None:
+            _log.warning(
+                "stop of %s: no keeper sidecar is known, so the keeper cannot be asked to "
+                "stop the bridge; it will be force-killed and its cloud session may remain",
+                instance.instance_id,
+            )
+            return None
+        request = pty_keeper.stop_request_path(self._sidecar_path_for(log_path))
+        try:
+            request.write_text("stop\n", encoding="utf-8")
+        except OSError as exc:
+            _log.warning(
+                "stop of %s: could not write the keeper stop request %s (%s); the bridge "
+                "will be force-killed and its cloud session may remain",
+                instance.instance_id,
+                request,
+                exc,
+            )
+            return None
+        return request
+
+    @staticmethod
+    def _clear_keeper_stop(request: Path, instance_id: str) -> bool:
+        """Remove a stop request the keeper did not consume; return whether it consumed it.
+
+        The keeper removes the request when it types the first Ctrl-C, so a request that is
+        still here means the bridge did not stop through the keeper: it was force-killed, or
+        it exited for another reason, and its cloud session may remain. A request that
+        cannot be removed is logged too, so a later keeper of the same spawn cannot act on it
+        unseen (each spawn has its own file name, so no other bridge reads it). ``True`` only
+        when the request is gone, which means the keeper took it.
+        """
+        try:
+            request.unlink()
+        except FileNotFoundError:
+            return True  # the keeper took the request: the normal case
+        except OSError as exc:
+            _log.warning(
+                "stop of %s: could not remove the keeper stop request %s (%s)",
+                instance_id,
+                request,
+                exc,
+            )
+            return False
+        _log.warning(
+            "stop of %s: the keeper did not take the stop request, so the bridge was not "
+            "stopped through it (force-killed or exited by itself); its cloud session may "
+            "remain",
+            instance_id,
+        )
+        return False
+
     @staticmethod
     def _signal_stop(pid: int, *, twice: bool = False) -> None:
         """Ask a bridge to shut down gracefully.
@@ -3129,6 +3219,7 @@ class SessionRunner:
         SIGINT on POSIX, CTRL_BREAK on Windows (deliverable because the bridge is
         its own process group). When ``twice`` (pty mode), send a second SIGINT
         after a short beat — the flag-form TUI requires a confirming second press.
+        A Windows pty bridge is not signalled here: see :meth:`_request_keeper_stop`.
         """
         sig = signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGINT
         try:
@@ -3149,8 +3240,11 @@ class SessionRunner:
         *,
         start_ticks: int | None,  # keyword-required — see _recover_keeper_pid (#1399)
         boot_id: str | None,  # keyword-required — must match stop()'s own liveness check
-    ) -> None:
+    ) -> bool:
         """Wait out the shutdown grace, then force the tree down and reap the child.
+
+        Return whether the grace ran out and the tree was force-killed, so a caller can say
+        that a stop it asked for gently was not taken (TASK-237).
 
         ``name`` is not read: the wait is entirely on the (``pid``, ``proc_start``) pair,
         and no per-project lock or flock is taken here despite the call site passing one.
@@ -3162,6 +3256,7 @@ class SessionRunner:
         leaving a bridge that ignored the signal running, under a card marked STOPPED that
         ``_reconcile_status`` will never promote back.
         """
+        forced = False
         for _ in range(20):  # ~5s grace for a clean shutdown
             alive = await asyncio.to_thread(
                 procutil.is_live_bridge, pid, proc_start, start_ticks=start_ticks, boot_id=boot_id
@@ -3173,7 +3268,9 @@ class SessionRunner:
             # Ignored the graceful signal (or a wrapper process is lingering, e.g.
             # a Windows .cmd shim parked at cmd.exe's prompt) -> force the tree down.
             await asyncio.to_thread(procutil.force_kill_tree, pid)
+            forced = True
         await asyncio.to_thread(procutil.reap_if_exited, pid)
+        return forced
 
     # ----- reattach / adopt / rediscover (delegate to :class:`Rediscovery`, #1157) -----
     # The reattach/adopt/rediscover surface lives in :mod:`clauster.rediscovery`; these thin

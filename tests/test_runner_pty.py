@@ -2064,6 +2064,250 @@ async def test_stop_cleans_keeper_when_bridge_pid_absent(runner_config, monkeypa
     assert stopped.status is InstanceStatus.STOPPED
 
 
+def _live_pty_instance(log_path: Path | None, *, resume_mode: str = "pty"):
+    """Return a RUNNING bridge row with a live bridge pid and no keeper pid."""
+    from clauster.models import RemoteControlInstance
+
+    return RemoteControlInstance(
+        project="alpha",
+        label="alpha",
+        resume_mode=resume_mode,
+        bridge_pid=4343,
+        bridge_proc_start=100.0,
+        bridge_debug_log_path=log_path,
+        status=InstanceStatus.RUNNING,
+    )
+
+
+def _stub_stop_waits(
+    runner, monkeypatch, seen: list, *, consume: bool = False, forced: bool = False
+) -> None:
+    """Make ``stop`` see a live bridge, and record the stop request while it waits.
+
+    ``consume`` plays the keeper: it removes the request, as the first Ctrl-C does.
+    ``forced`` is what the wait reports: the grace ran out and the tree was force-killed.
+    """
+    monkeypatch.setattr(procutil, "is_live_bridge", lambda *a, **k: True)
+    signals: list = []
+    monkeypatch.setattr(
+        runner, "_signal_stop", lambda pid, *, twice=False: signals.append((pid, twice))
+    )
+    seen.append(signals)
+
+    async def _await_exit(name, pid, proc_start, *, start_ticks, boot_id):
+        found = sorted(runner._config.state_dir.rglob("*.keeper.stop"))
+        seen.append([p.name for p in found])
+        if consume:
+            for request in found:
+                request.unlink()
+        return forced
+
+    monkeypatch.setattr(runner, "_await_exit", _await_exit)
+
+
+async def test_windows_pty_stop_asks_the_keeper_instead_of_signalling(
+    runner_config, monkeypatch, caplog
+) -> None:
+    """A Windows pty stop writes the keeper's stop request; no signal is sent (TASK-237)."""
+    runner, _ = _pty_runner(runner_config)
+    log_path = runner_config[0].state_dir / "logs" / "alpha-1700000000000-1.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    inst = _live_pty_instance(log_path)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen, consume=True)
+
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        stopped = await runner.stop(inst.instance_id)
+
+    signals, requests_during_wait = seen
+    assert signals == []  # CTRL_BREAK cannot reach the keeper's ConPTY
+    assert requests_during_wait == ["alpha-1700000000000-1.keeper.stop"]
+    assert stopped.status is InstanceStatus.STOPPED
+    assert "keeper" not in caplog.text  # the keeper took the request: nothing to warn about
+
+
+async def test_windows_pty_stop_warns_when_the_keeper_ignores_the_request(
+    runner_config, monkeypatch, caplog
+) -> None:
+    """A request still there after the wait was never relayed: clear it, and say so."""
+    runner, _ = _pty_runner(runner_config)
+    log_path = runner_config[0].state_dir / "logs" / "alpha-1700000000000-1.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    inst = _live_pty_instance(log_path)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen)  # no keeper consumes the request
+
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        await runner.stop(inst.instance_id)
+
+    assert seen[1] == ["alpha-1700000000000-1.keeper.stop"]
+    assert not (log_path.parent / "alpha-1700000000000-1.keeper.stop").exists()  # cleared
+    assert "the keeper did not take the stop request" in caplog.text
+    assert "cloud session may remain" in caplog.text
+
+
+async def test_windows_pty_stop_warns_when_the_bridge_outlives_a_relayed_stop(
+    runner_config, monkeypatch, caplog
+) -> None:
+    """The keeper took the request but the grace ran out: the force kill is reported."""
+    runner, _ = _pty_runner(runner_config)
+    log_path = runner_config[0].state_dir / "logs" / "alpha-1700000000000-1.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    inst = _live_pty_instance(log_path)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen, consume=True, forced=True)
+
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        await runner.stop(inst.instance_id)
+
+    assert "did not exit after the keeper relayed the stop" in caplog.text
+    assert "cloud session may remain" in caplog.text
+    assert "did not take the stop request" not in caplog.text  # one warning, the right one
+
+
+@pytest.mark.parametrize(("alive", "forced"), [(True, True), (False, False)])
+async def test_await_exit_reports_whether_it_force_killed(
+    runner_config, monkeypatch, alive, forced
+) -> None:
+    """The wait says when the grace ran out, so a gentle stop's caller can report it."""
+    runner, _ = _pty_runner(runner_config)
+    kills: list[int] = []
+    monkeypatch.setattr(procutil, "is_live_bridge", lambda *a, **k: alive)
+    monkeypatch.setattr(procutil, "force_kill_tree", kills.append)
+    monkeypatch.setattr(procutil, "reap_if_exited", lambda pid: None)
+
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+
+    result = await runner._await_exit("alpha", 4343, 100.0, start_ticks=None, boot_id=None)
+
+    assert result is forced
+    assert kills == ([4343] if forced else [])
+
+
+async def test_windows_pty_stop_clears_the_request_when_the_wait_fails(
+    runner_config, monkeypatch
+) -> None:
+    """A stop that fails (or is cancelled) mid-wait still removes its request."""
+    runner, _ = _pty_runner(runner_config)
+    log_path = runner_config[0].state_dir / "logs" / "alpha-1700000000000-1.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    inst = _live_pty_instance(log_path)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(procutil, "is_live_bridge", lambda *a, **k: True)
+
+    async def _await_exit(*a, **k):
+        raise RuntimeError("wait failed")
+
+    monkeypatch.setattr(runner, "_await_exit", _await_exit)
+
+    with pytest.raises(RuntimeError, match="wait failed"):
+        await runner.stop(inst.instance_id)
+
+    assert not (log_path.parent / "alpha-1700000000000-1.keeper.stop").exists()
+
+
+async def test_posix_pty_stop_still_signals_twice(runner_config, monkeypatch) -> None:
+    """Off Windows the pty stop is the two SIGINTs, and no stop request is written."""
+    runner, _ = _pty_runner(runner_config)
+    log_path = runner_config[0].state_dir / "logs" / "alpha-1700000000000-1.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    inst = _live_pty_instance(log_path)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "linux")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen)
+
+    await runner.stop(inst.instance_id)
+
+    assert seen == [[(4343, True)], []]
+
+
+async def test_windows_standard_stop_still_signals(runner_config, monkeypatch) -> None:
+    """A Windows standard bridge shares Clauster's console, so it keeps CTRL_BREAK."""
+    runner, _ = _pty_runner(runner_config)
+    inst = _live_pty_instance(None, resume_mode="standard")
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen)
+
+    await runner.stop(inst.instance_id)
+
+    assert seen == [[(4343, False)], []]
+
+
+async def test_windows_pty_stop_without_a_log_path_warns(
+    runner_config, monkeypatch, caplog
+) -> None:
+    """No sidecar to address means a force kill; the stop says so instead of hiding it."""
+    runner, _ = _pty_runner(runner_config)
+    inst = _live_pty_instance(None)
+    runner._instances[inst.instance_id] = inst
+    monkeypatch.setattr(sys, "platform", "win32")
+    seen: list = []
+    _stub_stop_waits(runner, monkeypatch, seen)
+
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        await runner.stop(inst.instance_id)
+
+    assert seen == [[], []]
+    assert "no keeper sidecar is known" in caplog.text
+
+
+def test_request_keeper_stop_reports_a_failed_write(runner_config, caplog) -> None:
+    """A request that cannot be written is logged with the force-kill consequence."""
+    runner, _ = _pty_runner(runner_config)
+    inst = _live_pty_instance(runner_config[0].state_dir / "no-such-dir" / "alpha-1-1.log")
+
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        assert runner._request_keeper_stop(inst) is None
+
+    assert "could not write the keeper stop request" in caplog.text
+    assert "force-killed" in caplog.text
+
+
+def test_clear_keeper_stop_logs_a_failed_unlink(tmp_path, monkeypatch, caplog) -> None:
+    """A request that cannot be removed is logged as a warning, never raised."""
+    request = tmp_path / "alpha-1-1.keeper.stop"
+
+    def _refuse(self, missing_ok: bool = False) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "unlink", _refuse)
+    with caplog.at_level("WARNING", logger="clauster.runner"):
+        taken = SessionRunner._clear_keeper_stop(request, "inst-1")
+
+    assert taken is False  # not known to be taken: no claim that the keeper relayed it
+    assert "could not remove the keeper stop request" in caplog.text
+    assert "inst-1" in caplog.text
+
+
+def test_clear_keeper_stop_is_quiet_when_the_keeper_took_it(tmp_path, caplog) -> None:
+    """No request left means the keeper relayed the stop: the normal case logs nothing."""
+    with caplog.at_level("DEBUG", logger="clauster.runner"):
+        taken = SessionRunner._clear_keeper_stop(tmp_path / "alpha-1-1.keeper.stop", "inst-1")
+
+    assert taken is True
+    assert caplog.text == ""
+
+
+def test_stop_request_prunes_with_its_log_set() -> None:
+    """A leftover stop request belongs to its spawn's log set, so retention removes it."""
+    assert SessionRunner._log_set_key("alpha-1700000000000-1.keeper.stop") == (
+        "alpha-1700000000000-1"
+    )
+
+
 async def test_rediscover_restores_persisted_resume_mode(runner_config, monkeypatch) -> None:
     """A pty bridge rediscovered after a restart keeps its persisted resume_mode."""
     from clauster.state import StateStore

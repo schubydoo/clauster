@@ -70,6 +70,13 @@ ROSTER_JSON = Path("~/.claude/daemon/roster.json").expanduser()
 # procutil.is_live_bridge uses for a pointer's independently-derived jiffies.
 _PROC_START_TOLERANCE = 2.0
 
+# On Windows the CLI writes ``procStart`` as a FILETIME: 100 ns intervals since 1601-01-01
+# (claude 2.1.337, TASK-237). This many of them lie between that day and the Unix epoch.
+_FILETIME_UNIX_EPOCH = 116_444_736_000_000_000
+# Seconds of slack for that compare. psutil's Windows create time is the same FILETIME,
+# fixed for the life of the process, so only float rounding separates the two values.
+_FILETIME_TOLERANCE = 0.001
+
 # Cap on the redacted output.result text returned to the API/UI; the full text
 # stays in the session transcript (transcript_path) — nothing is lost.
 _RESULT_MAX_CHARS = 4000
@@ -168,6 +175,8 @@ def worker_alive(
     :func:`_lstart_matches`), and ``tolerance`` does not apply to it. Where the create time
     drifts with the wall clock (Linux, which the CLI never writes this text on), the text
     is not compared at all and reads as not alive, as it did before.
+
+    On Windows the CLI writes a FILETIME, compared by :func:`_filetime_matches` (TASK-237).
     """
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
@@ -177,11 +186,30 @@ def worker_alive(
         jiffies = int(str(proc_start))
     except (TypeError, ValueError):
         return False
+    if sys.platform == "win32":
+        return _filetime_matches(pid, jiffies)
     if proc_start_ticks(pid) is None and jiffies_to_epoch(jiffies) is None:
         # Neither half is comparable: is_live_process would answer on alive alone.
         return False
     # str(): an int proc_start would read as an epoch in is_live_process, not as ticks.
     return is_live_process(pid, str(jiffies), tolerance=tolerance, start_ticks=jiffies)
+
+
+def _filetime_matches(pid: int, filetime: int) -> bool:
+    """Whether live ``pid`` started at the Windows FILETIME the CLI recorded (TASK-237).
+
+    Read as jiffies, that number named no real start time, so every Windows worker read as
+    not alive: Stop never reached the worker, and the dashboard showed "no process" for a
+    running one. A dead pid and an unreadable create time fail closed, and a recycled pid
+    started at another time, so it fails the compare. The POSIX rule against a bare
+    ``create_time`` compare does not apply: Windows has no boot-relative ticks, and the
+    kernel stores the creation FILETIME itself, so a clock step does not move it.
+    """
+    created = proc_create_time(pid)
+    if created is None:
+        return False
+    started = (filetime - _FILETIME_UNIX_EPOCH) / 10_000_000
+    return abs(created - started) <= _FILETIME_TOLERANCE
 
 
 def _lstart_matches(pid: int, proc_start: str) -> bool:
@@ -756,13 +784,17 @@ def stop_background_job(
     is a **double-SIGINT to the session process**: the CLI runs an orderly
     shutdown, logs ``bg settled <id> (done)``, and DEREGISTERS the cloud bridge
     session. (``claude stop`` SIGKILLs → ``settled (killed)`` → a cloud orphan, so
-    it is deliberately NOT used here.) All steps fail closed:
+    it is deliberately NOT used here on POSIX.) All steps fail closed:
 
     1. Resolve the session pid from the roster (``state.json`` carries no pid) and
        validate it with the pid+procStart liveness check — NEVER signal an
        unvalidated or recycled pid. No live worker ⇒ the cloud-deregistering stop
        can't run or be confirmed: warn, report ``settled=False``, and still rm.
-    2. SIGINT twice (idempotent — the second is a no-op once it has exited).
+    2. SIGINT twice (idempotent — the second is a no-op once it has exited). On
+       Windows, ``claude stop <id>`` instead (:func:`_stop_job_with_cli`, TASK-237): a
+       SIGINT there is a TerminateProcess. The worker then runs claude's orderly
+       shutdown, but its cloud deregistration is not verified on Windows, so that stop
+       reports ``settled=False`` with a note that says so.
     3. Await the process actually exiting within ``settle_timeout``; raise
        :class:`StopError` if it does not. We do NOT escalate to SIGKILL —
        that would orphan the cloud session; escalation is the operator's call.
@@ -783,7 +815,20 @@ def stop_background_job(
     pid = _live_session_pid(job_id, workers)
 
     settled = False  # True ONLY once we CONFIRM the cloud-deregistering stop
-    if pid is not None:
+    if pid is not None and sys.platform == "win32":
+        # On Windows `os.kill(pid, SIGINT)` is a hard TerminateProcess (SIGINT is not a console
+        # event), and the daemon then respawns the worker it saw crash. The worker runs on a
+        # ConPTY that claude's own `--bg-pty-host` owns, so no console event from here reaches
+        # it either. `claude stop` asks the daemon, which runs claude's orderly shutdown in the
+        # worker (TASK-237). Not proven to deregister the cloud session, so not `settled`.
+        proc_start = workers[job_id].get("procStart")
+        _stop_job_with_cli(resolved, job_id)
+        if not _await_exit(pid, proc_start, timeout=settle_timeout):
+            raise StopError(
+                f"session {job_id} did not exit within {settle_timeout:g}s of `claude stop` "
+                "(not force-killing — that would orphan the cloud session)"
+            )
+    elif pid is not None:
         proc_start = workers[job_id].get("procStart")
         try:
             os.kill(pid, signal.SIGINT)
@@ -805,11 +850,8 @@ def stop_background_job(
                 f"session {job_id} did not settle within {settle_timeout:g}s "
                 "(not force-killing — that would orphan the cloud session)"
             )
-        # On POSIX the double-SIGINT is an orderly, cloud-DEREGISTERING shutdown → settled.
-        # On Windows `os.kill(pid, SIGINT)` is a hard TerminateProcess (SIGINT isn't a console
-        # control event there), so the worker is force-killed and the cloud session is NOT
-        # deregistered — report `settled=False` honestly, never a false clean stop (#914).
-        settled = sys.platform != "win32"
+        # The double-SIGINT is an orderly, cloud-DEREGISTERING shutdown → settled.
+        settled = True
     else:
         # No validated-live worker to signal: the cloud-deregistering double-SIGINT
         # never ran, so we CANNOT confirm the cloud session was deregistered. It may
@@ -832,15 +874,40 @@ def stop_background_job(
             removed = True
             detail = f"{detail}; {forced_detail}" if detail else forced_detail
     if not settled:
-        if pid is not None and sys.platform == "win32":
+        if pid is not None:  # only the Windows stop leaves a live-worker stop unsettled
             note = (
-                "hard-killed on Windows (no orderly SIGINT stop); the cloud session may linger "
-                "and re-registers on next launch — re-check `claude agents`"
+                "stopped on Windows with `claude stop` (claude's orderly shutdown); cloud "
+                "deregistration is not confirmed there — re-check `claude agents`"
             )
         else:
             note = "no live worker found — cloud stop not confirmed (re-check `claude agents`)"
         detail = f"{detail}; {note}" if detail else note
     return {"id": job_id, "settled": settled, "removed": removed, "detail": detail}
+
+
+def _stop_job_with_cli(resolved_binary: str, job_id: str) -> None:
+    """Run ``claude stop <id>``, the Windows stop; raise :class:`StopError` when it fails.
+
+    Verified on Windows 11 with claude 2.1.337 (TASK-237): the worker's own debug log shows
+    claude's orderly shutdown (REPL unmount, LSP and telemetry shutdown, ``session.end``),
+    which a TerminateProcess never reaches. A failure is raised, never answered with a kill:
+    escalation is the operator's call, as for the POSIX stop.
+    """
+    try:
+        proc = subprocess.run(
+            [resolved_binary, "stop", job_id],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=child_env(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise StopError(f"`claude stop {job_id}` timed out") from exc
+    except OSError as exc:
+        raise StopError(f"could not run `claude stop {job_id}`: {exc}") from exc
+    if proc.returncode != 0:
+        output = _clean(proc.stderr) or _clean(proc.stdout) or f"exit {proc.returncode}"
+        raise StopError(f"`claude stop {job_id}` failed: {output}")
 
 
 def _remove_job(resolved_binary: str, job_id: str) -> tuple[bool, str]:

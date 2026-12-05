@@ -2972,3 +2972,197 @@ def test_run_keeper_on_windows_never_restamps_an_unpack_dir(tmp_path: Path, monk
     monkeypatch.setattr(pty_keeper, "_load_pty_process", lambda: fake)
     assert pty_keeper.run_keeper(["claude"], tmp_path / "b.keeper.json", cwd=str(tmp_path)) == 0
     assert built == []
+
+
+# -- Windows stop relay (TASK-237) ---------------------------------------------------------
+# The runner cannot signal a bridge on the keeper's ConPTY, so it writes a stop request
+# beside the sidecar and the keeper types Ctrl-C twice into the console. The real ConPTY
+# (claude exiting on the two presses) is exercised on the Windows VM.
+
+
+def _ctrl_c_conpty(
+    *, request: Path | None, request_at_read: int = 3, write_error=None, max_reads: int = 60
+):
+    """Build a fake ConPTY bridge that exits only after two Ctrl-C keystrokes.
+
+    ``request`` is written at read ``request_at_read``, standing in for the runner. A cap
+    on reads ends a bridge that never got its keys, so a broken relay fails the test
+    instead of hanging it.
+    """
+
+    class _Bridge:
+        writes: list[str] = []
+        pid = 4321
+
+        def __init__(self) -> None:
+            self._reads = 0
+
+        @classmethod
+        def spawn(cls, argv, cwd=None, env=None, dimensions=(24, 80)):
+            return cls()
+
+        def read(self, size: int = 1024) -> str:
+            self._reads += 1
+            if request is not None and self._reads == request_at_read:
+                request.write_text("stop\n", encoding="utf-8")
+            return ""
+
+        def write(self, data: str) -> int:
+            if write_error is not None:
+                raise write_error
+            type(self).writes.append(data)
+            return len(data)
+
+        def isalive(self) -> bool:
+            return type(self).writes.count("\x03") < 2 and self._reads < max_reads
+
+        def wait(self) -> int:
+            return 1
+
+        def terminate(self, force: bool = False) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    return _Bridge
+
+
+def test_stop_request_path_sits_beside_the_sidecar(tmp_path: Path) -> None:
+    from clauster import pty_keeper
+
+    sidecar = tmp_path / "app-1700000000000-1.keeper.json"
+    assert pty_keeper.stop_request_path(sidecar) == tmp_path / "app-1700000000000-1.keeper.stop"
+
+
+def test_run_keeper_conpty_types_ctrl_c_twice_on_a_stop_request(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from clauster import pty_keeper
+
+    sidecar = tmp_path / "b.keeper.json"
+    request = pty_keeper.stop_request_path(sidecar)
+    fake = _ctrl_c_conpty(request=request)
+    monkeypatch.setattr(pty_keeper, "_load_pty_process", lambda: fake)
+
+    rc = pty_keeper._run_keeper_conpty(["claude", "--remote-control"], sidecar, None, None)
+
+    assert fake.writes == ["\x03", "\x03"]
+    assert rc == 1  # the bridge's own exit, not the read cap
+    assert not request.exists()  # consumed, so a later look cannot stop it again
+    assert _read(sidecar)["state"] == "exited"
+
+
+def test_run_keeper_conpty_spaces_the_two_presses(tmp_path: Path, monkeypatch) -> None:
+    from clauster import pty_keeper
+
+    sidecar = tmp_path / "b.keeper.json"
+    fake = _ctrl_c_conpty(request=pty_keeper.stop_request_path(sidecar))
+    stamps: list[float] = []
+    original_write = fake.write
+
+    def _write(self, data: str) -> int:
+        stamps.append(time.monotonic())
+        return original_write(self, data)
+
+    monkeypatch.setattr(fake, "write", _write)
+    monkeypatch.setattr(pty_keeper, "_load_pty_process", lambda: fake)
+
+    pty_keeper._run_keeper_conpty(["claude"], sidecar, None, None)
+
+    assert len(stamps) == 2
+    assert stamps[1] - stamps[0] >= pty_keeper._STOP_KEY_GAP
+
+
+def test_run_keeper_conpty_clears_an_old_stop_request(tmp_path: Path, monkeypatch) -> None:
+    from clauster import pty_keeper
+
+    sidecar = tmp_path / "b.keeper.json"
+    request = pty_keeper.stop_request_path(sidecar)
+    request.write_text("stop\n", encoding="utf-8")  # left before this keeper started
+    fake = _ctrl_c_conpty(request=None, max_reads=10)
+    monkeypatch.setattr(pty_keeper, "_STOP_REQUEST_POLL", 0.0)
+    monkeypatch.setattr(pty_keeper, "_load_pty_process", lambda: fake)
+
+    pty_keeper._run_keeper_conpty(["claude"], sidecar, None, None)
+
+    assert fake.writes == []  # the bridge ran until its own exit; no key was typed
+    assert not request.exists()
+
+
+def test_run_keeper_conpty_reports_a_failed_stop_key(tmp_path: Path, monkeypatch, capsys) -> None:
+    from clauster import pty_keeper
+
+    sidecar = tmp_path / "b.keeper.json"
+    fake = _ctrl_c_conpty(
+        request=pty_keeper.stop_request_path(sidecar), write_error=_FakeWinptyError("closed")
+    )
+    monkeypatch.setattr(pty_keeper, "_load_pty_process", lambda: fake)
+
+    pty_keeper._run_keeper_conpty(["claude"], sidecar, None, None)
+
+    err = capsys.readouterr().err
+    assert err.count("could not type the stop key into the bridge console: closed") == 1
+    assert _read(sidecar)["state"] == "exited"  # the keeper still finished its sidecar
+
+
+def test_stop_relay_reports_a_request_it_cannot_clear(tmp_path: Path, monkeypatch, capsys) -> None:
+    from clauster import pty_keeper
+
+    request = tmp_path / "b.keeper.stop"
+
+    def _refuse(self, missing_ok: bool = False) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "unlink", _refuse)
+    relay = pty_keeper._StopRelay(request)
+    assert "could not clear an old stop request: denied" in capsys.readouterr().err
+
+    request.write_text("stop\n", encoding="utf-8")
+    writes: list[str] = []
+    relay.tick(types.SimpleNamespace(write=writes.append))
+    assert writes == ["\x03"]  # a request it cannot remove is still acted on
+    assert "could not remove the stop request: denied" in capsys.readouterr().err
+
+
+def test_stop_relay_types_a_new_pair_for_a_later_request(tmp_path: Path, monkeypatch) -> None:
+    # The first Ctrl-C can only cancel a running turn, so a pair need not end claude; the
+    # runner's next stop must still reach the console instead of a relay that went quiet.
+    from clauster import pty_keeper
+
+    monkeypatch.setattr(pty_keeper, "_STOP_REQUEST_POLL", 0.0)
+    monkeypatch.setattr(pty_keeper, "_STOP_KEY_GAP", 0.0)
+    request = tmp_path / "b.keeper.stop"
+    relay = pty_keeper._StopRelay(request)
+    writes: list[str] = []
+    proc = types.SimpleNamespace(write=writes.append)
+
+    for _ in range(2):
+        request.write_text("stop\n", encoding="utf-8")
+        for _ in range(5):
+            relay.tick(proc)
+        assert not request.exists()
+
+    assert writes == ["\x03"] * 4  # one pair per request, never a third press per request
+
+
+def test_stop_relay_reports_a_failed_look_and_keeps_running(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    # A stat error (a file pending delete on Windows) must not escape into the drain loop,
+    # whose abort arm would end the very bridge the relay is meant to stop gently.
+    from clauster import pty_keeper
+
+    monkeypatch.setattr(pty_keeper, "_STOP_REQUEST_POLL", 0.0)
+    request = tmp_path / "b.keeper.stop"
+    relay = pty_keeper._StopRelay(request)
+
+    def _deny(self, *a, **k) -> bool:
+        raise PermissionError("pending delete")
+
+    monkeypatch.setattr(Path, "exists", _deny)
+    writes: list[str] = []
+    relay.tick(types.SimpleNamespace(write=writes.append))
+
+    assert writes == []
+    assert "could not look for a stop request: pending delete" in capsys.readouterr().err

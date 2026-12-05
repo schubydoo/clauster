@@ -9,6 +9,7 @@ import logging
 import os
 import signal
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -276,6 +277,7 @@ def test_worker_alive_bad_procstart_fails_closed(monkeypatch):
 
 
 def test_worker_alive_hands_procstart_over_as_ticks(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     # An int procStart is passed as a STRING: is_live_process reads a number as our own
     # epoch create-time, which would compare jiffies against seconds since 1970.
     seen: list = []
@@ -312,6 +314,7 @@ def _fake_worker(monkeypatch, *, ticks: int | None, create_time: float, btime: f
 
 
 def test_worker_alive_survives_a_clock_step(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     # TASK-504. psutil's Linux create_time is `starttime/CLK_TCK + btime`, and btime is
     # re-read on every call; an NTP step between the two reads moved one epoch 30s from the
     # other. The old epoch compare (2.0s) read this live worker as gone — and the stop path
@@ -321,6 +324,7 @@ def test_worker_alive_survives_a_clock_step(monkeypatch):
 
 
 def test_worker_alive_rejects_a_recycled_pid_on_ticks_even_when_epochs_agree(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     # Same boot, same pid, a different process one tick later: the exact tick match is the
     # PID-reuse defense now, so an epoch inside the old 2.0s bound no longer authenticates it.
     _fake_worker(monkeypatch, ticks=770580, create_time=1_007_705.79, btime=1_000_000.0)
@@ -328,12 +332,52 @@ def test_worker_alive_rejects_a_recycled_pid_on_ticks_even_when_epochs_agree(mon
 
 
 def test_worker_alive_without_ticks_keeps_the_epoch_bound(monkeypatch):
-    # macOS / Windows (no /proc): their create-time is an absolute timestamp, so the epoch
-    # compare with the 2.0s tolerance stays the identity check there.
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
+    # No /proc ticks: an absolute create-time, so the epoch compare with the 2.0s tolerance
+    # stays the identity check for a numeric procStart there (Windows reads a FILETIME below).
     _fake_worker(monkeypatch, ticks=None, create_time=1_007_705.79, btime=1_000_001.0)
     assert supervisor.worker_alive(4242, "770579") is True  # 1.0s apart
     _fake_worker(monkeypatch, ticks=None, create_time=1_007_705.79, btime=1_000_010.0)
     assert supervisor.worker_alive(4242, "770579") is False  # 10s apart: a different process
+
+
+# TASK-237. On Windows the CLI writes procStart as a FILETIME (100 ns since 1601-01-01).
+# Seen on Windows 11 with claude 2.1.337: "134409099595444654", while psutil read the same
+# worker's create time as 1796436359.5444653. As jiffies it matched nothing, so every
+# Windows worker read as not alive and Stop never reached one.
+_FILETIME = "134409099595444654"
+_FILETIME_EPOCH = 1796436359.5444653
+
+
+@pytest.mark.parametrize(
+    ("create_time", "alive"),
+    [
+        (_FILETIME_EPOCH, True),
+        (_FILETIME_EPOCH + 0.0009, True),  # float rounding only
+        (_FILETIME_EPOCH + 0.01, False),  # a pid recycled 10 ms later is another process
+        (_FILETIME_EPOCH - 1.0, False),
+    ],
+)
+def test_worker_alive_reads_a_windows_filetime_procstart(monkeypatch, create_time, alive):
+    monkeypatch.setattr(supervisor.sys, "platform", "win32")
+    _fake_worker(monkeypatch, ticks=None, create_time=create_time, btime=0.0)
+    assert supervisor.worker_alive(4242, _FILETIME) is alive
+    assert supervisor.worker_alive(4242, int(_FILETIME)) is alive
+
+
+def test_worker_alive_filetime_fails_closed_on_a_dead_pid(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "win32")
+    monkeypatch.setattr(supervisor, "proc_create_time", lambda pid: None)
+    assert supervisor.worker_alive(4242, _FILETIME) is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the CLI writes a FILETIME on Windows")
+def test_worker_alive_real_windows_filetime():
+    # The real psutil path on this test process, with the FILETIME the CLI would write.
+    created = procutil.psutil.Process(os.getpid()).create_time()
+    filetime = round(created * 10_000_000) + 116_444_736_000_000_000
+    assert supervisor.worker_alive(os.getpid(), str(filetime)) is True
+    assert supervisor.worker_alive(os.getpid(), str(filetime + 10_000_000)) is False
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="boot-relative ticks come from /proc")
@@ -479,6 +523,7 @@ def test_worker_alive_lstart_never_reaches_the_tick_path(monkeypatch, on_macos):
 
 
 def test_worker_alive_padded_ticks_stay_on_the_tick_path(monkeypatch):
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     seen: list = []
     monkeypatch.setattr(
         supervisor, "is_live_process", lambda pid, ps, **k: seen.append((pid, ps, k)) or True
@@ -522,6 +567,7 @@ def test_live_worker_joined_onto_job(tmp_path: Path, monkeypatch):
     _write_job(jobs, "bd1cea2f", _state())
     roster = _roster(tmp_path, {"bd1cea2f": {"pid": 4242, "procStart": "770579"}})
     _fake_worker(monkeypatch, ticks=770579, create_time=1_007_705.79, btime=1_000_000.0)
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     [job] = supervisor.list_background_jobs(jobs, roster)
     assert job.worker_alive is True
     assert job.worker_pid == 4242
@@ -1046,16 +1092,84 @@ def test_stop_no_live_worker_is_unconfirmed_not_clean(tmp_path, monkeypatch, cap
     assert "cloud deregistration not confirmed" in caplog.text
 
 
-def test_stop_on_windows_is_hard_kill_not_a_clean_stop(tmp_path, monkeypatch):
-    # On Windows os.kill(SIGINT) is a hard TerminateProcess (SIGINT isn't a console event), so
-    # the worker is force-killed and the cloud session isn't deregistered — report settled=False
-    # with an honest note, never a false clean stop (#914).
-    roster, kills = _stop_setup(monkeypatch, tmp_path, alive_seq=[True, False])
+def _windows_stop_setup(monkeypatch, tmp_path, *, alive_seq, stop):
+    """Wire a Windows stop: ``stop`` answers ``claude stop`` (a proc or an exception)."""
+    roster, kills = _stop_setup(monkeypatch, tmp_path, alive_seq=alive_seq)
     monkeypatch.setattr(supervisor.sys, "platform", "win32")  # override the setup's POSIX pin
+    runs: list = []
+
+    def _run(argv, **_k):
+        runs.append(argv)
+        if argv[1] == "stop":
+            if isinstance(stop, BaseException):
+                raise stop
+            return stop
+        return _FakeProc(stdout="removed 2045a6c1")
+
+    monkeypatch.setattr(supervisor.subprocess, "run", _run)
+    return roster, kills, runs
+
+
+def test_stop_on_windows_uses_claude_stop_not_a_kill(tmp_path, monkeypatch):
+    # TASK-237: on Windows os.kill(SIGINT) is a TerminateProcess, and the daemon respawns the
+    # worker it saw crash. `claude stop` runs claude's orderly shutdown in the worker instead.
+    # Its cloud deregistration is not verified on Windows, so it is not reported as settled.
+    roster, kills, runs = _windows_stop_setup(
+        monkeypatch, tmp_path, alive_seq=[True, False], stop=_FakeProc(stdout="stopped 2045a6c1")
+    )
     res = supervisor.stop_background_job(_JID, roster_json=roster)
-    assert res["settled"] is False  # hard-killed, not an orderly cloud-deregistering stop
+    assert kills == []  # never a TerminateProcess
+    assert runs == [["/abs/claude", "stop", _JID], ["/abs/claude", "rm", _JID]]
+    assert res["settled"] is False
     assert res["removed"] is True
-    assert "hard-killed on Windows" in res["detail"]
+    assert "with `claude stop`" in res["detail"]
+    assert "not confirmed" in res["detail"]
+    assert "hard-killed" not in res["detail"]
+
+
+@pytest.mark.parametrize(
+    ("stop", "match"),
+    [
+        (
+            _FakeProc(returncode=1, stderr="couldn't confirm 2045a6c1 was stopped"),
+            "failed: couldn",
+        ),
+        (_FakeProc(returncode=3), "failed: exit 3"),
+        (subprocess.TimeoutExpired(["claude"], 30), "timed out"),
+        (OSError("no such file"), "could not run"),
+    ],
+)
+def test_stop_on_windows_fails_closed_when_claude_stop_fails(tmp_path, monkeypatch, stop, match):
+    roster, kills, runs = _windows_stop_setup(
+        monkeypatch, tmp_path, alive_seq=[True, False], stop=stop
+    )
+    with pytest.raises(supervisor.StopError, match=match):
+        supervisor.stop_background_job(_JID, roster_json=roster)
+    assert kills == []  # no fallback kill: escalation is the operator's call
+    assert runs == [["/abs/claude", "stop", _JID]]  # and no rm of a job that may still run
+
+
+def test_stop_on_windows_redacts_the_claude_stop_error(tmp_path, monkeypatch):
+    # The StopError text becomes the route's 409 detail, so claude's stderr is redacted first.
+    secret = "token sk-abcdefghijklmnopqrstuv and id cse_01G7Z3qpge1vjDv3dkqeKrue"
+    roster, _, _ = _windows_stop_setup(
+        monkeypatch, tmp_path, alive_seq=[True], stop=_FakeProc(returncode=1, stderr=secret)
+    )
+    with pytest.raises(supervisor.StopError) as raised:
+        supervisor.stop_background_job(_JID, roster_json=roster)
+    assert "failed:" in str(raised.value)
+    assert "sk-abcdefghijklmnopqrstuv" not in str(raised.value)
+    assert "cse_01G7Z3qpge1vjDv3dkqeKrue" not in str(raised.value)
+
+
+def test_stop_on_windows_raises_when_the_worker_outlives_claude_stop(tmp_path, monkeypatch):
+    roster, kills, runs = _windows_stop_setup(
+        monkeypatch, tmp_path, alive_seq=[True, True, True], stop=_FakeProc(stdout="stopped")
+    )
+    with pytest.raises(supervisor.StopError, match="did not exit within 0s of `claude stop`"):
+        supervisor.stop_background_job(_JID, roster_json=roster, settle_timeout=0)
+    assert kills == []
+    assert runs == [["/abs/claude", "stop", _JID]]
 
 
 def test_stop_job_absent_from_roster_just_rm(tmp_path, monkeypatch):
@@ -2565,6 +2679,7 @@ def test_live_worker_with_a_stale_done_state_is_live(tmp_path: Path, monkeypatch
     _write_job(jobs, "bd1cea2f", _state(state="done"))
     roster = _roster(tmp_path, {"bd1cea2f": {"pid": 4242, "procStart": "770579"}})
     _fake_worker(monkeypatch, ticks=770579, create_time=1_007_705.79, btime=1_000_000.0)
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")  # the tick path; Windows: FILETIME
     [job] = supervisor.list_background_jobs(jobs, roster)
     assert (job.worker_alive, job.worker_checked, job.live) == (True, True, True)
 

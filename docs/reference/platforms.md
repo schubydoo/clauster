@@ -28,8 +28,9 @@ Bracketed numbers point at the [notes](#notes) below.
 
 ## Notes
 
-1. Windows spawns the bridge with `CREATE_NEW_PROCESS_GROUP` and stops it via
-   `CTRL_BREAK_EVENT`; POSIX uses `start_new_session` + `SIGINT`.
+1. Windows spawns the bridge with `CREATE_NEW_PROCESS_GROUP` and stops a
+   Server Mode bridge via `CTRL_BREAK_EVENT` (an Interactive Session stops
+   through its keeper, see note 3); POSIX uses `start_new_session` + `SIGINT`.
 2. POSIX uses `pty.openpty` + `termios`; Windows drives a **ConPTY** keeper
    via **pywinpty**
    ([#903](https://github.com/schubydoo/clauster/pull/903)), which needs the
@@ -41,11 +42,18 @@ Bracketed numbers point at the [notes](#notes) below.
    intentionally not bundled there, and `deps install` side-loads it instead
    ([#904](https://github.com/schubydoo/clauster/issues/904); see
    [`clauster deps`](cli.md#clauster-deps-inspect-and-manage-optional-extras)).
-3. **Stopping** an Interactive Session on Windows is a hard kill: the bridge
-   lives in the keeper's *separate* ConPTY console, so the graceful
-   `CTRL_BREAK` can't reach it — the local process is reaped, but the cloud
-   session isn't deregistered (it re-registers on the next launch).
-   Linux/macOS get the orderly double-`SIGINT`.
+3. **Stopping** an Interactive Session on Windows goes through the keeper.
+   The bridge lives in the keeper's separate ConPTY console, so a
+   `CTRL_BREAK` from Clauster cannot reach it. Clauster writes a stop request
+   file next to the keeper's sidecar, and the keeper types Ctrl-C twice into
+   the bridge console. `claude` then runs the same orderly shutdown as on
+   Linux/macOS, which get the double-`SIGINT`. If the bridge does not exit in
+   time, or the request file cannot be written, Clauster force-kills it, and
+   the cloud session can then stay registered until the next launch.
+   A background (`claude --bg`) job on Windows stops with `claude stop`, which
+   runs `claude`'s orderly shutdown there. The stop still reports
+   `settled: false`, because Clauster has not confirmed the cloud
+   deregistration on Windows: check `claude agents` afterward.
 4. Windows dials claustrum's named pipe (discovered via `rpc.pipe`) rather
    than the `AF_UNIX` socket, and clauster spawns the daemon with
    `-listen-pipe` plus a `-token-file` handoff (a numeric token fd isn't
