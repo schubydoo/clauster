@@ -66,6 +66,7 @@ import logging
 import subprocess
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import inspector, procutil, task_limits
@@ -84,6 +85,21 @@ from .record_facade import RecordFacade
 from .runner_state import RunnerState
 
 _log = logging.getLogger("clauster.poll_loop")
+
+#: One task-limit alert per bridge in this many seconds; refusals in between only update
+#: the card (TASK-589).
+TASK_LIMIT_ALERT_WINDOW = 600.0
+# The clock of the alert window. A seam of its own, because asyncio reads `time.monotonic`.
+_clock = time.monotonic
+
+
+@dataclass
+class _LimitAlert:
+    """The refusals that the scope of one bridge process counted while it ran."""
+
+    pid: int
+    refused: int = 0
+    alerted_at: float | None = None
 
 
 class PollLoop:
@@ -132,6 +148,8 @@ class PollLoop:
         self._record = record
         # Last refused-fork counters of each live bridge, the baseline for a crash reason.
         self._task_counts: dict[str, task_limits.TaskEventCount] = {}
+        # The refusals of each live scoped bridge and when it last alerted (TASK-589).
+        self._limit_alerts: dict[str, _LimitAlert] = {}
         # Set once this process runs a side-effecting poll (see `reports_crashes`).
         self._reports_crashes = False
         self._sample_one_bridge = sample_one_bridge
@@ -257,6 +275,42 @@ class PollLoop:
         instance.task_limit_note = note
         self._record._emit_lifecycle("crash", instance)
 
+    def _track_task_limit(
+        self,
+        instance: RemoteControlInstance,
+        pid: int,
+        before: task_limits.TaskEventCount | None,
+        now: task_limits.TaskEventCount | None,
+    ) -> None:
+        """Show refusals of a running bridge's limit on its card, and alert once per window.
+
+        ``before`` and ``now`` are the counters of the previous and of this tick. A new pid
+        is a new process, so its card starts clean, and its alert window starts again. Only a
+        RUNNING row alerts, so a refusal while the bridge starts is not counted. Off Linux, or
+        for a bridge without its own scope, :func:`task_limits.running_refusals` finds nothing
+        and nothing fires.
+        """
+        iid = instance.instance_id
+        alert = self._limit_alerts.get(iid)
+        if alert is not None and alert.pid != pid:
+            del self._limit_alerts[iid]
+            alert = None
+            instance.task_limit_alert = None
+        if before is None or now is None or instance.status is not InstanceStatus.RUNNING:
+            return
+        refused = task_limits.running_refusals(before, now)
+        if refused <= 0:
+            return
+        if alert is None:
+            alert = self._limit_alerts[iid] = _LimitAlert(pid)
+        alert.refused += refused
+        instance.task_limit_alert = task_limits.running_note(alert.refused)
+        moment = _clock()
+        if alert.alerted_at is not None and moment - alert.alerted_at < TASK_LIMIT_ALERT_WINDOW:
+            return
+        alert.alerted_at = moment
+        self._record._emit_lifecycle("task-limit", instance)
+
     async def _link_orphans(self, sessions: list[WorkingSession]) -> None:
         """Mark each session that outlived its crashed standard bridge as ORPHANED (TASK-562).
 
@@ -346,6 +400,8 @@ class PollLoop:
         to_rotate: list[RemoteControlInstance] = []
         for gone in self._task_counts.keys() - self._registry._instances.keys():
             del self._task_counts[gone]
+        for gone in self._limit_alerts.keys() - self._registry._instances.keys():
+            del self._limit_alerts[gone]
         for instance in list(self._registry._instances.values()):
             pid = instance.bridge_pid
             # A pty keeper self-exits with its bridge, and Clauster's direct child (the
@@ -418,13 +474,16 @@ class PollLoop:
                 await asyncio.to_thread(procutil.running_claude_version, pid) if alive else None
             )
             if side_effects and alive:
-                # The baseline for the crash reason below. Taken on every live tick, because
-                # a limit can be hit and the bridge can die between two ticks.
+                # The baseline for the crash reason below and for the running alert. Taken on
+                # every live tick, in every status, because a limit can be hit and the bridge
+                # can die between two ticks.
                 count = await asyncio.to_thread(task_limits.snapshot, pid)
+                before = self._task_counts.get(instance.instance_id)
                 if count is None:
                     self._task_counts.pop(instance.instance_id, None)
                 else:
                     self._task_counts[instance.instance_id] = count
+                self._track_task_limit(instance, pid, before, count)
             prev_status = instance.status
             # A STARTING row with a live startup watch belongs to that watch (TASK-545). A
             # pty keeper can write its sidecar error and exit before the next watch tick, and

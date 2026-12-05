@@ -104,7 +104,7 @@ row in the table above.
 | `permission_mode` | `default` \| `plan` \| `acceptEdits` \| `auto` \| `dontAsk` \| `bypassPermissions` \| `inherit` | `default` | Default permission mode for new bridges, for background runs that name no mode, and for background resumes. `inherit` is a Clauster sentinel, not a claude mode: it passes **no** `--permission-mode` flag, so the session starts in whatever mode it would pick on its own. With no flag passed, a `permissions.defaultMode: bypassPermissions` in user or managed settings takes effect, so `inherit` is gated like `bypassPermissions`: a project accepts it only with `allow_bypass_permissions: true`, and refuses it with a 403 otherwise. |
 | `verbose` | bool | `false` | Pass `--verbose` to spawned standard `claude remote-control` bridges for detailed connection/session logs — every spawn mode (same-dir/worktree/session). The pty (flag-form) bridge is never passed --verbose. Off by default. |
 | `allow_force_restart` | bool | `false` | Show a **Force restart** button on standard bridge cards. Force restart stops the bridge, **archives its cloud environment** (`env_…`), deletes its bridge pointer, and starts it again with `--no-create-session-in-dir`: a new environment and no session until you open one. Every session in the old environment ends and its claude.ai link stops working. Plain Restart, Resume and the pty (Interactive Session) bridge are unchanged. Off by default. |
-| `bridge_task_limit` | int \| null | `null` | Start each bridge in its own systemd user scope with this task limit (`TasksMax`; threads count). One runaway project then cannot use up the service limit for the others. For example `30000`, which no heavy workload has confirmed yet. Off by default. **Caveats:** needs Linux, systemd and `loginctl enable-linger`; without them bridges start with no limit and `clauster doctor` warns. A standard bridge shares one limit across its sessions, and a bridge at its limit can still fail or die. Scoped bridges leave the service cgroup, so the unit's resource limits no longer apply to them. Accepts 128 to 4194304. Applies at the next bridge start. Set it in the config file: the dashboard config editor cannot change it. |
+| `bridge_task_limit` | int \| null | `null` | Start each bridge in its own systemd user scope with this task limit (`TasksMax`; threads count). One runaway project then cannot use up the service limit for the others. For example `30000`, which no heavy workload has confirmed yet. Off by default. **Caveats:** needs Linux, systemd and `loginctl enable-linger`; without them bridges start with no limit and `clauster doctor` warns. A standard bridge shares one limit across its sessions, and a bridge at its limit can still fail or die. When the limit refuses forks of a running bridge, its card shows it, and `notifications.notify_on_task_limit` and the `task-limit` webhook event alert at most once per bridge process in 10 minutes (both off by default). Scoped bridges leave the service cgroup, so the unit's resource limits no longer apply to them. Accepts 128 to 4194304. Applies at the next bridge start. Set it in the config file: the dashboard config editor cannot change it. |
 | `session_name_prefix` | str \| null | `null` | Optional prefix for auto-generated Remote Control session names (maps to `claude remote-control --remote-control-session-name-prefix`); applies to the standard multi-session bridge only. Unset → claude's default (the hostname). |
 | `capacity` | int | `32` | Max concurrent sessions a single standard bridge runs in `same-dir`/`worktree` spawn mode (≥1); passed to `claude remote-control --capacity`. Ignored for `session` spawn mode and the pty bridge (both single-session). |
 | `max_bridges` | int \| null | `null` | Best-effort clauster cap on concurrent remote-control bridges (standard/pty; ≥1) — NOT hosted/bg-agent sessions. EVERY live bridge counts, including further bridges of the project being started: one project can hold a standard bridge and several interactive sessions at once, and all of them count. A bridge spawn over the cap is refused (409); cross-project concurrent spawns may transiently overshoot by a few. Unset → no limit. Distinct from `capacity` (per-bridge sessions). |
@@ -467,6 +467,7 @@ sends nothing — a notification failure never affects a bridge's lifecycle.
 | `notify_on_permission` | bool | `false` | Notify when a hosted session parks a tool-permission prompt — the 'come look' signal. |
 | `notify_on_session_end` | bool | `false` | Notify when a session ends (a single-shot session bridge exits after its session completes). |
 | `notify_on_reconnect_failed` | bool | `false` | Notify when a resume/reconnect attempt fails to bring a bridge back up. |
+| `notify_on_task_limit` | bool | `false` | Notify when the task limit of a running bridge refuses a new process or thread (`instance_defaults.bridge_task_limit`). At most one notification per bridge process in 10 minutes. Outbound only. |
 <!-- END GEN: notifications -->
 
 ```yaml
@@ -516,6 +517,7 @@ webhooks:
     bg-settled: true
     permission-needed: true
     clone-done: true
+    task-limit: true
 ```
 
 The `events` map (filtered from the generated table because it's a dict) selects
@@ -525,8 +527,10 @@ you disable one with e.g. `crash: false`). The three **extended** keys —
 `bg-settled` (a `claude --bg` job settled), `permission-needed` (a hosted session
 parked a tool-permission prompt), `clone-done` (a clone finished) — default to
 **disabled** when absent: you opt in to each, so a sensitive "come look" signal
-never starts egressing on upgrade alone. An unsupported key is rejected at startup
-rather than silently ignored.
+never starts egressing on upgrade alone. `task-limit` (the task limit of a running
+bridge refused a process or thread start, see `instance_defaults.bridge_task_limit`)
+is also **disabled** when absent and sends the bridge-event body. An unsupported key
+is rejected at startup rather than silently ignored.
 
 Each bridge-event POST body is `{"event": "<name>", "project": ..., "label": ...,
 "status": ..., "resume_mode": ..., "spawn_mode": ..., "session_ref": ...}`.

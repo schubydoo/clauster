@@ -282,10 +282,12 @@ def test_advanced_get_exposes_list_and_map_specs(write_config, tmp_path):
         "bg-settled",
         "permission-needed",
         "clone-done",
+        "task-limit",
     ]
     # The extended #432 events default OFF; the bridge four default ON.
     defaults = {mk["key"]: mk["default"] for mk in events["map_keys"]}
     assert defaults["crash"] is True and defaults["permission-needed"] is False
+    assert defaults["task-limit"] is False
     # The default (default_factory) clone schemes surface as an actual list value.
     assert body["fields"]["clone.allowed_schemes"] == ["https", "ssh"]
 

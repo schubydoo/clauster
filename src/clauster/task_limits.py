@@ -1,4 +1,4 @@
-"""Read cgroup task-limit counters for ``clauster doctor`` and the crashed-bridge reason.
+"""Read cgroup task-limit counters for ``clauster doctor``, the crash reason and the alert.
 
 The kernel counts every fork that a cgroup's ``pids.max`` refuses, in the ``max`` line of
 ``pids.events``. That counter is the only record of a short burst, because the task count is
@@ -119,6 +119,31 @@ def crash_note(base: TaskEventCount) -> str | None:
     return (
         f"A task limit refused {refused} new process or thread "
         f"start{'' if refused == 1 else 's'} {ending}"
+    )
+
+
+def running_refusals(before: TaskEventCount, now: TaskEventCount) -> int:
+    """Return the forks that the scope of a running bridge refused between two snapshots.
+
+    Only a bridge in its own scope under the bridge slice counts. An unscoped bridge shares
+    the service cgroup with Clauster and every other unscoped bridge, so a rise there does
+    not belong to this bridge. A different pid or cgroup is another process, so it gives 0.
+    """
+    if (
+        before.pid != now.pid
+        or before.cgroup != now.cgroup
+        or now.cgroup.parent.name != bridge_scope.BRIDGE_SLICE
+    ):
+        return 0
+    return max(now.own - before.own, 0)
+
+
+def running_note(refused: int) -> str:
+    """Return the card text for ``refused`` forks that a limit refused while the bridge ran."""
+    return (
+        f"A task limit refused {refused} new process or thread "
+        f"start{'' if refused == 1 else 's'} while this bridge was running. "
+        "The bridge or its sessions can fail."
     )
 
 

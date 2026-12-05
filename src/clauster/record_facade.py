@@ -150,6 +150,12 @@ class RecordFacade:
                 f"clauster: reconnect failed — {instance.label}",
                 f"Resuming the bridge for project {proj} failed — mode {mode}.",
             ),
+            "task-limit": (
+                f"clauster: task limit hit — {instance.label}",
+                f"The task limit of the bridge for project {proj} refused new processes "
+                f"— mode {mode}."
+                + (f" {instance.task_limit_alert}" if instance.task_limit_alert else ""),
+            ),
         }
         return bodies.get(
             event,
@@ -199,10 +205,12 @@ class RecordFacade:
     def _emit_lifecycle(self, event: str, instance: RemoteControlInstance) -> None:
         """Single chokepoint for a lifecycle transition: history + webhook + notification.
 
-        ``event`` is one of ``spawn`` / ``ready`` / ``stop`` / ``crash``. All three sinks
-        are best-effort and off the loop, so none can affect the bridge lifecycle: the
-        history append is fail-closed (a lost row is logged, never raised), the webhook is
-        fail-open (a broken endpoint is swallowed), and the notification is fire-and-forget.
+        ``event`` is one of ``spawn`` / ``ready`` / ``stop`` / ``crash`` / ``task-limit``.
+        ``task-limit`` has no history kind, so it sends only the webhook and the
+        notification (TASK-589). All three sinks are best-effort and off the loop, so none
+        can affect the bridge lifecycle: the history append is fail-closed (a lost row is
+        logged, never raised), the webhook is fail-open (a broken endpoint is swallowed),
+        and the notification is fire-and-forget.
 
         Notifications use a finer-grained event taxonomy than webhooks (#541): a ``stop``
         for a single-shot ``session`` bridge that wasn't ended via the Stop button is a
@@ -339,7 +347,8 @@ class RecordFacade:
     def _emit_webhook(self, event: str, instance: RemoteControlInstance) -> None:
         """Fire a best-effort lifecycle webhook (fire-and-forget, fail-open, #371).
 
-        ``event`` is one of ``spawn`` / ``ready`` / ``stop`` / ``crash``. No-op unless
+        ``event`` is one of ``spawn`` / ``ready`` / ``stop`` / ``crash`` / ``task-limit``.
+        No-op unless
         webhooks are active and this event is enabled. Must be called on the event loop
         (it schedules a task); the POST itself never blocks or raises — a slow or broken
         endpoint can't affect the bridge lifecycle.

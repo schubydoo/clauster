@@ -254,3 +254,12 @@ can branch on the body without parsing `event`.
 
   `status` is `done` or `error`. The clone **URL is never sent** (it can carry
   credentials); on a failure, `error` is the redacted failure detail.
+
+### Task-limit event (`task-limit`)
+
+Clauster sends `task-limit` when the task limit of a running bridge refuses a process or
+thread start (`instance_defaults.bridge_task_limit`). It sends at most one per bridge process in
+10 minutes. The event **defaults to disabled**. The body has the bridge-event shape above,
+with `"event": "task-limit"` and no `event_type`. See
+[Operations → Contain one project's task use](operations.md#contain-one-projects-task-use)
+for when it fires.

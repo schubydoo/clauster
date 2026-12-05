@@ -2015,6 +2015,15 @@ def test_dashboard_live_bridge_row_shows_the_running_claude_version(write_config
     assert page.count('data-test="bridge-claude-version"') == 1
 
 
+def test_dashboard_live_bridge_row_shows_the_task_limit_alert(write_config):
+    """A running bridge card shows refusals of its task limit (TASK-589), live rows only."""
+    page = _client(write_config).get("/").text
+    assert page.count('data-test="bridge-task-limit-alert"') == 1
+    assert 'x-text="taskLimitAlertOf(i.rk)"' in page
+    assert 'x-show="taskLimitAlertOf(i.rk)"' in page
+    assert "(this.rowOf(key) || {}).task_limit_alert || null" in page
+
+
 def test_dashboard_never_keys_bridge_rows_by_project(write_config):
     """No SERVER row may be keyed by project name (#1143).
 

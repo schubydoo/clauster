@@ -44,7 +44,7 @@ Key modules under `src/clauster/`:
 | `metrics.py` | Per-bridge resource sampling (CPU / memory / disk), split per live session by process subtree. |
 | `usage.py` | Token + approximate-cost rollup from session transcripts. |
 | `notify.py` | Outbound lifecycle notifications via Apprise (optional `notify` extra). |
-| `webhooks.py` | Outbound HTTP lifecycle webhooks (opt-in extension seam) — POST on spawn/ready/stop/crash plus bg-settled/permission-needed/clone-done, fail-open, with an opt-in SSRF deny-list. |
+| `webhooks.py` | Outbound HTTP lifecycle webhooks (opt-in extension seam) — POST on spawn/ready/stop/crash plus bg-settled/permission-needed/clone-done/task-limit, fail-open, with an opt-in SSRF deny-list. |
 | `prometheus.py` | Text exposition for the opt-in read-only `/metrics` endpoint. |
 | `environments.py` | Server-side bridge-environment listing + reaper logic. |
 | `supervisor.py` | Read / dispatch / stop Claude Code agent-view background sessions (`claude --bg`); backs the background-agents panel + `/api/agents`. |

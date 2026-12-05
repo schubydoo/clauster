@@ -94,6 +94,7 @@ EDITABLE_FIELDS: tuple[str, ...] = (
     "notifications.notify_on_permission",
     "notifications.notify_on_session_end",
     "notifications.notify_on_reconnect_failed",
+    "notifications.notify_on_task_limit",
 )
 _EDITABLE = frozenset(EDITABLE_FIELDS)
 
@@ -642,6 +643,7 @@ FIELD_LABELS: dict[str, str] = {
     "notifications.notify_on_permission": "Notify when permission is needed",
     "notifications.notify_on_session_end": "Notify when a session ends",
     "notifications.notify_on_reconnect_failed": "Notify when reconnect fails",
+    "notifications.notify_on_task_limit": "Notify when a bridge hits its task limit",
     "clone.allowed_schemes": "Allowed clone URL schemes",
     "clone.allowed_private_cidrs": "Allowed private CIDRs",
     "webhooks.events": "Lifecycle events emitted",
@@ -675,7 +677,7 @@ FIELD_PLACEHOLDERS: dict[str, str] = {
 # Fixed-key boolean maps rendered as a checkbox-per-key editor (Slice 4). Maps a dotted path
 # to the ordered event keys the editor offers; a key ABSENT from the stored map takes its
 # per-key default (mirrors WebhooksConfig.event_enabled's absent-key policy — the original
-# bridge four default ON, the #432 extended three default OFF). Order is the documented
+# bridge four default ON, the #432 three and `task-limit` default OFF). Order is the documented
 # taxonomy, not the (unordered) frozenset; the default is DERIVED from the config on-set so
 # this stays single-source with config.py. Only paths listed here render as a checkbox map.
 _WEBHOOK_EVENT_ORDER: tuple[str, ...] = (
@@ -686,6 +688,7 @@ _WEBHOOK_EVENT_ORDER: tuple[str, ...] = (
     "bg-settled",
     "permission-needed",
     "clone-done",
+    "task-limit",
 )
 FIELD_MAP_KEYS: dict[str, tuple[tuple[str, bool], ...]] = {
     "webhooks.events": tuple(
@@ -719,6 +722,7 @@ FIELD_DEPENDS_ANY: dict[str, tuple[str, ...]] = {
     "notifications.notify_on_permission": _NOTIFY_CHANNELS,
     "notifications.notify_on_session_end": _NOTIFY_CHANNELS,
     "notifications.notify_on_reconnect_failed": _NOTIFY_CHANNELS,
+    "notifications.notify_on_task_limit": _NOTIFY_CHANNELS,
 }
 
 # Child -> (master field, the master VALUE that enables the child). Unlike FIELD_DEPENDS

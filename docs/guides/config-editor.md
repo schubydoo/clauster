@@ -59,7 +59,7 @@ Only the **Tier-A allowlist** of day-to-day operational fields appears here:
 | `usage` | `mode`, `currency`, `currency_symbol`, `fx_rate`, `token_total_includes_cache`, `show_cost` |
 | `metrics` | `enabled`, `normalize_cpu`, `show_disk`, `sample_interval_seconds`, `poll_seconds` |
 | `observability` | `prometheus_enabled` |
-| `notifications` | `enabled`, `browser_enabled`, `notify_on_crash`, `notify_on_ready`, `notify_on_stop`, `notify_on_permission`, `notify_on_session_end`, `notify_on_reconnect_failed` |
+| `notifications` | `enabled`, `browser_enabled`, `notify_on_crash`, `notify_on_ready`, `notify_on_stop`, `notify_on_permission`, `notify_on_session_end`, `notify_on_reconnect_failed`, `notify_on_task_limit` |
 <!-- END GEN: editable_fields -->
 
 The allowlist's source of truth is `EDITABLE_FIELDS` in

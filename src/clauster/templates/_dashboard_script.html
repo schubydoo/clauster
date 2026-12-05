@@ -6088,6 +6088,7 @@
         return ["error", "crashed", "interrupted"].includes(this.displayStatus(key)) ? this.detailOf(key) : null;
       },
       taskLimitNoteOf(key) { return (this.rowOf(key) || {}).task_limit_note || null; },
+      taskLimitAlertOf(key) { return (this.rowOf(key) || {}).task_limit_alert || null; },
       // Sessions that outlived this row's bridge (TASK-562). Gated on the row's own status:
       // a Resume changes the row before the next /api/sessions/orphaned read.
       survivingSessions(key) {

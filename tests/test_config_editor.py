@@ -282,6 +282,7 @@ def test_tier_b_list_and_map_specs() -> None:
         "bg-settled",
         "permission-needed",
         "clone-done",
+        "task-limit",
     ]
     assert {mk["key"]: mk["default"] for mk in events["map_keys"]}["crash"] is True
     # The secret / trust lists are never Tier-B (unsafe mask round-trip / trust surface).
@@ -360,6 +361,7 @@ def test_field_specs_exposes_notifications_block_with_depends() -> None:
         "notifications.notify_on_permission",
         "notifications.notify_on_session_end",
         "notifications.notify_on_reconnect_failed",
+        "notifications.notify_on_task_limit",
     ]
     # Both master switches are un-gated; neither depends on the other.
     assert specs["notifications.enabled"]["depends_on"] is None

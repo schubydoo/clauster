@@ -46,6 +46,9 @@ instance_defaults:
   # Own systemd user scope and task limit per bridge. Needs Linux + `loginctl enable-linger`;
   # otherwise bridges start with no limit and `clauster doctor` warns. A bridge at its limit
   # can still fail, and the service unit's resource limits no longer apply to scoped bridges.
+  # A refusal while a bridge runs shows on its card; notify_on_task_limit and the
+  # `task-limit` webhook event alert at most once per bridge process in 10 minutes (both
+  # off by default).
   # bridge_task_limit: 30000   # an example value; no heavy workload has confirmed it
   # session_name_prefix: myteam   # prefix for auto-generated session names (default: hostname)
   # max_bridges: 8           # best-effort cap on remote-control bridges (unset = no limit)
@@ -170,6 +173,7 @@ clone:
 # notifications:
 #   enabled: false
 #   urls: []                 # e.g. ["discord://...", "tgram://..."]
+#   notify_on_task_limit: false   # a running bridge hit instance_defaults.bridge_task_limit
 
 # Outbound HTTP webhooks on lifecycle transitions. Fail-open (timeout-bounded); http/https only.
 # The scalars + `events` are editable from the **Advanced settings** panel in the Configuration
@@ -180,6 +184,7 @@ clone:
 #   events:
 #     spawn: true                # bridge events (absent = ENABLED, the historical default)
 #     permission-needed: false   # extended events (absent = DISABLED — opt in explicitly)
+#     task-limit: false          # a running bridge hit its task limit (absent = DISABLED)
 
 # Claustrum Direct Session live-view channel (EXPERIMENTAL). LOCAL live-view only — Direct Sessions
 # are NOT attachable from claude.ai/code or the mobile app. Full detail: docs/reference/config.md (claustrum section).
