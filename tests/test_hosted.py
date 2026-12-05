@@ -14,6 +14,7 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import psutil
 import pytest
@@ -3416,6 +3417,9 @@ async def test_concurrent_persist_serializes_writes_no_lost_update(fake_claustru
         def load(self) -> dict:
             return {}
 
+        def load_strict(self) -> dict:
+            return {}
+
         def save(self, sessions: dict) -> None:
             # Snapshot the payload, then yield the event loop *inside* the critical
             # section the lock is meant to protect — if the lock were missing, a
@@ -3451,6 +3455,9 @@ async def test_manager_persist_tolerates_write_failure(fake_claustrum, caplog):
     # it degrades to a stale cursor with a logged warning.
     class _BoomStore:
         def load(self):
+            return {}
+
+        def load_strict(self):
             return {}
 
         def save(self, sessions):
@@ -4877,6 +4884,108 @@ async def test_rows_are_complete_only_after_a_restore_that_read_the_store(
             assert mgr.rows_complete is complete, store
             await mgr.aclose()
     assert "hosted-state load failed, degrading to empty" in caplog.text
+
+
+_STOPPED_ROW = {"project": "proj", "label": "hosted:proj", "intentional_stop": True}
+
+
+@pytest.mark.parametrize("db_locked", [True, False], ids=["db-locked", "read-only-fails"])
+async def test_a_failed_startup_load_never_deletes_the_stored_rows(
+    fake_claustrum, tmp_path, db_locked
+):
+    # TASK-624: the restore pass could not read the store, so the registry is empty. The
+    # store's save() deletes every row absent from what it is given, so a later save of
+    # that registry, once the database is writable again, wiped every stored row.
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from clauster.db.persistence import Persistence
+
+    persistence = Persistence(tmp_path)
+    try:
+        store = persistence.hosted_state_store()
+        store.save({"old-a": _STOPPED_ROW, "old-b": _STOPPED_ROW})
+        fake = await fake_claustrum()
+        async with ClaustrumClient(fake.socket_path, fake.token) as client:
+            mgr = HostedManager(store)
+            if db_locked:  # a short lock: every read and write fails, then it lifts
+                fails = mock.patch.object(store, "_sessions", side_effect=SQLAlchemyError("lock"))
+            else:  # only the startup read fails: the restore pass's own save then runs
+                fails = mock.patch.object(store, "load_strict", side_effect=OSError("boom"))
+            with fails:
+                await mgr.reattach_all(client)
+            assert mgr.restored is True and mgr.rows_complete is False
+            await mgr._persist()
+            await mgr.aclose()
+        assert set(store.load()) == {"old-a", "old-b"}
+    finally:
+        persistence.dispose()
+
+
+async def test_a_persist_before_restore_never_reads_a_failed_load_as_no_rows(
+    fake_claustrum, tmp_path
+):
+    # TASK-624, the same shape before any restore pass: the persist read the stored rows
+    # with load(), which degrades a failed read to {}, and the save then deleted them all.
+    store = HostedStateStore(tmp_path)
+    store.save({"old": _STOPPED_ROW})
+    fake = await fake_claustrum()
+    async with ClaustrumClient(fake.socket_path, fake.token) as client:
+        mgr = HostedManager(store)
+        with (
+            mock.patch.object(store, "load", return_value={}),
+            mock.patch.object(store, "load_strict", side_effect=OSError("boom")),
+        ):
+            inst = await _spawn(mgr, client)
+        assert set(store.load()) == {"old"}
+        await mgr._persist()  # the store is readable again
+        assert set(store.load()) == {"old", inst.claustrum_process_id}
+        await mgr.aclose()
+
+
+async def test_a_new_session_after_a_failed_startup_load_is_saved_with_the_stored_rows(
+    fake_claustrum, tmp_path, caplog
+):
+    # TASK-624: after a failed startup load, a new session's row is saved beside the
+    # stored rows, never instead of them. While the store stays unreadable the save is
+    # skipped with a warning, and the next persist saves both. A later restore that
+    # reads the store lists every row again and saves normally.
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from clauster.db.persistence import Persistence
+
+    persistence = Persistence(tmp_path)
+    try:
+        store = persistence.hosted_state_store()
+        store.save({"old": _STOPPED_ROW})
+        fake = await fake_claustrum()
+        async with ClaustrumClient(fake.socket_path, fake.token) as client:
+            mgr = HostedManager(store)
+            with mock.patch.object(store, "_sessions", side_effect=SQLAlchemyError("lock")):
+                with caplog.at_level("WARNING", logger="clauster.hosted"):
+                    await mgr.reattach_all(client)
+                    inst = await _spawn(mgr, client)  # the store is still unreadable
+            new = inst.claustrum_process_id
+            assert "save skipped to keep them" in caplog.text
+            assert set(store.load()) == {"old"}  # not saved yet, and nothing deleted
+            await mgr._persist()  # the lock lifted: the next persist saves both
+            assert set(store.load()) == {"old", new}
+            await fake.emit_exit(new, 0)
+            await wait_until(lambda: mgr.session(new).status == "stopped")
+            await mgr.forget(new, connect=None)
+            assert set(store.load()) == {"old"}  # forget still prunes our own row
+            await mgr.aclose()
+            assert set(store.load()) == {"old"}
+
+            # A restore that reads the store lists every row, so the registry is the
+            # whole truth again and a forget prunes a stored row.
+            mgr2 = HostedManager(store)
+            await mgr2.reattach_all(client)
+            assert mgr2.rows_complete is True
+            await mgr2.forget("old", connect=None)
+            assert store.load() == {}
+            await mgr2.aclose()
+    finally:
+        persistence.dispose()
 
 
 async def test_on_connected_restores_first_then_rebinds(fake_claustrum, monkeypatch):
