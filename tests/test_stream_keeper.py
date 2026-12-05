@@ -5,6 +5,7 @@ POSIX only, like the keeper: Windows keeps the claustrum daemon for 1.7.
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import stat
@@ -13,6 +14,7 @@ import sys
 import textwrap
 import threading
 import time
+import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -24,12 +26,13 @@ from clauster import bridge_launch, frozen_bundle, procutil, stream_keeper
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="stream keeper is POSIX-only")
 
 # A fake hosted agent: one command per stdin line. `exit N` exits with N, `err T` writes T
-# to stderr, `big N` writes a line of N bytes, `child` starts a process that holds stdout
-# open, and anything else is echoed as a JSON line. End of file on stdin exits with 9, so a
+# to stderr, `big N` writes a line of N bytes, `env NAME` and `cwd` report those, `closeout`
+# closes stdout, `child` starts a process that holds stdout open, and anything else is
+# echoed as a JSON line. End of file on stdin exits with 9, so a
 # test can tell a stdin EOF from an `exit`.
 _FAKE_AGENT = textwrap.dedent(
     """
-    import json, subprocess, sys
+    import json, os, subprocess, sys
     for raw in sys.stdin.buffer:
         line = raw.decode().rstrip("\\n")
         cmd, _, arg = line.partition(" ")
@@ -42,6 +45,19 @@ _FAKE_AGENT = textwrap.dedent(
         if cmd == "big":
             sys.stdout.write("x" * int(arg) + "\\n")
             sys.stdout.flush()
+            continue
+        if cmd == "env":
+            sys.stdout.write(json.dumps({"env": os.environ.get(arg)}) + "\\n")
+            sys.stdout.flush()
+            continue
+        if cmd == "cwd":
+            sys.stdout.write(json.dumps({"cwd": os.getcwd()}) + "\\n")
+            sys.stdout.flush()
+            continue
+        if cmd == "closeout":
+            sys.stdout.flush()
+            os.close(1)
+            sys.stdout = open(os.devnull, "w")
             continue
         if cmd == "child":
             child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -70,11 +86,13 @@ def agent_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def keep_sighup() -> Iterator[None]:
-    """Restore SIGHUP after an in-process keeper run set it to ignored."""
-    previous = signal.getsignal(signal.SIGHUP)
+def keep_signals() -> Iterator[None]:
+    """Restore the signal handlers an in-process keeper run replaced."""
+    signums = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+    previous = {signum: signal.getsignal(signum) for signum in signums}
     yield
-    signal.signal(signal.SIGHUP, previous)
+    for signum, handler in previous.items():
+        signal.signal(signum, handler)
 
 
 def _wait_for(predicate: Callable[[], object], timeout: float = 20.0) -> object:
@@ -215,6 +233,88 @@ def test_an_old_segment_that_cannot_be_deleted_stays_in_the_run(agent_dir, monke
     assert _stream(agent_dir) == b"aaaa\n" * 4
 
 
+def _assert_one_run(agent_dir: Path) -> None:
+    """The kept segments are contiguous: each starts where the one before it ends."""
+    segments = stream_keeper.log_segments(agent_dir)
+    for (base, path), (next_base, _) in zip(segments, segments[1:], strict=False):
+        assert base + path.stat().st_size == next_base
+
+
+def test_a_delete_that_fails_once_never_leaves_a_hole(agent_dir, monkeypatch, capsys):
+    real_unlink = os.unlink
+    calls = {"n": 0}
+
+    def fail_once(path):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError(13, "denied")
+        real_unlink(path)
+
+    monkeypatch.setattr(stream_keeper.os, "unlink", fail_once)
+    log = stream_keeper._SegmentLog(agent_dir, limit=4)
+    log.append(b"aaaa\n" * 3)  # segments 0, 5, 10: deleting 0 fails
+    assert [base for base, _ in stream_keeper.log_segments(agent_dir)] == [0, 5, 10]
+    _assert_one_run(agent_dir)
+    log.append(b"aaaa\n")  # segment 15: now 0 and then 5 go, oldest first
+    log.close()
+    assert [base for base, _ in stream_keeper.log_segments(agent_dir)] == [10, 15]
+    _assert_one_run(agent_dir)
+    assert capsys.readouterr().err.count("could not delete") == 1
+
+
+def test_a_partial_write_still_counts_in_the_end_offset(agent_dir, monkeypatch):
+    monkeypatch.setattr(stream_keeper, "_WRITE_RETRY_INTERVAL", 0)
+    monkeypatch.setattr(stream_keeper, "_WRITE_RETRY_LIMIT", 0)
+    log = stream_keeper._SegmentLog(agent_dir, limit=100)
+    real_write = os.write
+    calls = {"n": 0}
+
+    def short_then_fail(fd, data):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return real_write(fd, bytes(data[:3]))
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(stream_keeper.os, "write", short_then_fail)
+    with pytest.raises(OSError):
+        log.append(b"abcdefgh\n")
+    monkeypatch.undo()
+    log.close()
+    assert log.end_offset == len(_stream(agent_dir)) == 3
+
+
+def test_a_segment_that_cannot_be_closed_is_reported(agent_dir, monkeypatch, capsys):
+    log = stream_keeper._SegmentLog(agent_dir, limit=4)
+    log.append(b"aaaa\n")
+    real_close = os.close
+
+    def close_with_error(fd):
+        real_close(fd)  # a close that reports an error still releases the fd
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(stream_keeper.os, "close", close_with_error)
+    log.append(b"bbbb\n")  # the rotation closes segment 0
+    monkeypatch.undo()
+    log.close()
+    assert "could not close a stdout segment" in capsys.readouterr().err
+    assert [base for base, _ in stream_keeper.log_segments(agent_dir)] == [0, 5]
+
+
+def test_read_rest_takes_what_the_pipe_holds_without_waiting(agent_dir):
+    log = stream_keeper._SegmentLog(agent_dir, limit=1024)
+    read_fd, write_fd = os.pipe()
+    try:
+        os.write(write_fd, b"left over\n")
+        stream_keeper._read_rest(read_fd, log)  # the write end is still open: no wait
+        os.write(write_fd, b"more\n")
+        os.close(write_fd)
+        stream_keeper._read_rest(read_fd, log)  # end of file
+    finally:
+        os.close(read_fd)
+        log.close()
+    assert _stream(agent_dir) == b"left over\nmore\n"
+
+
 def test_an_old_segment_already_gone_is_not_a_fault(agent_dir, capsys):
     log = stream_keeper._SegmentLog(agent_dir, limit=4)
     (agent_dir / stream_keeper.segment_name(0)).unlink()
@@ -246,10 +346,12 @@ def test_a_failed_write_is_retried_from_the_first_unwritten_byte(tmp_path, monke
     path = tmp_path / "out"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
     monkeypatch.setattr(stream_keeper.os, "write", flaky)
-    stream_keeper._write_all(fd, b"abcdefgh")
+    counted: list[int] = []
+    stream_keeper._write_all(fd, b"abcdefgh", on_written=counted.append)
     monkeypatch.undo()
     os.close(fd)
     assert path.read_bytes() == b"abcdefgh"
+    assert counted == [3, 5]
     assert capsys.readouterr().err.count("retrying") == 1
 
 
@@ -258,7 +360,7 @@ def test_a_write_that_keeps_failing_gives_up(tmp_path, monkeypatch):
     monkeypatch.setattr(stream_keeper, "_WRITE_RETRY_LIMIT", 0)
     monkeypatch.setattr(stream_keeper.os, "write", _raise(OSError(28, "No space")))
     with pytest.raises(OSError, match="No space"):
-        stream_keeper._write_all(99, b"x")
+        stream_keeper._write_all(99, b"x", on_written=lambda _n: None)
 
 
 def test_segment_size_follows_the_bridge_stderr_log_cap(monkeypatch):
@@ -360,13 +462,21 @@ def test_a_fifo_whose_write_end_cannot_open_closes_its_read_end(tmp_path, monkey
     monkeypatch.undo()
     with pytest.raises(OSError):
         os.fstat(opened[0])  # closed
+    assert not (tmp_path / "stdin").exists()  # no FIFO left for a writer to wait on
+
+
+def test_a_fifo_that_cannot_be_opened_is_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(stream_keeper.os, "chmod", _raise(OSError(1, "not permitted")))
+    with pytest.raises(OSError, match="not permitted"):
+        stream_keeper._open_stdin_fifo(tmp_path / "stdin")
+    assert not (tmp_path / "stdin").exists()
 
 
 # ----- a full in-process run --------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("keep_sighup")
-def test_keeper_runs_the_agent_and_records_its_exit(agent_dir, agent_argv, tmp_path):
+@pytest.mark.usefixtures("keep_signals")
+def test_keeper_runs_the_agent_and_records_its_exit(agent_dir, agent_argv, tmp_path, monkeypatch):
     seen: dict[str, object] = {}
 
     def drive() -> None:
@@ -379,15 +489,17 @@ def test_keeper_runs_the_agent_and_records_its_exit(agent_dir, agent_argv, tmp_p
         _wait_for(lambda: b'"hello"' in _stream(agent_dir))
         # The first writer closed. The keeper's spare write end keeps the agent from
         # reading end of file, so a second writer still reaches it.
-        _send(agent_dir, "again")
-        _wait_for(lambda: b'"again"' in _stream(agent_dir))
+        _send(agent_dir, "again", "env CLAUSTER_SESSION_SECRET", "cwd")
+        _wait_for(lambda: b'"cwd"' in _stream(agent_dir))
         _send(agent_dir, "exit 3")
 
+    monkeypatch.setenv("CLAUSTER_SESSION_SECRET", "not-for-the-agent")
     rc = _run_in_process(agent_dir, agent_argv, drive, cwd=str(tmp_path))
     assert rc == 3
     assert seen == {"agent_session": True, "fifo": 0o600}
     stream = _stream(agent_dir)
-    assert stream == b'{"echo": "hello"}\n{"echo": "again"}\n'
+    cwd_line = json.dumps({"cwd": str(tmp_path)}).encode()
+    assert stream == (b'{"echo": "hello"}\n{"echo": "again"}\n{"env": null}\n' + cwd_line + b"\n")
     info = stream_keeper.read_sidecar(agent_dir)
     assert info["state"] == "exited"
     assert info["exit_code"] == 3
@@ -407,7 +519,7 @@ def test_keeper_runs_the_agent_and_records_its_exit(agent_dir, agent_argv, tmp_p
         assert stat.S_IMODE(path.stat().st_mode) == 0o600, path.name
 
 
-@pytest.mark.usefixtures("keep_sighup")
+@pytest.mark.usefixtures("keep_signals")
 def test_keeper_caps_stderr_and_rotates_stdout(agent_dir, agent_argv, monkeypatch):
     monkeypatch.setattr(bridge_launch, "STDERR_LOG_MAX_BYTES", 4096)
     monkeypatch.setattr(bridge_launch, "STDERR_LOG_KEEP_HEAD_BYTES", 512)
@@ -434,7 +546,7 @@ def test_keeper_caps_stderr_and_rotates_stdout(agent_dir, agent_argv, monkeypatc
     assert stderr_path.stat().st_size < 2048
 
 
-@pytest.mark.usefixtures("keep_sighup")
+@pytest.mark.usefixtures("keep_signals")
 def test_a_stderr_trim_fault_is_reported_once(agent_dir, agent_argv, monkeypatch, capsys):
     monkeypatch.setattr(stream_keeper, "_STDERR_TRIM_INTERVAL", 0)
     monkeypatch.setattr(bridge_launch, "trim_capture_log", _raise(OSError(5, "I/O error")))
@@ -447,7 +559,7 @@ def test_a_stderr_trim_fault_is_reported_once(agent_dir, agent_argv, monkeypatch
     assert capsys.readouterr().err.count("could not cap stderr.log") == 1
 
 
-@pytest.mark.usefixtures("keep_sighup")
+@pytest.mark.usefixtures("keep_signals")
 def test_keeper_refreshes_the_frozen_bundle(agent_dir, agent_argv, monkeypatch, tmp_path):
     bundle = tmp_path / "_MEI1"
     bundle.mkdir()
@@ -463,7 +575,7 @@ def test_keeper_refreshes_the_frozen_bundle(agent_dir, agent_argv, monkeypatch, 
     assert _run_in_process(agent_dir, agent_argv, drive) == 0
 
 
-@pytest.mark.usefixtures("keep_sighup")
+@pytest.mark.usefixtures("keep_signals")
 def test_keeper_exits_after_the_agent_although_a_child_holds_stdout(
     agent_dir, agent_argv, monkeypatch, tmp_path
 ):
@@ -483,7 +595,7 @@ def test_keeper_exits_after_the_agent_although_a_child_holds_stdout(
             os.kill(int(child_pid_file.read_text()), signal.SIGKILL)
 
 
-@pytest.mark.usefixtures("keep_sighup")
+@pytest.mark.usefixtures("keep_signals")
 def test_an_output_log_fault_stops_the_agent_and_is_recorded(
     agent_dir, agent_argv, monkeypatch, capsys
 ):
@@ -508,13 +620,125 @@ def test_stop_agent_falls_back_to_the_pid_when_the_group_is_gone(monkeypatch):
 
     class _Proc:
         pid = 2_147_483_646
+        returncode: int | None = None
 
         def kill(self) -> None:
             killed.append("kill")
 
     monkeypatch.setattr(stream_keeper.os, "killpg", _raise(ProcessLookupError()))
-    stream_keeper._stop_agent(_Proc())  # type: ignore[arg-type]
+    proc = _Proc()
+    stream_keeper._stop_agent(proc)  # type: ignore[arg-type]
     assert killed == ["kill"]
+    # A reaped agent's pid can name another process: it is never signalled.
+    monkeypatch.setattr(stream_keeper.os, "killpg", _raise(AssertionError("signalled")))
+    proc.returncode = 0
+    stream_keeper._stop_agent(proc)  # type: ignore[arg-type]
+    assert killed == ["kill"]
+
+
+def test_the_signal_forwarder_never_signals_a_reaped_agent(monkeypatch):
+    sent: list[tuple[int, int]] = []
+    monkeypatch.setattr(stream_keeper.os, "killpg", lambda pid, sig: sent.append((pid, sig)))
+    proc = types.SimpleNamespace(pid=4321, returncode=None)
+    forward = stream_keeper._signal_forwarder(proc)  # type: ignore[arg-type]
+    forward(signal.SIGTERM, None)
+    proc.returncode = -15
+    forward(signal.SIGTERM, None)
+    assert sent == [(4321, signal.SIGTERM)]
+
+
+def test_read_rest_stops_after_its_read_limit(agent_dir, monkeypatch):
+    monkeypatch.setattr(stream_keeper, "_FINAL_READS", 1)
+    monkeypatch.setattr(stream_keeper, "_READ_CHUNK", 4)
+    log = stream_keeper._SegmentLog(agent_dir, limit=1024)
+    read_fd, write_fd = os.pipe()
+    try:
+        os.write(write_fd, b"abcdefgh")
+        stream_keeper._read_rest(read_fd, log)
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+        log.close()
+    assert _stream(agent_dir) == b"abcd"
+
+
+@pytest.mark.usefixtures("keep_signals")
+def test_sigterm_to_the_keeper_stops_the_agent_and_records_its_exit(agent_dir, agent_argv):
+    def drive() -> None:
+        os.kill(os.getpid(), signal.SIGTERM)  # the keeper runs on this test's main thread
+
+    rc = _run_in_process(agent_dir, agent_argv, drive)
+    assert rc == -signal.SIGTERM
+    info = stream_keeper.read_sidecar(agent_dir)
+    assert info["state"] == "exited"
+    assert info["exit_code"] == -signal.SIGTERM
+    assert not (agent_dir / stream_keeper.STDIN_NAME).exists()
+
+
+@pytest.mark.usefixtures("keep_signals")
+def test_an_unexpected_error_is_recorded_and_raised(agent_dir, agent_argv, monkeypatch):
+    monkeypatch.setattr(stream_keeper, "_drain", _raise(RuntimeError("boom")))
+    with pytest.raises(RuntimeError, match="boom"):
+        stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None)
+    info = stream_keeper.read_sidecar(agent_dir)
+    assert info["state"] == "error"
+    assert "unexpected RuntimeError" in info["error"]
+    assert info["exit_code"] == -signal.SIGKILL
+    assert not (agent_dir / stream_keeper.STDIN_NAME).exists()
+
+
+@pytest.mark.usefixtures("keep_signals")
+def test_an_agent_that_cannot_be_recorded_is_stopped(agent_dir, agent_argv, monkeypatch):
+    real_write = stream_keeper._write_sidecar
+
+    def refuse_running(path, data):
+        if data["state"] == "running":
+            return False
+        return real_write(path, data)
+
+    monkeypatch.setattr(stream_keeper, "_write_sidecar", refuse_running)
+    assert stream_keeper.run_keeper(agent_dir, agent_argv, cwd=None) == 70
+    info = stream_keeper.read_sidecar(agent_dir)
+    assert info["state"] == "error"
+    assert info["error"] == "could not record the agent in the sidecar"
+    assert info["exit_code"] == -signal.SIGKILL
+
+
+@pytest.mark.usefixtures("keep_signals")
+def test_a_log_that_cannot_be_closed_is_recorded(agent_dir, agent_argv, monkeypatch):
+    real_close = stream_keeper._SegmentLog.close
+
+    def close_then_fail(self):
+        real_close(self)
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(stream_keeper._SegmentLog, "close", close_then_fail)
+
+    def drive() -> None:
+        _send(agent_dir, "exit 0")
+
+    assert _run_in_process(agent_dir, agent_argv, drive) == 0
+    info = stream_keeper.read_sidecar(agent_dir)
+    assert info["state"] == "error"
+    assert "could not close the agent's output log" in info["error"]
+
+
+@pytest.mark.usefixtures("keep_signals")
+def test_stderr_is_still_capped_after_the_agent_closes_stdout(agent_dir, agent_argv, monkeypatch):
+    monkeypatch.setattr(bridge_launch, "STDERR_LOG_MAX_BYTES", 4096)
+    monkeypatch.setattr(bridge_launch, "STDERR_LOG_KEEP_HEAD_BYTES", 512)
+    monkeypatch.setattr(stream_keeper, "_STDERR_TRIM_INTERVAL", 0)
+    stderr_path = agent_dir / stream_keeper.STDERR_NAME
+
+    def drive() -> None:
+        _send(agent_dir, "before", "closeout")
+        _wait_for(lambda: b'"before"' in _stream(agent_dir))
+        _send(agent_dir, *["err " + "e" * 500 for _ in range(20)])
+        _wait_for(lambda: b"[clauster] This log reached its" in stderr_path.read_bytes())
+        _send(agent_dir, "exit 2")
+
+    assert _run_in_process(agent_dir, agent_argv, drive) == 2
+    assert stream_keeper.read_sidecar(agent_dir)["end_offset"] == len(b'{"echo": "before"}\n')
 
 
 # ----- launch, the entry point and Windows ------------------------------------------------
@@ -603,6 +827,29 @@ def test_launch_makes_a_private_directory_and_starts_the_keeper(tmp_path, agent_
             proc.wait()
 
 
+def test_a_module_in_the_project_directory_never_runs_in_the_keeper(tmp_path, agent_argv):
+    # `python -m` puts the working directory first on sys.path, so the keeper must not run
+    # in the project: a project `json.py` would run as the Clauster user.
+    project = tmp_path / "project"
+    project.mkdir()
+    marker = tmp_path / "HIJACKED"
+    (project / "json.py").write_text(
+        f"open({str(marker)!r}, 'w').close()\nraise SystemExit(99)\n", encoding="utf-8"
+    )
+    agent_dir = tmp_path / "agent"
+    proc = stream_keeper.launch(agent_dir, agent_argv, cwd=project, env_overlay=None)
+    try:
+        _wait_for(lambda: stream_keeper.read_sidecar(agent_dir).get("state") == "running")
+        _send(agent_dir, "cwd", "exit 0")
+        assert proc.wait(20) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert not marker.exists()
+    assert json.dumps({"cwd": str(project)}).encode() in _stream(agent_dir)
+
+
 # ----- AC 4: the keeper and its agent outlive the process that started them ---------------
 
 _STARTER = textwrap.dedent(
@@ -649,6 +896,7 @@ def test_keeper_and_agent_survive_a_killed_starter(tmp_path, agent_argv):
         assert keeper.status() != psutil.STATUS_ZOMBIE
         assert procutil.is_stream_keeper_cmdline(keeper.cmdline())
         assert os.getsid(keeper_pid) == keeper_pid  # its own session, not the starter's
+        os.kill(keeper_pid, signal.SIGHUP)  # a hangup does not stop the keeper
         assert psutil.pid_exists(agent_pid)
         if sys.platform == "linux":  # another process's environment: /proc on Linux
             assert psutil.Process(agent_pid).environ().get("FROM_OVERLAY") == "1"

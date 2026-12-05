@@ -311,6 +311,10 @@ def is_hosted_cmdline(cmdline: list[str]) -> bool:
     """
     if not cmdline:
         return False
+    # The stream keeper that holds a hosted agent (TASK-611) carries the agent's argv after
+    # `--`, so the substring test below would take the keeper for its own agent.
+    if is_stream_keeper_cmdline(cmdline):
+        return False
     joined = " ".join(cmdline)
     return _BRIDGE_BINARY_HINT in joined and "stream-json" in joined
 
@@ -960,8 +964,10 @@ def bridge_ancestor(pid: int, *, max_depth: int = _MAX_BRIDGE_ANCESTRY) -> int |
             # keeper not yet reaped hands the walk to the keeper, which is a different pid
             # from the one the caller excludes as managed: our own keeper would become
             # evidence for deleting our own card. Checked FIRST because a keeper satisfies
-            # both predicates.
-            if is_keeper_cmdline(cmdline):
+            # both predicates. A stream keeper (TASK-611) carries a `--cwd <project>` and
+            # a `claude … stream-json` argv, so a project path with `remote-control` in it
+            # makes it match too.
+            if is_keeper_cmdline(cmdline) or is_stream_keeper_cmdline(cmdline):
                 return None
             # A session worker is never a bridge. The match is a substring test and the
             # worker's --debug-file starts with the project name, so a project called

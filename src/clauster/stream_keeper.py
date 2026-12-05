@@ -13,16 +13,16 @@ directory**, which only the Clauster user can open (mode ``0700``, every file ``
 
 * ``stdin`` is a FIFO and is the agent's stdin. The keeper holds a spare write end open
   for as long as the agent runs, so the agent never reads end of file when a writer
-  closes it. The keeper removes the FIFO when the agent ends, so a late writer gets an
-  error, never a write that blocks for ever.
+  closes it. Stopping the agent therefore takes a signal. The keeper removes the FIFO
+  once it sees the agent exit.
 * ``stdout.<base>.log`` are the segments of the agent's stdout, in order. ``<base>`` is
   the zero-based byte offset of the segment's first byte in the whole stdout stream, as
   20 decimal digits. The keeper appends to the newest segment only. A new segment starts
   when the newest one reaches its size limit (:func:`segment_bytes`) at a line end, so a
   segment starts on a line, unless one line is longer than twice the limit. The keeper
-  then deletes the oldest segments and keeps :data:`KEPT_SEGMENTS`. The segment names are
-  the record of what is kept: the smallest ``<base>`` (:func:`oldest_offset`) is the
-  offset of the oldest kept byte.
+  then deletes the oldest segments, oldest first, and keeps :data:`KEPT_SEGMENTS`. The
+  segment names are the record of what is kept: the smallest ``<base>``
+  (:func:`oldest_offset`) is the offset of the oldest kept byte.
 * ``stderr.log`` is the agent's stderr, size-capped with the helpers of the bridge
   ``.stderr.log`` (:func:`clauster.bridge_launch.open_capture_fd` and
   :func:`~clauster.bridge_launch.trim_capture_log`). It is not part of the byte cursor.
@@ -31,16 +31,36 @@ directory**, which only the Clauster user can open (mode ``0700``, every file ``
   the agent ends, its exit code and ``end_offset``, the size of the whole stdout stream.
 * ``keeper.log`` is the keeper's own stdout and stderr, which :func:`launch` opens.
 
+The segments and ``stderr.log`` are the agent's output as it wrote it. A reader must pass
+anything it shows through :mod:`clauster.redact` (invariant 4). The keeper itself sends
+nothing to a browser.
+
 **How this maps to the cursor of** :mod:`clauster.hosted_transport`. A byte cursor is the
-offset after the last byte read. The cursor value of the oldest kept byte is
-``oldest_offset() + 1``, and that is ``firstSeq``. Segment ``n + 1`` starts at segment
-``n``'s base plus its final size, and a segment never grows after a newer one exists, so
-the kept bytes are one contiguous run with no hole. When the keeper deleted a segment, a
-reader whose cursor is below ``oldest_offset()`` reports a gap. The exit is a unit of its
-own: once ``state`` is ``exited`` or ``error`` nothing is written to the stream again, so
-``end_offset + 1`` is free for it. The keeper does not serialize writes to ``stdin``: a
-writer must do that per agent (see the transport module docstring), because writes
-larger than ``PIPE_BUF`` from two writers interleave.
+offset after the last byte read, so the cursor value of the byte at offset ``k`` is
+``k + 1``. Segment ``n + 1`` starts at segment ``n``'s base plus its final size, the keeper
+finishes its writes to segment ``n`` before it makes segment ``n + 1``, and it never
+deletes a segment while an older one is still on disk. So the kept bytes are one run with
+no hole. The rules for a reader:
+
+* Take ``firstSeq`` from the first byte actually read, not from an earlier
+  :func:`oldest_offset`: a rotation can delete that segment before the reader opens it.
+  A reader whose cursor is below the oldest kept byte reports a gap.
+* Once segment ``n + 1`` is listed, segment ``n`` is final. A write can land between the
+  reader's end of file and its listing, so a reader that reached the end of segment ``n``
+  reads it again up to ``base(n + 1)`` before it moves on.
+* The exit is a unit of its own. Once ``state`` is ``exited`` or ``error``, nothing is
+  written to the stream again, so ``end_offset + 1`` is free for it. If the keeper is gone
+  (its pid no longer matches ``keeper_start_ticks`` / ``keeper_proc_start`` and
+  ``boot_id``) while ``state`` is still ``starting`` or ``running``, nothing can write the
+  stream either: the exit then sits after the newest segment's last byte, with no code.
+
+**Writing to** ``stdin``. Open the FIFO with ``O_WRONLY | O_NONBLOCK``: with no reader
+the open fails at once with ``ENXIO``, and with no FIFO it fails with ``ENOENT``, and both
+mean the agent is gone. A blocking open with no reader waits for ever, and removing the
+FIFO does not wake it. Keep the fd non-blocking and handle ``EAGAIN`` when the 64 KiB pipe
+is full. The keeper does not serialize writes: a writer must do that per agent (see the
+transport module docstring), because writes larger than ``PIPE_BUF`` from two writers
+interleave.
 
 POSIX only. Windows has no FIFO, and a named-pipe keeper is not built: on Windows
 :func:`is_supported` is False, and hosted sessions keep the claustrum daemon for 1.7.
@@ -59,6 +79,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -80,8 +101,12 @@ _DIR_MODE = 0o700
 
 # How much of the agent's stdout one read takes.
 _READ_CHUNK = 65536
+# How many reads empty the pipe at the end of the grace below: 16 x 64 KiB is 1 MiB, the
+# largest pipe buffer Linux gives an unprivileged process by default.
+_FINAL_READS = 16
 # How long the keeper still drains stdout after the agent exited, when a process the agent
-# started keeps the pipe open. The keeper then exits, as it must when the agent exits.
+# started keeps the pipe open. The keeper then reads what is left in the pipe and exits, as
+# it must when the agent exits. That process is left running.
 _EXIT_DRAIN_GRACE = 2.0
 # How long a failing write to the stdout log is retried before the keeper gives up. The
 # keeper never drops bytes, because that would make the byte cursor lie: while it retries,
@@ -90,6 +115,9 @@ _WRITE_RETRY_LIMIT = 30.0
 _WRITE_RETRY_INTERVAL = 1.0
 # How often the agent's ``stderr.log`` is checked against its size cap.
 _STDERR_TRIM_INTERVAL = 5.0
+# The signals the keeper passes on to the agent's process group instead of dying of them,
+# so the agent's exit is still recorded.
+_FORWARDED_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 
 class StreamKeeperError(Exception):
@@ -214,11 +242,13 @@ def _write_sidecar(path: Path, data: dict[str, Any]) -> bool:
     return True
 
 
-def _write_all(fd: int, data: bytes) -> None:
+def _write_all(fd: int, data: bytes, *, on_written: Callable[[int], None]) -> None:
     """Write all of ``data`` to ``fd``, retrying a failing write before it gives up.
 
-    Raises ``OSError`` when writes failed for :data:`_WRITE_RETRY_LIMIT` seconds. Bytes are
-    never skipped: a retry starts at the first byte that was not written.
+    ``on_written`` gets the size of each successful write at once, so a caller's count
+    matches the bytes on disk also when a later write fails. Raises ``OSError`` when writes
+    failed for :data:`_WRITE_RETRY_LIMIT` seconds. Bytes are never skipped: a retry starts
+    at the first byte that was not written.
     """
     view = memoryview(data)
     failing_since: float | None = None
@@ -235,6 +265,7 @@ def _write_all(fd: int, data: bytes) -> None:
             time.sleep(_WRITE_RETRY_INTERVAL)
             continue
         failing_since = None
+        on_written(written)
         view = view[written:]
 
 
@@ -257,6 +288,10 @@ class _SegmentLog:
         """Return the size of the whole stdout stream written so far."""
         return self._base + self._size
 
+    def _count(self, written: int) -> None:
+        """Add ``written`` bytes to the newest segment's size."""
+        self._size += written
+
     def append(self, data: bytes) -> None:
         """Append ``data`` to the stream, starting a new segment where one is due.
 
@@ -276,17 +311,17 @@ class _SegmentLog:
                 newline = part.find(b"\n")
                 if newline != -1:
                     part = part[: newline + 1]
-            _write_all(self._fd, part)
-            self._size += len(part)
+            _write_all(self._fd, part, on_written=self._count)
             self._line_start = part.endswith(b"\n")
             data = data[len(part) :]
 
     def _rotate(self) -> None:
-        """Start a new segment, then delete the segments past :data:`KEPT_SEGMENTS`.
+        """Start a new segment, then delete the oldest segments past :data:`KEPT_SEGMENTS`.
 
         A new segment that cannot be made is reported once, and the current one grows
-        instead: its bytes stay in order, so the cursor stays true. A segment that cannot
-        be deleted stays on disk and stays part of the kept run, so it is still correct.
+        instead: its bytes stay in order, so the cursor stays true. Deletes go oldest
+        first and stop at the first one that fails, so a newer segment is never deleted
+        while an older one is still on disk, and the kept run never gets a hole.
         """
         base = self.end_offset
         try:
@@ -297,39 +332,25 @@ class _SegmentLog:
                 _report(f"could not start a new stdout segment: {exc}")
             return
         self._rotate_fault = False
-        os.close(self._fd)
+        try:
+            os.close(self._fd)
+        except OSError as exc:  # the fd is released anyway; its bytes are already written
+            _report(f"could not close a stdout segment: {exc}")
         self._fd, self._base, self._size, self._line_start = fd, base, 0, True
         self._bases.append(base)
         while len(self._bases) > KEPT_SEGMENTS:
-            old = self._bases.pop(0)
             try:
-                os.unlink(self._dir / segment_name(old))
+                os.unlink(self._dir / segment_name(self._bases[0]))
             except FileNotFoundError:
                 pass
             except OSError as exc:
                 _report(f"could not delete an old stdout segment: {exc}")
+                return
+            self._bases.pop(0)
 
     def close(self) -> None:
         """Close the newest segment."""
         os.close(self._fd)
-
-
-def _open_stdin_fifo(path: Path) -> tuple[int, int]:
-    """Make the ``0600`` stdin FIFO and return ``(read_fd, spare_write_fd)``.
-
-    The read end is opened first and without blocking, so the write end then opens at
-    once. The read end is made blocking again before the agent gets it.
-    """
-    os.mkfifo(path, _FILE_MODE)
-    os.chmod(path, _FILE_MODE)
-    read_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    try:
-        write_fd = os.open(path, os.O_WRONLY)
-        os.set_blocking(read_fd, True)
-    except OSError:
-        os.close(read_fd)
-        raise
-    return read_fd, write_fd
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -338,8 +359,38 @@ def _unlink_quietly(path: Path) -> None:
         os.unlink(path)
 
 
+def _open_stdin_fifo(path: Path) -> tuple[int, int]:
+    """Make the ``0600`` stdin FIFO and return ``(read_fd, spare_write_fd)``.
+
+    The read end is opened first and without blocking, so the write end then opens at
+    once. The read end is made blocking again before the agent gets it. A FIFO that was
+    made but could not be opened is removed, so no writer waits on it.
+    """
+    os.mkfifo(path, _FILE_MODE)
+    try:
+        os.chmod(path, _FILE_MODE)
+        read_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        _unlink_quietly(path)
+        raise
+    try:
+        write_fd = os.open(path, os.O_WRONLY)
+        os.set_blocking(read_fd, True)
+    except OSError:
+        os.close(read_fd)
+        _unlink_quietly(path)
+        raise
+    return read_fd, write_fd
+
+
 def _stop_agent(proc: subprocess.Popen[bytes]) -> None:
-    """SIGKILL the agent's process group (it leads its own session), else the agent."""
+    """SIGKILL the agent's process group (it leads its own session), else the agent.
+
+    Only while the agent is not reaped: until then its pid, and so its group id, cannot
+    name another process.
+    """
+    if proc.returncode is not None:
+        return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
@@ -347,12 +398,31 @@ def _stop_agent(proc: subprocess.Popen[bytes]) -> None:
             proc.kill()
 
 
+def _signal_forwarder(proc: subprocess.Popen[bytes]) -> Callable[[int, object], None]:
+    """Return a signal handler that passes a stop signal on to the agent's process group.
+
+    The keeper then keeps draining, and records the agent's exit when it comes. A reaped
+    agent is not signalled (see :func:`_stop_agent`).
+    """
+
+    def _forward(signum: int, _frame: object) -> None:
+        """Pass ``signum`` on to the agent's group while the agent is not reaped."""
+        if proc.returncode is None:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signum)
+
+    return _forward
+
+
 def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
     """Run ``argv`` as the agent of ``agent_dir``, keep its stdout, and wait for it to end.
 
-    Returns the agent's exit status, or a code above 1 when the keeper could not start it.
-    A failure after the sidecar exists is written to it (``state: "error"``), so the
-    process that polls it always gets a result; one before that goes to ``keeper.log``.
+    Returns the agent's exit status, or a code above 1 when the keeper could not start it
+    or record it. A failure after the sidecar exists is written to it (``state:
+    "error"``), also for an error the keeper did not foresee, which it then raises again.
+    A failure before that, and every fault, goes to ``keeper.log``. The sidecar can only
+    stay at ``starting`` or ``running`` when the keeper is killed or its writes fail; the
+    module docstring says how a reader handles that.
     """
     if not is_supported():
         _report("the stream keeper needs POSIX; Windows keeps the claustrum daemon")
@@ -420,44 +490,93 @@ def run_keeper(agent_dir: Path, argv: list[str], *, cwd: str | None) -> int:
         base.update(state="error", error=f"could not start the agent: {exc}")
         _write_sidecar(sidecar, base)
         return 71
-    # After the spawn, because an ignored signal stays ignored across exec: only the keeper
-    # ignores a hangup, so it outlives the terminal of whatever started it.
+
+    # After the spawn, because an ignored signal stays ignored across exec and a handler
+    # goes back to the default: only the keeper ignores a hangup, so it outlives the
+    # terminal of whatever started it.
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    for signum in _FORWARDED_SIGNALS:
+        signal.signal(signum, _signal_forwarder(proc))
     base["agent_pid"] = proc.pid
     base["agent_proc_start"], base["agent_start_ticks"] = procutil.proc_start_pair(proc.pid)
     base["state"] = "running"
-    _write_sidecar(sidecar, base)
 
-    fault = _drain(proc, out_read, log, stderr_path)
+    def _finish(fault: str | None) -> int:
+        """Reap the agent, close what the keeper holds, and publish the final sidecar."""
+        rc = proc.wait()
+        try:
+            log.close()
+        except OSError as exc:
+            fault = fault or f"could not close the agent's output log: {exc}"
+            _report(fault)
+        with contextlib.suppress(OSError):
+            os.close(fifo_write)
+        _unlink_quietly(fifo_path)
+        base.update(
+            state="error" if fault else "exited",
+            exit_code=rc,
+            end_offset=log.end_offset,
+            error=fault,
+        )
+        _write_sidecar(sidecar, base)
+        return rc
+
+    if not _write_sidecar(sidecar, base):
+        # The agent's pid is on no record, so nothing could stop it later: stop it now.
+        _stop_agent(proc)
+        os.close(out_read)
+        _finish("could not record the agent in the sidecar")
+        return 70
+    try:
+        fault = _drain(proc, out_read, log, stderr_path=stderr_path, fifo_path=fifo_path)
+    except BaseException as exc:
+        _stop_agent(proc)
+        _finish(f"the keeper stopped on an unexpected {type(exc).__name__}")
+        raise
     if fault is not None:
         _report(fault)
         _stop_agent(proc)
-    rc = proc.wait()
-    log.close()
-    os.close(fifo_write)
-    _unlink_quietly(fifo_path)
-    base.update(
-        state="error" if fault else "exited",
-        exit_code=rc,
-        end_offset=log.end_offset,
-        error=fault,
-    )
-    _write_sidecar(sidecar, base)
-    return rc
+    return _finish(fault)
+
+
+def _read_rest(out_fd: int, log: _SegmentLog) -> None:
+    """Read what is left in the pipe now, without waiting, into ``log``.
+
+    The agent exited, so every byte it wrote is already in the pipe buffer, which
+    :data:`_FINAL_READS` reads empty. Bytes a process the agent started writes later are
+    not waited for.
+    """
+    os.set_blocking(out_fd, False)
+    for _ in range(_FINAL_READS):
+        try:
+            chunk = os.read(out_fd, _READ_CHUNK)
+        except BlockingIOError:
+            return
+        if not chunk:
+            return
+        log.append(chunk)
 
 
 def _drain(
-    proc: subprocess.Popen[bytes], out_fd: int, log: _SegmentLog, stderr_path: Path
+    proc: subprocess.Popen[bytes],
+    out_fd: int,
+    log: _SegmentLog,
+    *,
+    stderr_path: Path,
+    fifo_path: Path,
 ) -> str | None:
-    """Copy the agent's stdout (``out_fd``) into ``log`` until it ends; return a fault.
+    """Copy the agent's stdout (``out_fd``) into ``log`` until the agent ends; return a fault.
 
-    Ends at end of file, or :data:`_EXIT_DRAIN_GRACE` after the agent exited when a
-    process it started still holds the pipe. ``poll()``, not ``select()``, so a large fd
+    Ends when the agent exited and stdout reached end of file, or :data:`_EXIT_DRAIN_GRACE`
+    after the agent exited when a process it started still holds the pipe. Removes the
+    FIFO as soon as the exit is seen. Keeps capping ``stderr.log`` until the end, also
+    after an early end of file on stdout. ``poll()``, not ``select()``, so a large fd
     number cannot fail it (see :func:`clauster.pty_keeper.run_keeper`). Closes ``out_fd``.
     Returns ``None`` when the stream ended without a fault.
     """
     poller = select.poll()
     poller.register(out_fd, select.POLLIN)
+    stdout_open = True
     # In the binary the keeper is a one-file instance of its own; keep its unpack dir out
     # of an age-based temp cleanup, as the pty keeper does (#1663). Inert off the binary.
     bundle_guard = frozen_bundle.BundleGuard(frozen_bundle.unpack_dir())
@@ -467,15 +586,23 @@ def _drain(
     exited_at: float | None = None
     try:
         while True:
-            if poller.poll(500):
+            # With stdout closed the poller has no fd and this only waits.
+            if poller.poll(500) and stdout_open:
                 chunk = os.read(out_fd, _READ_CHUNK)
-                if not chunk:
-                    return None
-                log.append(chunk)
+                if chunk:
+                    log.append(chunk)
+                else:
+                    poller.unregister(out_fd)
+                    stdout_open = False
             now = time.monotonic()
             if proc.poll() is not None:
-                exited_at = now if exited_at is None else exited_at
+                if exited_at is None:
+                    exited_at = now
+                    _unlink_quietly(fifo_path)
+                if not stdout_open:
+                    return None
                 if now - exited_at >= _EXIT_DRAIN_GRACE:
+                    _read_rest(out_fd, log)
                     return None
             if now >= next_trim:
                 next_trim = now + _STDERR_TRIM_INTERVAL
@@ -524,6 +651,10 @@ def launch(
     scrubs Clauster secrets. The caller reaps the returned process. In the binary it is
     the one-file bootloader, and the keeper's own pid is the one in ``keeper.json``.
 
+    The keeper's working directory is ``agent_dir``, and only the agent runs in ``cwd``:
+    ``python -m`` puts the working directory first on ``sys.path``, so a project file
+    such as ``json.py`` would otherwise run inside the keeper.
+
     Raises :class:`StreamKeeperError` on Windows or for an argv :func:`check_argv`
     refuses, both before anything is made, and ``OSError`` when the directory, the log or
     the process cannot be made.
@@ -533,13 +664,14 @@ def launch(
     problem = check_argv(argv)
     if problem is not None:
         raise StreamKeeperError(problem)
+    agent_dir = Path(os.path.abspath(agent_dir))
     agent_dir.mkdir(mode=_DIR_MODE)
     os.chmod(agent_dir, _DIR_MODE)
     log_fd = _create_file(agent_dir / KEEPER_LOG_NAME)
     try:
         return subprocess.Popen(
             keeper_command(agent_dir, argv, cwd=cwd),
-            cwd=str(cwd),
+            cwd=str(agent_dir),
             stdin=subprocess.DEVNULL,
             stdout=log_fd,
             stderr=subprocess.STDOUT,

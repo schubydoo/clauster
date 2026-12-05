@@ -64,6 +64,49 @@ def test_stream_keeper_gate_matches_only_the_stream_keeper(tmp_path):
     assert not procutil.is_stream_keeper_cmdline(["python", "-c", "clauster.stream_keeper"])
     assert not procutil.is_stream_keeper_cmdline(["clauster", "run", stream_sub])
     assert not procutil.is_stream_keeper_cmdline([])
+    # `-m` before the module is not enough: argv[0] must be a python.
+    assert not procutil.is_stream_keeper_cmdline(["/usr/bin/grep", "-m", "clauster.stream_keeper"])
+    assert not procutil.is_keeper_cmdline(["/usr/bin/grep", "-m", "clauster.pty_keeper"])
+
+
+def _stream_keeper_argv(project: str) -> list[str]:
+    from clauster import stream_keeper
+
+    agent = ["/usr/bin/claude", "-p", "--output-format", "stream-json"]
+    return stream_keeper.keeper_command(Path("/state/a"), agent, cwd=Path(project))
+
+
+def test_a_stream_keeper_is_not_taken_for_its_hosted_agent():
+    keeper = _stream_keeper_argv("/srv/projects/app")
+    agent = keeper[keeper.index("--") + 1 :]
+    assert procutil.is_hosted_cmdline(agent)  # the control: the agent argv alone matches
+    assert not procutil.is_hosted_cmdline(keeper)
+
+
+def test_bridge_ancestor_never_names_a_stream_keeper(monkeypatch):
+    # A project path with `remote-control` in it (TASK-562) makes the keeper's cmdline read
+    # as a bridge; the walk must stop at the keeper instead of naming it.
+    keeper_cmdline = _stream_keeper_argv("/srv/projects/my-remote-control-app")
+    assert procutil.is_bridge_cmdline(keeper_cmdline)  # the control
+
+    class _Proc:
+        def __init__(self, pid: int, cmdline: list[str], parent: _Proc | None) -> None:
+            self.pid, self._cmdline, self._parent = pid, cmdline, parent
+
+        def cmdline(self) -> list[str]:
+            return self._cmdline
+
+        def status(self) -> str:
+            return "running"
+
+        def parent(self) -> _Proc | None:
+            return self._parent
+
+    keeper = _Proc(500, keeper_cmdline, None)
+    agent = _Proc(501, ["/usr/bin/claude", "-p", "--output-format", "stream-json"], keeper)
+    procs = {500: keeper, 501: agent}
+    monkeypatch.setattr(procutil.psutil, "Process", lambda pid: procs[pid])
+    assert procutil.bridge_ancestor(501) is None
 
 
 def test_is_keeper_process_fails_closed_on_a_dead_pid():
