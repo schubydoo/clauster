@@ -20,10 +20,11 @@ Three surfaces, one entry shape (mirroring Claude Code's own ``.mcp.json``):
   you, this project only, private to the operator's account (mirrors Claude Code's own
   ``claude mcp add --scope local``, and the existing per-project trust flag at
   ``projects[<abs-project-path>].hasTrustDialogAccepted``, see :mod:`clauster.trust`).
-  Written through the locked nested-subtree-merge writer
-  (:func:`~clauster.config_write.write_nested_subtree`); no separate file, so no
-  gitignore concern (unlike the local-scope permissions/hooks files, this never lives
-  inside the project directory).
+  The key is the CLI's form (:func:`~clauster.claude_json.claude_project_key`, forward
+  slashes on Windows), the same one the trust writer uses. Written through the locked
+  nested-subtree-merge writer (:func:`~clauster.config_write.write_nested_subtree`); no
+  separate file, so no gitignore concern (unlike the local-scope permissions/hooks
+  files, this never lives inside the project directory).
 * **user** scope ⇒ ``~/.claude.json`` ``mcpServers`` subtree, written through the
   locked subtree-merge writer (gated additionally on ``allow_user_scope``).
 
@@ -77,6 +78,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from . import config_write as cw
+from .claude_json import claude_project_key
 from .config_write_hooks import mask_url
 
 logger = logging.getLogger(__name__)
@@ -772,7 +774,7 @@ def read_servers_view(
     file_hash: str | None = None
     if scope == "local":
         servers = cw.read_nested_subtree(
-            claude_json, PROJECTS_KEY, str(project_dir), MCP_SERVERS_KEY
+            claude_json, PROJECTS_KEY, claude_project_key(project_dir), MCP_SERVERS_KEY
         )
     else:
         raw = _read_bytes_or_empty(claude_json if scope == "user" else project_dir / ".mcp.json")
@@ -1236,7 +1238,9 @@ def write_project_local_servers(
         stored = current if isinstance(current, dict) else {}
         return _merge_kept(incoming, stored)
 
-    cw.write_nested_subtree(claude_json, PROJECTS_KEY, str(project_dir), MCP_SERVERS_KEY, _mutate)
+    cw.write_nested_subtree(
+        claude_json, PROJECTS_KEY, claude_project_key(project_dir), MCP_SERVERS_KEY, _mutate
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1344,7 +1348,7 @@ def write_project_local_server_entry(
     cw.write_nested_subtree(
         claude_json,
         PROJECTS_KEY,
-        str(project_dir),
+        claude_project_key(project_dir),
         MCP_SERVERS_KEY,
         lambda stored: _fold_entry(stored, name, entry, verbatim=not validate),
     )
@@ -1391,7 +1395,9 @@ def _raw_project_local_server(
     claude_json: Path, project_dir: Path, name: str
 ) -> dict[str, Any] | None:
     """Return the UNREDACTED stored local-scope entry for ``name`` (rollback snapshot)."""
-    servers = cw.read_nested_subtree(claude_json, PROJECTS_KEY, str(project_dir), MCP_SERVERS_KEY)
+    servers = cw.read_nested_subtree(
+        claude_json, PROJECTS_KEY, claude_project_key(project_dir), MCP_SERVERS_KEY
+    )
     value = servers.get(name) if isinstance(servers, dict) else None
     return value if isinstance(value, dict) else None
 
@@ -1490,8 +1496,12 @@ def read_project_approvals(claude_json: Path, project_dir: Path) -> dict[str, li
     and points the operator at the settings surface / ``claude mcp`` instead (#958 P2 /
     DF-9 write-asymmetry guard).
     """
-    enabled = cw.read_nested_subtree(claude_json, PROJECTS_KEY, str(project_dir), ENABLED_KEY)
-    disabled = cw.read_nested_subtree(claude_json, PROJECTS_KEY, str(project_dir), DISABLED_KEY)
+    enabled = cw.read_nested_subtree(
+        claude_json, PROJECTS_KEY, claude_project_key(project_dir), ENABLED_KEY
+    )
+    disabled = cw.read_nested_subtree(
+        claude_json, PROJECTS_KEY, claude_project_key(project_dir), DISABLED_KEY
+    )
     # Base layer: the legacy ~/.claude.json projects[] lists (lowest precedence). Elements
     # are passed through verbatim (as the pre-#958 read did); the settings overlay below is
     # already string-filtered by _settings_mcp_lists.
@@ -1549,7 +1559,7 @@ def write_project_approvals(
     """
     candidate = {"enabled": enabled, "disabled": disabled}
     cw.validate_candidate(candidate, validate_approvals)
-    key = str(project_dir)
+    key = claude_project_key(project_dir)
     # Read outside the transaction: the settings files are a separate, authoritative
     # source we merely defer to (not part of the ~/.claude.json we lock + rewrite). Strict:
     # a present-but-unreadable settings file fails the write closed rather than let a

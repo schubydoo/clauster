@@ -11,7 +11,8 @@ Several properties here are load-bearing and preserved BYTE-FOR-BYTE from the ru
 - **Fail-closed gate order (``_spawn_locked``), unchanged.** For every launch the order
   is: (a) ``is_trusted`` check → (b) :meth:`_ensure_claude_side_settings` (the
   remote-control enable) → (c) :meth:`_enforce_bridge_cap` → (d) the deferred
-  ``trust_directory`` WRITE, only AFTER the last possible raise → (e) the subprocess exec
+  ``trust_directory`` WRITE (without ``--trust``, the Windows legacy-key copy
+  ``migrate_legacy_trust``), only AFTER the last possible raise → (e) the subprocess exec
   (:meth:`_spawn_pty` for pty, the standard ``_popen`` via
   :class:`~clauster.bridge_launch.BridgeLaunch`). No raise moves after a spawn; no spawn
   happens before the trust check; the trust write stays after the cap gate.
@@ -91,7 +92,12 @@ from .recap import ensure_recap_hook_installed
 from .record_facade import RecordFacade
 from .rediscovery import Rediscovery
 from .runner_state import RunnerState
-from .trust import ensure_remote_control_enabled, is_trusted, trust_directory
+from .trust import (
+    ensure_remote_control_enabled,
+    is_trusted,
+    migrate_legacy_trust,
+    trust_directory,
+)
 
 if TYPE_CHECKING:  # avoid the runner<->spawn_coordinator import cycle (runner imports us)
     from .runner import SpawnOutcome
@@ -855,6 +861,20 @@ class SpawnCoordinator:
                 # --trust", which this caller already did.
                 raise SpawnError(f"could not trust {proj.path}: {exc}") from exc
             invalidate_discovery_cache()
+        else:
+            # The gate above may have passed on a legacy Windows ``C:\proj`` key, which
+            # the CLI never reads, so the bridge would stop at its trust prompt. Copy that
+            # existing grant under the CLI's ``C:/proj`` key (TASK-618). A no-op with no
+            # I/O off Windows; it only copies the grant the gate relied on. A failed copy
+            # fails the spawn with the reason (409) rather than hang at the CLI's prompt.
+            try:
+                migrated = await asyncio.to_thread(
+                    migrate_legacy_trust, proj.path, self._claude_json
+                )
+            except (ClaudeJsonUnparseable, OSError) as exc:
+                raise SpawnError(f"could not update trust for {proj.path}: {exc}") from exc
+            if migrated:
+                invalidate_discovery_cache()
 
         # Prune old bridge-log sets per the retention policy before creating this
         # spawn's set (so the new files are never a deletion candidate). Off the loop;

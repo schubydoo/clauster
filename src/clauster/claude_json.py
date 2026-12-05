@@ -32,9 +32,10 @@ import logging
 import math
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from . import atomicio
 
@@ -48,6 +49,28 @@ def _is_posix() -> bool:
     a POSIX host without monkeypatching ``os.name`` itself (which would break ``tempfile``).
     """
     return os.name == "posix"
+
+
+def _is_windows() -> bool:
+    """Return whether the ``claude`` CLI's Windows project-key form applies.
+
+    A seam over ``sys.platform == "win32"`` so a POSIX test can drive the Windows key
+    form by patching THIS, instead of ``sys.platform`` (an interpreter-wide singleton).
+    """
+    return sys.platform == "win32"
+
+
+def claude_project_key(resolved: PurePath) -> str:
+    r"""Return the ``~/.claude.json`` ``projects`` key the ``claude`` CLI uses for a path.
+
+    Mirrors the CLI's own key function (2.1.337): on Windows it replaces every ``\``
+    with ``/`` (``C:\proj`` → ``C:/proj``), elsewhere the path string is the key as is.
+    The CLI then looks the key up exactly, so a ``C:\proj`` key is never read there
+    (TASK-618). ``resolved`` must already be resolved; this does no I/O. A POSIX key is
+    ``str(resolved)`` byte for byte, even when a file name holds a literal ``\``.
+    """
+    key = str(resolved)
+    return key.replace("\\", "/") if _is_windows() else key
 
 
 @contextlib.contextmanager

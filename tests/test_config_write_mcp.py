@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from clauster import config_write as cw
 from clauster import config_write_mcp as mcp
 from clauster.app import create_app
+from clauster.claude_json import claude_project_key
 from clauster.config import load_config
 from conftest import FAKE_CLAUDE
 
@@ -529,19 +530,20 @@ def test_rollback_restore_writes_a_literal_sentinel_verbatim(tmp_path: Path) -> 
     assert on_disk["mcpServers"]["s"] == prior
     cj_data = json.loads(cj.read_text(encoding="utf-8"))
     assert cj_data["mcpServers"]["s"] == prior
-    assert cj_data["projects"][str(tmp_path)]["mcpServers"]["s"] == prior
+    assert cj_data["projects"][claude_project_key(tmp_path)]["mcpServers"]["s"] == prior
 
 
 def test_user_and_local_reads_mask_headers_helper(tmp_path: Path) -> None:
     cj = tmp_path / "claude.json"
     entry = {"type": "ws", "url": "wss://x/s", "headersHelper": "print-token"}
-    proj = str(tmp_path / "p")
+    proj = tmp_path / "p"
+    key = claude_project_key(proj)
     cj.write_text(
-        json.dumps({"mcpServers": {"u": entry}, "projects": {proj: {"mcpServers": {"l": entry}}}}),
+        json.dumps({"mcpServers": {"u": entry}, "projects": {key: {"mcpServers": {"l": entry}}}}),
         encoding="utf-8",
     )
     assert mcp.read_user_servers(cj)["u"]["headersHelper"] == cw.REDACTION_SENTINEL
-    local = mcp.read_project_local_servers(cj, Path(proj))
+    local = mcp.read_project_local_servers(cj, proj)
     assert local["l"]["headersHelper"] == cw.REDACTION_SENTINEL
 
 
@@ -763,8 +765,10 @@ def test_local_write_keyed_by_resolved_absolute_project_path(tmp_path: Path) -> 
     project_dir.mkdir()
     mcp.write_project_local_servers(cj, project_dir, {"s": {"command": "x"}})
     out = json.loads(cj.read_text(encoding="utf-8"))
-    assert str(project_dir.resolve()) in out["projects"]
-    assert out["projects"][str(project_dir.resolve())]["mcpServers"] == {"s": {"command": "x"}}
+    assert claude_project_key(project_dir.resolve()) in out["projects"]
+    assert out["projects"][claude_project_key(project_dir.resolve())]["mcpServers"] == {
+        "s": {"command": "x"}
+    }
 
 
 def test_local_write_preserves_other_projects_and_sibling_subtrees(tmp_path: Path) -> None:
@@ -777,11 +781,11 @@ def test_local_write_preserves_other_projects_and_sibling_subtrees(tmp_path: Pat
         json.dumps(
             {
                 "projects": {
-                    str(proj_a.resolve()): {
+                    claude_project_key(proj_a.resolve()): {
                         "hasTrustDialogAccepted": True,
                         "mcpServers": {"old": {"command": "x"}},
                     },
-                    str(proj_b.resolve()): {"hasTrustDialogAccepted": True},
+                    claude_project_key(proj_b.resolve()): {"hasTrustDialogAccepted": True},
                 },
                 "misc": 1,
             }
@@ -790,10 +794,10 @@ def test_local_write_preserves_other_projects_and_sibling_subtrees(tmp_path: Pat
     )
     mcp.write_project_local_servers(cj, proj_a, {"new": {"command": "y"}})
     out = json.loads(cj.read_text(encoding="utf-8"))
-    a_entry = out["projects"][str(proj_a.resolve())]
+    a_entry = out["projects"][claude_project_key(proj_a.resolve())]
     assert a_entry["mcpServers"] == {"new": {"command": "y"}}
     assert a_entry["hasTrustDialogAccepted"] is True  # sibling subtree preserved
-    assert out["projects"][str(proj_b.resolve())]["hasTrustDialogAccepted"] is True
+    assert out["projects"][claude_project_key(proj_b.resolve())]["hasTrustDialogAccepted"] is True
     assert out["misc"] == 1
 
 
@@ -811,7 +815,9 @@ def test_local_read_redacts_and_write_keeps_stored_secret(tmp_path: Path) -> Non
     mcp.write_project_local_servers(cj, project_dir, servers)
     out = json.loads(cj.read_text(encoding="utf-8"))
     assert (
-        out["projects"][str(project_dir.resolve())]["mcpServers"]["s"]["env"]["API_TOKEN"]
+        out["projects"][claude_project_key(project_dir.resolve())]["mcpServers"]["s"]["env"][
+            "API_TOKEN"
+        ]
         == "sk-live-real"
     )
 
@@ -1155,7 +1161,7 @@ def test_read_approvals_locked_even_when_claude_json_agrees(tmp_path: Path) -> N
 
 def _base_lists(cj: Path, project_dir: Path) -> dict[str, list[str]]:
     """Return the raw ~/.claude.json projects[] approval lists (no settings overlay)."""
-    proj = json.loads(cj.read_text(encoding="utf-8"))["projects"][str(project_dir)]
+    proj = json.loads(cj.read_text(encoding="utf-8"))["projects"][claude_project_key(project_dir)]
     return {
         "enabled": proj.get("enabledMcpjsonServers", []),
         "disabled": proj.get("disabledMcpjsonServers", []),
@@ -1197,7 +1203,7 @@ def test_write_approvals_drops_contradictory_base_pair_for_settings_owned(tmp_pa
         json.dumps(
             {
                 "projects": {
-                    str(project_dir): {
+                    claude_project_key(project_dir): {
                         "enabledMcpjsonServers": ["fs"],
                         "disabledMcpjsonServers": ["fs"],
                     }
@@ -1254,7 +1260,13 @@ def test_write_approvals_dedupes_preserved_base_duplicates(tmp_path: Path) -> No
     # already validated dup-free, so only a tampered base can reach the dedup path).
     cj, project_dir = _approvals_project(tmp_path)
     cj.write_text(
-        json.dumps({"projects": {str(project_dir): {"enabledMcpjsonServers": ["fs", "fs"]}}}),
+        json.dumps(
+            {
+                "projects": {
+                    claude_project_key(project_dir): {"enabledMcpjsonServers": ["fs", "fs"]}
+                }
+            }
+        ),
         encoding="utf-8",
     )
     _write_settings(project_dir / ".claude" / "settings.local.json", enabledMcpjsonServers=["fs"])
@@ -1637,7 +1649,7 @@ def test_route_local_scope_works_without_allow_user_scope(
     # keyed by the resolved absolute project path — never the project-scope .mcp.json.
     isolated = Path(os.environ["HOME"]) / ".claude.json"
     out = json.loads(isolated.read_text(encoding="utf-8"))
-    resolved_project = str((projects_root / "alpha").resolve())
+    resolved_project = claude_project_key((projects_root / "alpha").resolve())
     assert out["projects"][resolved_project]["mcpServers"]["srv"]["command"] == "/bin/foo"
     assert not (projects_root / "alpha" / ".mcp.json").exists()
 
@@ -1881,7 +1893,7 @@ def test_conversion_notes_for_user_and_local_scope(tmp_path: Path) -> None:
             {
                 "mcpServers": {"u": {"transport": "http", "url": "https://x/mcp"}},
                 "projects": {
-                    str(proj): {
+                    claude_project_key(proj): {
                         "mcpServers": {"l": {"type": "sse", "url": "u", "env": {"K": "v"}}}
                     }
                 },
@@ -1966,7 +1978,10 @@ def test_saving_converted_entries_fixes_user_and_local_scope(tmp_path: Path) -> 
     legacy = {"transport": "http", "url": "https://x/mcp", "env": {"K": "v"}}
     cj.write_text(
         json.dumps(
-            {"mcpServers": {"u": legacy}, "projects": {str(proj): {"mcpServers": {"l": legacy}}}}
+            {
+                "mcpServers": {"u": legacy},
+                "projects": {claude_project_key(proj): {"mcpServers": {"l": legacy}}},
+            }
         ),
         encoding="utf-8",
     )
@@ -1977,7 +1992,7 @@ def test_saving_converted_entries_fixes_user_and_local_scope(tmp_path: Path) -> 
     data = json.loads(cj.read_text(encoding="utf-8"))
     fixed = {"type": "http", "url": "https://x/mcp"}
     assert data["mcpServers"]["u"] == fixed
-    assert data["projects"][str(proj)]["mcpServers"]["l"] == fixed
+    assert data["projects"][claude_project_key(proj)]["mcpServers"]["l"] == fixed
 
 
 def test_route_read_returns_conversion_notes(write_config, tmp_path, projects_root) -> None:
@@ -2004,7 +2019,7 @@ def test_route_read_returns_local_scope_conversion_notes(
     write_config, tmp_path, projects_root
 ) -> None:
     isolated = Path(os.environ["HOME"]) / ".claude.json"
-    key = str((projects_root / "alpha").resolve())
+    key = claude_project_key((projects_root / "alpha").resolve())
     isolated.write_text(
         json.dumps(
             {"projects": {key: {"mcpServers": {"l": {"transport": "ws", "url": "wss://x"}}}}}
@@ -2360,7 +2375,10 @@ def test_destination_binding_on_user_and_local_scope(tmp_path: Path) -> None:
     proj = tmp_path / "p"
     cj.write_text(
         json.dumps(
-            {"mcpServers": {"u": _BOUND}, "projects": {str(proj): {"mcpServers": {"l": _BOUND}}}}
+            {
+                "mcpServers": {"u": _BOUND},
+                "projects": {claude_project_key(proj): {"mcpServers": {"l": _BOUND}}},
+            }
         ),
         encoding="utf-8",
     )
@@ -2446,7 +2464,9 @@ def test_route_read_takes_entries_hash_and_notes_from_one_read(
     else:
         target = isolated
         target.write_text(
-            json.dumps({"projects": {str(alpha): {"mcpServers": {"s": _LEGACY_LOCAL}}}}),
+            json.dumps(
+                {"projects": {claude_project_key(alpha): {"mcpServers": {"s": _LEGACY_LOCAL}}}}
+            ),
             encoding="utf-8",
         )
     original = target.read_bytes()
@@ -2476,7 +2496,12 @@ def test_read_servers_view_matches_the_individual_readers(tmp_path: Path) -> Non
     cj = tmp_path / "claude.json"
     proj = tmp_path / "p"
     cj.write_text(
-        json.dumps({**_LEGACY_MAP, "projects": {str(proj): {"mcpServers": {"l": _LEGACY_LOCAL}}}}),
+        json.dumps(
+            {
+                **_LEGACY_MAP,
+                "projects": {claude_project_key(proj): {"mcpServers": {"l": _LEGACY_LOCAL}}},
+            }
+        ),
         encoding="utf-8",
     )
     project = mcp.read_servers_view("project", claude_json=cj, project_dir=tmp_path)

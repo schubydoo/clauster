@@ -29,6 +29,7 @@ from clauster import config_write as cw
 from clauster import config_write_mcp as mcp
 from clauster import config_write_mcp_cli as mcp_cli
 from clauster.app import create_app
+from clauster.claude_json import claude_project_key
 from clauster.config import load_config
 
 # The fake `claude` stub is an extensionless POSIX shebang script; Windows CreateProcess
@@ -722,7 +723,7 @@ def test_project_approvals_write_preserves_siblings(tmp_path: Path) -> None:
         json.dumps(
             {
                 "projects": {
-                    str(project_dir.resolve()): {
+                    claude_project_key(project_dir.resolve()): {
                         "hasTrustDialogAccepted": True,
                         "mcpServers": {"x": {"command": "y"}},
                     }
@@ -734,7 +735,7 @@ def test_project_approvals_write_preserves_siblings(tmp_path: Path) -> None:
     )
     mcp.write_project_approvals(cj, project_dir, ["a"], [])
     out = json.loads(cj.read_text(encoding="utf-8"))
-    entry = out["projects"][str(project_dir.resolve())]
+    entry = out["projects"][claude_project_key(project_dir.resolve())]
     assert entry["hasTrustDialogAccepted"] is True
     assert entry["mcpServers"] == {"x": {"command": "y"}}
     assert entry["enabledMcpjsonServers"] == ["a"]
@@ -826,7 +827,9 @@ def _seed_scope(tmp_path: Path, scope: str, servers: dict) -> tuple[Path, Path]:
     elif scope == "user":
         cj.write_text(json.dumps({"mcpServers": servers}))
     else:
-        cj.write_text(json.dumps({"projects": {str(project_dir): {"mcpServers": servers}}}))
+        cj.write_text(
+            json.dumps({"projects": {claude_project_key(project_dir): {"mcpServers": servers}}})
+        )
     return cj, project_dir
 
 
@@ -837,7 +840,7 @@ def _stored_scope(cj: Path, project_dir: Path, scope: str) -> dict:
     data = json.loads(cj.read_text())
     if scope == "user":
         return data["mcpServers"]
-    return data["projects"][str(project_dir)]["mcpServers"]
+    return data["projects"][claude_project_key(project_dir)]["mcpServers"]
 
 
 def _write_entry(cj: Path, project_dir: Path, scope: str, name: str, entry: dict, op: str):
@@ -1344,7 +1347,7 @@ def test_route_server_local_scope_add_with_secret_bypasses_cli(
     assert not argv_file.exists()  # CLI never spawned for a secret-bearing entry
     isolated = Path(os.environ["HOME"]) / ".claude.json"
     out = json.loads(isolated.read_text(encoding="utf-8"))
-    resolved_project = str((projects_root / "alpha").resolve())
+    resolved_project = claude_project_key((projects_root / "alpha").resolve())
     assert (
         out["projects"][resolved_project]["mcpServers"]["l"]["env"]["API_TOKEN"] == "sk-live-real"
     )
