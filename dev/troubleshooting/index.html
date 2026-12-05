@@ -3042,15 +3042,31 @@ that answers but always takes more than 1 second stays hidden.</p>
   <code>projects_root</code>. Clauster leaves that session out of the dashboard counts until
   the folder answers. It does not show the session as external, does not offer to
   adopt it, and does not take it as a reason to remove a stopped card.</li>
-<li>On Linux and macOS, if the project folder itself does not answer, <strong>Start</strong>,
-  <strong>Stop</strong>, <strong>Resume</strong>, <strong>Adopt</strong> and <strong>Forget</strong> for that project do not finish
-  until the folder answers. The dashboard and the other projects keep working.</li>
+<li>If the project folder itself does not answer, <strong>Start</strong>, <strong>Stop</strong>, <strong>Resume</strong>,
+  <strong>Adopt</strong> and <strong>Forget</strong> for that project fail with a 409 and the message
+  <code>the folder of '&lt;name&gt;' did not answer (a hung mount?); try again when it answers</code>.
+  The first action waits up to 1 second. The next ones fail at once until the folder
+  answers. A refused action does not run later, so click it again when the folder
+  answers. <strong>Restart</strong> fails with the same 409, or with a 404 <code>project '&lt;name&gt;' not
+  found</code> when the project already left the list. <code>clauster stop</code> exits with 1 and the
+  same message. So Clauster cannot stop a bridge in that folder until the folder
+  answers. The dashboard and the other projects keep working. If <code>projects_root</code>
+  itself hangs, these actions fail for every project, at once after the first wait.
+  On some FUSE mounts, a lookup that waits in one folder also holds the lookups of the
+  other folders in the same directory, so those projects hang and fail the same way.</li>
 <li>A live standard bridge that Clauster does not manage can run in a folder that does
   not answer. A standard <strong>Start</strong> or <strong>Resume</strong> and an <strong>Adopt</strong> for that project
   then fail with <code>did not answer (a hung mount?); try again when it answers</code>.
-  Clauster does not start a second bridge beside the live one. On Linux and macOS,
-  the previous item applies instead when the project folder hung before the action
-  started.</li>
+  Clauster does not start a second bridge beside the live one.</li>
+<li>A one-shot command, such as <code>clauster doctor</code> or <code>clauster stop</code>, prints its result
+  after a few seconds. On a FUSE mount, the command then does not return to the shell
+  prompt until the mount answers. The thread that waits for the mount is in the
+  kernel, and the kernel does not end a process while one of its threads waits for an
+  answer from a FUSE server. <code>Ctrl-C</code> and <code>kill -9</code> do not help. Clauster cannot avoid
+  this from inside the process. The command returns when the mount answers or when the
+  FUSE server process (for example <code>sshfs</code>) ends. An unmount alone does not end the
+  wait: <code>fusermount3 -u</code> fails with "Device or resource busy", and <code>fusermount3 -uz</code>
+  detaches the mount but leaves the command waiting.</li>
 <li>Each folder that does not answer can hold all of Clauster, <code>/healthz</code> included, for
   up to 1 second the first time Clauster meets it. Two session folders under the
   same hung mount count as two folders. If many folders hang at the same time,
