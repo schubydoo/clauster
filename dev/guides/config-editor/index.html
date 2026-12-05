@@ -2443,13 +2443,30 @@ from going to a new host. Type each masked value again, then save. The top level
 of the file is not such an object, so an <code>env</code> mask is not bound to a <code>url</code> in
 another key. The marketplace keys keep their own rule, described in
 <a href="#plugins-and-marketplaces">Plugins and marketplaces</a>.</p>
-<p>The rule has these limits:</p>
+<p><code>env.ANTHROPIC_BASE_URL</code> has a rule of its own. Claude Code sends its API
+requests to that URL, with the values of <code>env.ANTHROPIC_API_KEY</code>,
+<code>env.ANTHROPIC_AUTH_TOKEN</code>, <code>env.ANTHROPIC_CUSTOM_HEADERS</code>,
+<code>env.CLAUDE_CODE_OAUTH_TOKEN</code> and the output of <code>apiKeyHelper</code>. If you change,
+add or remove <code>env.ANTHROPIC_BASE_URL</code> while one of these five still shows
+<code>********</code>, the save is refused (<code>422</code>, "a url changed") and the file is not
+changed. The message names each masked value. Type each one again, or delete
+it, then save. A save that removes the whole <code>env</code> object removes the URL too.
+Clauster compares these <code>env</code> names without case, because Windows reads
+environment names that way. Other <code>env</code> masks are not bound to the URL.</p>
+<p>The <code>ANTHROPIC_BASE_URL</code> rule compares one settings file only. If the URL and
+the credential are in files of two different scopes, a change of the URL keeps
+the credential in the other file. If no gateway credential is set at all, Claude Code sends the
+claude.ai login token of the host to the URL. No mask is involved, so Clauster
+does not refuse that save. Set the URL only to a host that you trust with that
+login.</p>
+<p>The <code>url</code> rule has these limits:</p>
 <ul>
 <li>Only a key named exactly <code>url</code> counts. A mask is not bound to <code>baseUrl</code>,
-  <code>endpoint</code> or a URL in a list of strings. In <code>env</code>, a mask is not bound to a
-  variable such as <code>ANTHROPIC_BASE_URL</code>, so if you change that variable, the
-  masked <code>ANTHROPIC_AUTH_TOKEN</code> keeps its stored value. Type the token again when
-  you change the URL it is sent to.</li>
+  <code>endpoint</code> or a URL in a list of strings. In <code>env</code>, only
+  <code>ANTHROPIC_BASE_URL</code> counts. A mask is not bound to another URL variable, such
+  as <code>ANTHROPIC_BEDROCK_BASE_URL</code>, <code>ANTHROPIC_FOUNDRY_BASE_URL</code> or
+  <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>. Type a credential again when you change the URL
+  it is sent to.</li>
 <li>A mask with no <code>url</code> on its own path binds to the nearest object or list above
   it that holds one. For example, in <code>{"p1": {"apiKey": "********"}, "p2": {"url": "..."}}</code>
   the mask is bound to the whole object, so a change to the <code>url</code> of <code>p2</code> refuses
@@ -3066,6 +3083,16 @@ The scope rules and the update results below were checked against Claude Code
   runs it. Clauster never passes <code>-y</code> or <code>--accept-command</code>, so Claude Code
   refuses the install and the tab shows the error. To install such a plugin,
   read the command and run <code>claude plugin install</code> from a terminal on the host.</li>
+<li><strong>An action is refused when <code>~/.claude.json</code> holds a number that Claude Code
+  cannot write back.</strong> Claude Code 2.1.336 saves the whole <code>~/.claude.json</code>
+  again on Enable and Uninstall. It does the same on every command when a
+  start-up migration of a new CLI version is pending. It writes a number such
+  as <code>1e400</code>, <code>Infinity</code> or <code>NaN</code> as <code>null</code>. So before any plugin or marketplace
+  action, Clauster reads that file. If the file holds such a number, the action
+  is refused (<code>422</code>), the file stays byte-identical, and <code>claude plugin</code> does
+  not run. If the file cannot be read, the action is refused (<code>400</code>). The repair
+  is in <a href="../../troubleshooting/#claudejson-exists-but-is-not-a-valid-json-object">Troubleshooting</a>.
+  The reads of the Plugins tab run <code>claude plugin</code> with no such check.</li>
 <li><strong>Enable and Disable can refuse a plugin that already has that state.</strong> The
   badge on each row shows the merged state from all scopes. If the plugin is
   already enabled at the scope you chose, Claude Code refuses and names that

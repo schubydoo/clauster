@@ -2152,10 +2152,16 @@ float (such as <code>1e400</code>, or an integer with 400 digits). If the file e
 parse, or holds such a number, every write stops with an error and the file stays
 byte-identical. A write that would add such a number stops the same way, so Clauster
 never writes one. The <code>claude mcp</code> CLI saves the whole file again and writes such a
-number as <code>null</code>. So before a config-write runs that CLI, Clauster reads the file the
-same way and stops with the same refusal. This check and the CLI run are two steps, and
-the CLI takes no lock. A change that another program makes to the file between them is
-not seen.
+number as <code>null</code>. The <code>claude plugin</code> CLI does the same on <code>enable</code> and <code>uninstall</code>, and
+any <code>claude</code> command does it when a start-up migration of a new CLI version is pending.
+So before a config-write runs the <code>claude mcp</code> CLI, or a plugin or marketplace action
+runs the <code>claude plugin</code> CLI, Clauster reads the file the same way and stops with the
+same refusal. This check and the CLI run are two steps, and the CLI takes no lock. A
+change that another program makes to the file between them is not seen. Every read of
+the Plugins tab (a list, the plugin details, the plugins that a marketplace offers) and
+every other <code>claude</code> process that Clauster starts, such as a bridge, run without this
+check. So after a CLI upgrade, the first of them can still write such a number as
+<code>null</code>.
 Clauster does not replace a file that it cannot read with only the keys it sets. See <a href="../troubleshooting/#claudejson-exists-but-is-not-a-valid-json-object">Troubleshooting</a>
 for the repair.</p>
 <blockquote>

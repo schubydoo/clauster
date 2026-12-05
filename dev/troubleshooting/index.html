@@ -2953,6 +2953,8 @@ or a background-session dispatch fails with this message:</p>
 At any scope, a save or remove of an MCP server that runs the <code>claude mcp</code> CLI fails
 with it too, and so does a reset of the project MCP choices. The CLI saves the whole
 <code>~/.claude.json</code> again at every scope, and it writes a number such as <code>1e400</code> as <code>null</code>.
+Every plugin and marketplace action on the Plugins tab fails with it too, before the
+<code>claude plugin</code> CLI runs, for the same reason.
 A start without Trust fails with <code>directory not trusted</code>, because Clauster reads a file
 it cannot parse as "nothing is trusted".</p>
 <p><strong>Cause:</strong> the <code>~/.claude.json</code> of the user that runs Clauster exists but does not
