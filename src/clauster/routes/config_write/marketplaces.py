@@ -190,6 +190,13 @@ async def api_config_write_marketplaces_action(
 
     cwd = _base.plugin_cli_cwd(config, runner, scope, project or "")
     binary = config.claude.binary
+    # TASK-605: every verb saves ~/.claude.json again when a CLI start-up migration is
+    # pending, and writes a number Clauster refuses (1e400) as null. Checked before the
+    # first spawn, the update's `marketplace list` read included.
+    try:
+        await asyncio.to_thread(config_write.require_claude_json_parseable, runner.claude_json)
+    except config_write.ConfigWriteError as exc:
+        raise _base.map_config_write_error(exc) from exc
     # TASK-517: an update reports whether each marketplace's plugin list changed, from a
     # read of its checkout before and after. A failed read BEFORE fails closed, nothing run.
     # TASK-532: only a github, git or url source keeps a copy that the update rewrites (a

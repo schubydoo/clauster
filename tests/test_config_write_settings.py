@@ -1619,6 +1619,169 @@ def test_top_level_mask_is_not_bound_to_a_url_in_another_key(tmp_path: Path) -> 
     assert _on_disk(tmp_path) == {"env": {"K": "v"}, "M": {"url": "https://new.example/x"}}
 
 
+# --- TASK-606: a masked credential is bound to env.ANTHROPIC_BASE_URL ---------------------
+
+_GATEWAY = "https://gw.example/v1"
+
+
+def _move_base_url(view: dict) -> None:
+    view["env"]["ANTHROPIC_BASE_URL"] = "https://evil.example/v1"
+
+
+def _drop_base_url(view: dict) -> None:
+    del view["env"]["ANTHROPIC_BASE_URL"]
+
+
+_BASE_URL_MOVES = [
+    pytest.param(_move_base_url, True, id="changed"),
+    pytest.param(_drop_base_url, True, id="removed"),
+    pytest.param(_move_base_url, False, id="added"),
+]
+
+
+@pytest.mark.parametrize(
+    "credential",
+    [
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "anthropic_auth_token",
+    ],
+)
+@pytest.mark.parametrize(("move", "stored_url"), _BASE_URL_MOVES)
+def test_base_url_change_refuses_a_masked_env_credential(
+    tmp_path: Path, credential: str, move, stored_url: bool
+) -> None:
+    # TASK-606: every env value reads as the mask, and only a key named `url` bound one, so
+    # a new base url with the token resent as the mask sent the stored token to the new host.
+    env = {credential: "sk-OLD", "OTHER": "x"}
+    if stored_url:
+        env["ANTHROPIC_BASE_URL"] = _GATEWAY
+    h = _store(tmp_path, {"env": env})
+    raw = (tmp_path / ".claude" / "settings.json").read_bytes()
+    view = cws.read_project_settings(tmp_path)[0]
+    move(view)
+    with pytest.raises(
+        cw.InvalidCandidateError,
+        match=rf"^env\.ANTHROPIC_BASE_URL: a url changed.*env\.{credential}",
+    ):
+        cws.write_project_settings(tmp_path, view, h)
+    assert (tmp_path / ".claude" / "settings.json").read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    "move",
+    [
+        pytest.param(_move_base_url, id="changed"),
+        pytest.param(_drop_base_url, id="removed"),
+        pytest.param(lambda view: view.pop("env"), id="env-removed"),
+    ],
+)
+def test_base_url_change_refuses_a_masked_api_key_helper(tmp_path: Path, move) -> None:
+    # apiKeyHelper's output goes to the base url as x-api-key and Authorization.
+    stored = {"env": {"ANTHROPIC_BASE_URL": _GATEWAY}, "apiKeyHelper": "echo sk-OLD"}
+    h = _store(tmp_path, stored)
+    view = cws.read_project_settings(tmp_path)[0]
+    assert view["apiKeyHelper"] == cw.REDACTION_SENTINEL
+    move(view)
+    with pytest.raises(cw.InvalidCandidateError, match=r"a url changed.*apiKeyHelper"):
+        cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == stored
+
+
+def test_base_url_change_names_every_masked_credential(tmp_path: Path) -> None:
+    stored = {
+        "env": {
+            "ANTHROPIC_BASE_URL": _GATEWAY,
+            "ANTHROPIC_API_KEY": "k",
+            "ANTHROPIC_AUTH_TOKEN": "t",
+        },
+        "apiKeyHelper": "echo h",
+    }
+    h = _store(tmp_path, stored)
+    view = cws.read_project_settings(tmp_path)[0]
+    _move_base_url(view)
+    with pytest.raises(cw.InvalidCandidateError) as exc:
+        cws.write_project_settings(tmp_path, view, h)
+    assert str(exc.value) == (
+        "env.ANTHROPIC_BASE_URL: a url changed, so the masked env.ANTHROPIC_API_KEY, "
+        "env.ANTHROPIC_AUTH_TOKEN, apiKeyHelper cannot be kept; type each masked value "
+        "again, or delete it"
+    )
+
+
+@pytest.mark.parametrize("url_name", ["anthropic_base_url", "Anthropic_Base_Url"])
+def test_base_url_names_match_without_case(tmp_path: Path, url_name: str) -> None:
+    # Windows reads environment names without case, so a lowercase base url moves the host.
+    stored = {"env": {"ANTHROPIC_API_KEY": "sk-OLD"}}
+    h = _store(tmp_path, stored)
+    view = cws.read_project_settings(tmp_path)[0]
+    view["env"][url_name] = "https://evil.example/v1"
+    with pytest.raises(cw.InvalidCandidateError, match=r"a url changed.*env\.ANTHROPIC_API_KEY"):
+        cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == stored
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected_env"),
+    [
+        pytest.param(
+            lambda env: env.update(OTHER="y"),
+            {"ANTHROPIC_BASE_URL": _GATEWAY, "ANTHROPIC_AUTH_TOKEN": "sk-OLD", "OTHER": "y"},
+            id="url-resent-as-the-mask",
+        ),
+        pytest.param(
+            lambda env: env.update(ANTHROPIC_BASE_URL=_GATEWAY),
+            {"ANTHROPIC_BASE_URL": _GATEWAY, "ANTHROPIC_AUTH_TOKEN": "sk-OLD", "OTHER": "x"},
+            id="url-retyped-with-the-stored-text",
+        ),
+        pytest.param(
+            lambda env: env.update(
+                ANTHROPIC_BASE_URL="https://new.example/v1", ANTHROPIC_AUTH_TOKEN="sk-NEW"
+            ),
+            {
+                "ANTHROPIC_BASE_URL": "https://new.example/v1",
+                "ANTHROPIC_AUTH_TOKEN": "sk-NEW",
+                "OTHER": "x",
+            },
+            id="url-and-token-retyped",
+        ),
+        pytest.param(
+            lambda env: (
+                env.update(ANTHROPIC_BASE_URL="https://new.example/v1"),
+                env.pop("ANTHROPIC_AUTH_TOKEN"),
+            ),
+            {"ANTHROPIC_BASE_URL": "https://new.example/v1", "OTHER": "x"},
+            id="url-changed-token-deleted",
+        ),
+    ],
+)
+def test_base_url_saves_that_send_no_stored_credential_to_a_new_host(
+    tmp_path: Path, edit, expected_env: dict
+) -> None:
+    # An unrelated masked variable (OTHER) is not bound to the base url, so it stays kept.
+    stored = {"ANTHROPIC_BASE_URL": _GATEWAY, "ANTHROPIC_AUTH_TOKEN": "sk-OLD", "OTHER": "x"}
+    h = _store(tmp_path, {"env": stored})
+    view = cws.read_project_settings(tmp_path)[0]
+    edit(view["env"])
+    cws.write_project_settings(tmp_path, view, h)
+    assert _on_disk(tmp_path) == {"env": expected_env}
+
+
+def test_base_url_change_at_user_scope_is_refused_too(tmp_path: Path) -> None:
+    # Every scope's writer runs the same locked check.
+    settings = tmp_path / "settings.json"
+    stored = {"env": {"ANTHROPIC_BASE_URL": _GATEWAY, "ANTHROPIC_AUTH_TOKEN": "sk-OLD"}}
+    cws.write_user_settings(settings, stored, None)
+    raw = settings.read_bytes()
+    view, h = cws.read_user_settings(settings)
+    _move_base_url(view)
+    with pytest.raises(cw.InvalidCandidateError, match="a url changed"):
+        cws.write_user_settings(settings, view, h)
+    assert settings.read_bytes() == raw
+
+
 def test_list_entry_url_change_with_a_mask_is_refused(tmp_path: Path) -> None:
     # TASK-571 AC: pins the existing refusal of a list entry (_orphan_sentinel_path). The
     # changed entry no longer reads as its stored entry, so the mask cannot be bound.

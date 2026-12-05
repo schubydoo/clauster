@@ -135,8 +135,8 @@ async def api_config_write_plugins_action(
     # Gate order (the #819/#768 fix, extended with the install-specific
     # confirm): capability -> scope-enum 422 -> base scope confirm 400 ->
     # op/plugin-id shape 422 -> [install only] plugin-id confirm 400 ->
-    # path resolve/contain (400/404) -> the CLI dispatch itself (404
-    # not-found, or 400 for any other CLI failure).
+    # path resolve/contain (400/404) -> ~/.claude.json read (422/400, TASK-605)
+    # -> the CLI dispatch itself (404 not-found, or 400 for any other CLI failure).
     scope = body.get("scope", "project")
     config_write.require_capability(config, scope)
     if scope not in ("project", "user", "local"):
@@ -175,6 +175,13 @@ async def api_config_write_plugins_action(
     cwd = _base.plugin_cli_cwd(config, runner, scope, project or "")
     binary = config.claude.binary
     project_dir = None if scope == "user" else cwd
+    # TASK-605: `enable` and `uninstall` save ~/.claude.json again, and every verb does so
+    # when a CLI start-up migration is pending; the CLI writes a number Clauster refuses
+    # (1e400) as null. Checked before the first spawn, the update's `list` read included.
+    try:
+        await asyncio.to_thread(config_write.require_claude_json_parseable, runner.claude_json)
+    except config_write.ConfigWriteError as exc:
+        raise _base.map_config_write_error(exc) from exc
     # TASK-517: an update reports what it changed, from a `plugin list` read before and
     # after it. A failed read BEFORE fails the request closed, with nothing run yet.
     before: list[Any] = []
