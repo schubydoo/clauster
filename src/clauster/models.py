@@ -187,6 +187,10 @@ class RemoteControlInstance(BaseModel):
     # Separate from `error_detail`, which holds the bridge's own output. Not persisted, like
     # `notice`: it describes this run of this bridge.
     task_limit_note: str | None = None
+    # A task limit refused forks while this bridge was RUNNING (TASK-589). Set by the poll
+    # loop only for a bridge in its own scope, and cleared when the row gets a new pid. Not
+    # persisted, like `task_limit_note`.
+    task_limit_alert: str | None = None
     # The `claude` release the bridge PROCESS is running (#1275) — read off the live process
     # tree by `procutil.running_claude_version` on every liveness poll, and cleared the tick
     # a bridge stops. Deliberately NOT persisted (`SessionRunner._persist_subset` builds its

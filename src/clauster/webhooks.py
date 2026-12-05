@@ -2,16 +2,17 @@
 
 When enabled, each configured URL receives a JSON ``POST`` on a lifecycle event. The
 original four are bridge events (``spawn`` / ``ready`` / ``stop`` / ``crash``); #432
-adds ``bg-settled``, ``permission-needed``, and ``clone-done``. The emitter is
+adds ``bg-settled``, ``permission-needed``, and ``clone-done``, and TASK-589 adds
+``task-limit``. The emitter is
 **fail-open**: a slow endpoint is bounded by the configured timeout, and any error is
 logged and swallowed — a broken webhook must never affect a lifecycle transition. The
 POST is async I/O, so callers fire it off the event loop and never await it on a
 lifecycle path.
 
 Per-event default policy lives in :meth:`WebhooksConfig.event_enabled`: an absent
-bridge-event key defaults to enabled (the historical contract), an absent #432 key
-defaults to disabled (opt in explicitly), so a sensitive "come look" signal never
-starts egressing on upgrade alone.
+bridge-event key defaults to enabled (the historical contract), an absent #432 or
+``task-limit`` key defaults to disabled (opt in explicitly), so a sensitive "come look"
+signal never starts egressing on upgrade alone.
 
 URLs come only from config (an operator-trusted source) and are scheme-checked
 (``http``/``https`` only) at construction, so a malformed URL disables that target

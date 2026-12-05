@@ -941,6 +941,12 @@
                 <span class="text-secondary small ms-1" data-test="bridge-claude-version" x-cloak
                       x-show="i.claude_version" :title="'Running Claude ' + i.claude_version"
                       x-text="i.claude_version ? 'claude ' + i.claude_version : ''"></span>
+                {# The task limit refused forks while this bridge runs (TASK-589). Warning, not
+                   danger: the bridge still runs. `-emphasis` for the same contrast reason as
+                   connect-notice. Plain text, readable at any time. #}
+                <span class="text-warning-emphasis small ms-1" data-test="bridge-task-limit-alert"
+                      x-show="taskLimitAlertOf(i.rk)" x-cloak
+                      x-text="taskLimitAlertOf(i.rk)"></span>
                 <span class="ms-auto d-flex flex-wrap justify-content-end gap-1">
                   <a class="btn btn-sm btn-primary" target="_blank" rel="noopener"
                      x-show="sessionUrlOf(i.rk)" x-cloak :href="sessionUrlOf(i.rk)"

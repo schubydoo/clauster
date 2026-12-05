@@ -349,6 +349,7 @@ webhooks:
     bg-settled: true
     permission-needed: true
     clone-done: true
+    task-limit: true
 ```
 
 ### Events
@@ -361,6 +362,10 @@ webhooks:
   highest-value "come look" signal), and `clone-done` (a clone finished). **Default
   off** — opt in per key, so a sensitive attention signal never starts egressing on
   upgrade alone. Each carries an `event_type` discriminator and a distinct shape.
+- **`task-limit`** — the task limit of a running bridge refused a process or
+  thread start, at most once per bridge process in 10 minutes (see
+  [Contain one project's task use](#contain-one-projects-task-use)). It has the
+  bridge-event payload. **Default off.**
 
 Every payload is redaction-safe by construction — the raw `session_<ULID>` (a
 correlatable but non-reversible `session_ref` is sent instead), clone URLs, and
@@ -578,6 +583,28 @@ The limit has these caveats:
   of `clauster.service` no longer apply to them. The user manager's limits apply.
 - **A stopped user manager stops the scopes.** Linger keeps the manager running
   after logout.
+
+When the limit refuses a process or thread start of a running bridge, Clauster
+shows it on the card of that bridge. The text gives the number of refused
+starts of that bridge process. Clauster reads the `pids.events` counter of the
+bridge scope at each poll and compares it with the previous poll. The alert has
+these limits:
+
+- **Only a bridge in its own scope alerts.** A bridge that started with no
+  limit shares the counter of the service cgroup, so Clauster cannot tell which
+  bridge a refusal belongs to.
+- **An outbound alert is opt-in.** Set `notifications.notify_on_task_limit: true`
+  for a notification, and `webhooks.events.task-limit: true` for the
+  `task-limit` webhook event. Both are off by default.
+- **One alert per bridge process in 10 minutes.** More refusals in that time
+  update the card, but send nothing. A new bridge process, for example after a
+  resume, starts with a clean card and a new 10-minute period.
+- **Only a running bridge alerts.** A refusal while a bridge starts gives no
+  alert, except in the last poll interval before the bridge is running: the
+  first poll after the start can count those refusals.
+- **Clauster sees only refusals while it runs.** A refusal while Clauster is
+  stopped gives no alert. `clauster doctor` still shows it.
+- **It needs Linux.** On macOS and Windows there is no counter, so nothing alerts.
 
 To see task use, run `clauster doctor`. The `service tasks` check shows the
 current count, the limit, and how many process or thread starts the limit

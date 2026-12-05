@@ -350,7 +350,10 @@ class InstanceDefaults(BaseModel):
         "yet. Off by default. **Caveats:** needs "
         "Linux, systemd and `loginctl enable-linger`; without them bridges start with no "
         "limit and `clauster doctor` warns. A standard bridge shares one limit across its "
-        "sessions, and a bridge at its limit can still fail or die. Scoped bridges leave the "
+        "sessions, and a bridge at its limit can still fail or die. When the limit refuses "
+        "forks of a running bridge, its card shows it, and `notifications.notify_on_task_limit` "
+        "and the `task-limit` webhook event alert at most once per bridge process in 10 "
+        "minutes (both off by default). Scoped bridges leave the "
         "service cgroup, so the unit's resource limits no longer apply to them. Accepts 128 "
         "to 4194304. Applies at the next bridge start. Set it in the config file: the "
         "dashboard config editor cannot change it.",
@@ -1135,6 +1138,7 @@ _NOTIFY_EVENTS: dict[str, str] = {
     "permission-needed": "notify_on_permission",
     "session-ended": "notify_on_session_end",
     "reconnect-failed": "notify_on_reconnect_failed",
+    "task-limit": "notify_on_task_limit",
 }
 
 
@@ -1154,10 +1158,10 @@ class NotificationsConfig(BaseModel):
 
     Both channels read the per-event ``notify_on_*`` toggles, but the browser channel
     observes only ``crash`` / ``ready`` / ``stop`` — the three statuses the dashboard
-    poll can see. ``permission-needed``, ``session-ended`` and ``reconnect-failed`` are
-    outbound-only and have no browser effect. ``crash`` defaults ON (the historical
-    behaviour); every other event defaults OFF, so an upgrade never starts emitting a
-    new "come look" signal without an explicit opt-in.
+    poll can see. ``permission-needed``, ``session-ended``, ``reconnect-failed`` and
+    ``task-limit`` are outbound-only and have no browser effect. ``crash`` defaults ON
+    (the historical behaviour); every other event defaults OFF, so an upgrade never starts
+    emitting a new "come look" signal without an explicit opt-in.
     """
 
     enabled: bool = Field(
@@ -1201,6 +1205,12 @@ class NotificationsConfig(BaseModel):
         default=False,
         description="Notify when a resume/reconnect attempt fails to bring a bridge back up.",
     )
+    notify_on_task_limit: bool = Field(
+        default=False,
+        description="Notify when the task limit of a running bridge refuses a new process or "
+        "thread (`instance_defaults.bridge_task_limit`). At most one notification per bridge "
+        "process in 10 minutes. Outbound only.",
+    )
 
     def event_enabled(self, event: str) -> bool:
         """Whether ``event`` should fire a notification (looks up its ``notify_on_*`` toggle).
@@ -1222,7 +1232,9 @@ _WEBHOOK_DEFAULT_ON_EVENTS = frozenset({"spawn", "ready", "stop", "crash"})
 # prompt) or fire from a subsystem the operator didn't opt into, so a config that
 # turns webhooks on must explicitly request each one rather than have it appear
 # silently on upgrade. Order is the documented event taxonomy, not significant.
-_WEBHOOK_DEFAULT_OFF_EVENTS = frozenset({"bg-settled", "permission-needed", "clone-done"})
+_WEBHOOK_DEFAULT_OFF_EVENTS = frozenset(
+    {"bg-settled", "permission-needed", "clone-done", "task-limit"}
+)
 
 # Every accepted ``events`` key. A key outside this set is a typo and fails load.
 _WEBHOOK_KNOWN_EVENTS = _WEBHOOK_DEFAULT_ON_EVENTS | _WEBHOOK_DEFAULT_OFF_EVENTS
@@ -1235,15 +1247,16 @@ class WebhooksConfig(BaseModel):
     lifecycle event. The original four are bridge events (``spawn`` / ``ready`` /
     ``stop`` / ``crash``); #432 adds ``bg-settled`` (a ``claude --bg`` background job
     settled), ``permission-needed`` (a hosted session parked a tool-permission prompt
-    — the "come look" signal), and ``clone-done`` (a project clone finished). **Fail-
+    — the "come look" signal), and ``clone-done`` (a project clone finished). TASK-589
+    adds ``task-limit`` (the task limit of a running bridge refused forks). **Fail-
     open:** a slow or failing webhook is bounded by ``timeout_seconds`` and its error
     is logged and swallowed — it never blocks or breaks a lifecycle transition. URLs
     come only from this config (an operator-trusted source), not from runtime/user
     input.
 
     Default policy differs by event age: the **original four default to enabled** when
-    their key is absent (the historical contract); the **three #432 events default to
-    disabled** when absent (an operator must opt in to each, so a sensitive "come look"
+    their key is absent (the historical contract); the **#432 events and ``task-limit``
+    default to disabled** when absent (an operator must opt in to each, so a sensitive "come look"
     signal never starts egressing on upgrade alone).
 
     Scope: bridge events fire for bridges Clauster spawns and manages. A bridge
@@ -1275,8 +1288,8 @@ class WebhooksConfig(BaseModel):
         default_factory=lambda: {"spawn": True, "ready": True, "stop": True, "crash": True},
         description="Which lifecycle events to emit. Bridge keys `spawn`/`ready`/`stop`/"
         "`crash` default to enabled when absent; the #432 keys `bg-settled`/"
-        "`permission-needed`/`clone-done` default to DISABLED when absent (opt in "
-        "explicitly).",
+        "`permission-needed`/`clone-done` and `task-limit` default to DISABLED when absent "
+        "(opt in explicitly).",
     )
     block_private_targets: bool = Field(
         default=False,
