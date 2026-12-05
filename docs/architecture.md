@@ -140,7 +140,8 @@ a PTY keeper sidecar:
 - **Genuinely restores prior conversation context** on Resume (`--continue` true
   resume) — it restores rather than recaps.
 - The keeper **owns the PTY** and outlives a Clauster restart; it is stopped by
-  signal.
+  signal (on Windows, by a stop request file that it relays as Ctrl-C into the
+  ConPTY).
 
 The mode is recorded on a bridge's instance **at launch** — `claude.launch_mode`
 seeds new bridges only and never re-modes a running or stopped one. Stop and

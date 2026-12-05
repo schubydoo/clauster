@@ -222,7 +222,9 @@ can branch on the body without parsing `event`.
   ```
 
   `settled` is `true` only for a confirmed cloud-deregistering stop; `removed` reports
-  whether the job row was dropped. `detail` (a human-readable note, or `null`) is redacted
+  whether the job row was dropped. A stop on Windows reports `settled: false`, because
+  Clauster does not confirm the cloud deregistration there
+  ([Platform support](reference/platforms.md#notes), note 3). `detail` (a human-readable note, or `null`) is redacted
   before egress.
 
 - **`permission-needed`** — a hosted session parked a tool-permission prompt that needs an

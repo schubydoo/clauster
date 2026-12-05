@@ -195,7 +195,9 @@ async def api_stop_agent(job_id: str, config: ConfigDep, runner: RunnerDep) -> d
 
     Double-SIGINTs the session process so the CLI runs an orderly shutdown and
     deregisters its cloud bridge session (vs `claude stop`, which SIGKILLs and
-    leaves a cloud orphan), then `claude rm`s the job. The job id is validated
+    leaves a cloud orphan), then `claude rm`s the job. On Windows, where a
+    signal is a TerminateProcess, it runs `claude stop` instead and reports
+    `settled:false` (see `supervisor.stop_background_job`). The job id is validated
     to the 8-hex short-id shape (also the `claude rm` argv-injection guard).
 
     Returns `{id, settled, removed, detail}`. `settled` is True only for a
