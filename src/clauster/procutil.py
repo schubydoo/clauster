@@ -808,11 +808,28 @@ def is_keeper_child_of(pid: int, parent_pid: int) -> bool:
     Fails closed on gone / denied / zombie / negative pid, as :func:`is_keeper_process`
     does, and for the same reasons.
     """
+    return _is_child_with_cmdline(pid, parent_pid, is_keeper_cmdline)
+
+
+def is_stream_keeper_child_of(pid: int, parent_pid: int) -> bool:
+    """Whether ``pid`` is a live stream keeper whose parent process is ``parent_pid``.
+
+    The :func:`is_keeper_child_of` gate for :mod:`clauster.stream_keeper` (TASK-611.3): a
+    frozen launch returns the one-file bootloader, and the keeper pid in ``keeper.json`` is
+    its child.
+    """
+    return _is_child_with_cmdline(pid, parent_pid, is_stream_keeper_cmdline)
+
+
+def _is_child_with_cmdline(
+    pid: int, parent_pid: int, matches: Callable[[list[str]], bool]
+) -> bool:
+    """Whether ``pid`` is live, not a zombie, a child of ``parent_pid``, and ``matches``."""
     try:
         proc = psutil.Process(pid)
         if proc.status() == psutil.STATUS_ZOMBIE or proc.ppid() != parent_pid:
             return False
-        return is_keeper_cmdline(proc.cmdline())
+        return matches(proc.cmdline())
     except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, ValueError):
         return False
     except RuntimeError:

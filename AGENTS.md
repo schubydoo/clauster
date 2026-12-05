@@ -84,8 +84,9 @@ Modules under `src/clauster/`, by subsystem:
   `claustrum_daemon.py` (connect-or-spawn daemon lifecycle) · `hosted.py` (stream-json
   spawn, control-plane routing, redact→ring→fan-out, fail-closed permission parking) ·
   `hosted_transport.py` (the transport protocol that `hosted.py` drives; the claustrum
-  client is its only implementation) · `stream_keeper.py` (POSIX sidecar that holds a
-  hosted agent's pipes; no transport uses it yet) · `hosted_state.py`.
+  client and `keeper_transport.py` implement it) · `keeper_transport.py` (the transport
+  over the stream keeper; nothing selects it yet) · `stream_keeper.py` (POSIX sidecar
+  that holds a hosted agent's pipes) · `hosted_state.py`.
 - **Config · trust · auth** — `config.py` · `models.py` · `auth.py` (fails closed) ·
   `trust.py` · `discovery.py` · `provisioning.py` (create + clone) · `config_editor.py`
   (Tier-A allowlist editing) · ⚠️ `config_write.py` + `config_write_mcp.py` — the
@@ -96,8 +97,9 @@ Modules under `src/clauster/`, by subsystem:
   `state.py`.
 
 **Two persistence stores, deliberately not one.** `state.json` (`state.py`) holds instances
-and their bridges; hosted sessions live in `hosted_state.py` keyed by
-`claustrum_process_id` so they can reattach across a clauster restart. Don't merge them.
+and their bridges; hosted sessions live in `hosted_state.py` keyed by the transport's
+process id (`claustrum_process_id` in the API) so they can reattach across a clauster
+restart. Don't merge them.
 
 **The UI is served as HTML, not JSON.** `templates/` renders through `jinja2_fragments`
 (`Jinja2Blocks`, wired in `app.py`), so routes return Jinja *fragments* that Alpine swaps

@@ -3336,6 +3336,7 @@ async def test_manager_public_persist_invokes_store(fake_claustrum, tmp_path):
 class _BoomReattachClient:
     """A stub daemon client whose reattach raises — isolates the error path."""
 
+    kind = "claustrum"
     lost = False  # the connection itself is fine; only the reattach fails
     is_open = True
 

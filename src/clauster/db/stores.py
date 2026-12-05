@@ -122,6 +122,9 @@ _HOSTED_FIELDS = (
     # The prompts the agent was waiting on (TASK-537); ``_present`` drops the NULL of a row
     # with none, and of a row an older build wrote.
     "parked_requests",
+    # The transport the agent runs on (TASK-611.3); ``_present`` drops the NULL of a row an
+    # older build wrote, which the engine reads as claustrum.
+    "transport",
 )
 
 
@@ -233,8 +236,8 @@ class StateStore:
 class HostedStateStore:
     """Hosted-channel sessions, backed by the ``hosted_sessions`` table.
 
-    Same contract as :class:`clauster.hosted_state.HostedStateStore`: keyed by
-    ``claustrum_process_id``, round-trips the reattach metadata + cursor,
+    Same contract as :class:`clauster.hosted_state.HostedStateStore`: keyed by the
+    transport's ``process_id``, round-trips the reattach metadata + cursor,
     fail-closed on read.
     """
 
@@ -247,7 +250,7 @@ class HostedStateStore:
         try:
             with self._sessions() as session:
                 rows = session.execute(select(HostedSession)).scalars().all()
-                return {row.claustrum_process_id: _present(row, _HOSTED_FIELDS) for row in rows}
+                return {row.process_id: _present(row, _HOSTED_FIELDS) for row in rows}
         except SQLAlchemyError as exc:
             _log.warning("hosted-state load failed, degrading to empty: %s", exc)
             return {}
@@ -266,21 +269,18 @@ class HostedStateStore:
         """Upsert every record and delete hosted rows absent from ``records``."""
         keep = set(records)
         existing = {
-            row.claustrum_process_id: row
-            for row in session.execute(select(HostedSession)).scalars().all()
+            row.process_id: row for row in session.execute(select(HostedSession)).scalars().all()
         }
         for process_id, fields in records.items():
             row = existing.get(process_id)
             if row is None:
-                row = HostedSession(claustrum_process_id=process_id)
+                row = HostedSession(process_id=process_id)
                 session.add(row)
             for field in _HOSTED_FIELDS:
                 setattr(row, field, fields.get(field))
         gone = [pid for pid in existing if pid not in keep]
         if gone:
-            session.execute(
-                delete(HostedSession).where(HostedSession.claustrum_process_id.in_(gone))
-            )
+            session.execute(delete(HostedSession).where(HostedSession.process_id.in_(gone)))
 
 
 @dataclass(frozen=True)

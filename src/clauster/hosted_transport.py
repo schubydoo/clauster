@@ -73,6 +73,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+#: The :attr:`HostedTransport.kind` of the claustrum client. A hosted record with no kind
+#: was written before kinds existed (Clauster 1.6 and older), so it is a claustrum record.
+CLAUSTRUM_KIND = "claustrum"
+#: The :attr:`HostedTransport.kind` of :class:`clauster.keeper_transport.KeeperTransport`.
+STREAM_KEEPER_KIND = "stream-keeper"
+
 
 class HostedTransportError(Exception):
     """Base class for every hosted-transport failure."""
@@ -156,6 +162,15 @@ class HostedTransport(Protocol):
     failure. The ``dict`` results are untrusted input: the engine reads each field with
     an ``isinstance`` check.
     """
+
+    @property
+    def kind(self) -> str:
+        """Name the kind of transport (:data:`CLAUSTRUM_KIND` or :data:`STREAM_KEEPER_KIND`).
+
+        The engine stores it with each session, so a restart reattaches a session only
+        over a transport of the same kind: a process id means nothing to another kind.
+        """
+        ...
 
     @property
     def lost(self) -> bool:

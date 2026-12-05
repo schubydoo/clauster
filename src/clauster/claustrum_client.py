@@ -45,6 +45,7 @@ from typing import Any
 
 from .hosted_events import DaemonStreamEvent
 from .hosted_transport import (
+    CLAUSTRUM_KIND,
     HostedTransportError,
     TransportStream,
     TransportUnreachable,
@@ -403,6 +404,11 @@ class ClaustrumClient:
         self._fail_pending(DaemonUnreachable("connection closed"))
         if cancelled:
             raise asyncio.CancelledError
+
+    @property
+    def kind(self) -> str:
+        """Return :data:`~clauster.hosted_transport.CLAUSTRUM_KIND`."""
+        return CLAUSTRUM_KIND
 
     @property
     def lost(self) -> bool:

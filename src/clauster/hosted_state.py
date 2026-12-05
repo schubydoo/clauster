@@ -58,6 +58,8 @@ _PERSISTED_FIELDS = (
     "instance_id",
     # Kept in lockstep with ``db.stores._HOSTED_FIELDS`` for the mirror reason above (TASK-537).
     "parked_requests",
+    # The same mirror rule (TASK-611.3). A legacy file never holds it: it predates transports.
+    "transport",
 )
 
 _log = logging.getLogger("clauster.hosted_state")

@@ -207,6 +207,10 @@ class RemoteControlInstance(BaseModel):
     # channel == "hosted"; they are persisted in hosted_state.json (CL-6), not state.json.
     channel: SessionChannel = "remote-control"
     claustrum_process_id: str | None = None  # client-chosen ULID for the daemon spawn
+    # The kind of transport the agent runs on (`hosted_transport.CLAUSTRUM_KIND` or
+    # `STREAM_KEEPER_KIND`, TASK-611.3); a restart reattaches the row only over that kind.
+    # None on a row an older build wrote, which ran on claustrum.
+    hosted_transport: str | None = None
     agent_pid: int | None = None  # the agent's OS pid (claustrum CT-1 opt-in; None pre-CT-1)
     # Clauster's own psutil create_time of agent_pid, measured at spawn (NOT the CT-1
     # daemon startTime token, which is daemon-internal). Backs CL-8 orphan validation:
