@@ -53,6 +53,10 @@ no hole. The rules for a reader:
   (its pid no longer matches ``keeper_start_ticks`` / ``keeper_proc_start`` and
   ``boot_id``) while ``state`` is still ``starting`` or ``running``, nothing can write the
   stream either: the exit then sits after the newest segment's last byte, with no code.
+  But the agent runs in its own session and gets no parent-death signal, so it can outlive
+  a killed keeper and keep running tools with no observer. Before it reports that exit, the
+  reader SIGKILLs the agent's process group if ``agent_pid`` still matches
+  ``agent_start_ticks`` / ``agent_proc_start`` and ``boot_id``.
 * A process the agent started can outlive the agent and the keeper, in the agent's
   process group (its id is ``agent_pid``). The keeper never signals that group after it
   reaped the agent, and that process's output after the exit grace is lost. A stop path
