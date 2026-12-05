@@ -80,7 +80,7 @@ jobs:
       - name: Set up uv (build)
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12" # pinned uv (Renovate-tracked); skip the flaky "latest" fetch
+          version: "0.13.13" # pinned uv (Renovate-tracked); skip the flaky "latest" fetch
           enable-cache: false # a poisoned cache would taint what the release job signs
       - name: Build sdist + wheel
         run: uv build
