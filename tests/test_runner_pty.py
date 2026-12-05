@@ -1016,8 +1016,11 @@ def test_popen_keeper_makes_paths_absolute_before_it_moves_the_keeper(
     # TASK-616: the keeper starts in the sidecar's directory, not in the project, so a
     # relative path must not resolve against a different directory in the keeper.
     captured: dict = {}
+    real_popen = subprocess.Popen
 
     def _fake_popen(cmd, **kwargs):
+        if "--sidecar" not in cmd:  # not the keeper: Windows runs icacls for the locks dir
+            return real_popen(cmd, **kwargs)
         captured.update(kwargs, cmd=cmd)
         return types.SimpleNamespace(pid=4321)
 
