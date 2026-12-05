@@ -201,7 +201,9 @@ def _filetime_matches(pid: int, filetime: int) -> bool:
     Read as jiffies, that number named no real start time, so every Windows worker read as
     not alive: Stop never reached the worker, and the dashboard showed "no process" for a
     running one. A dead pid and an unreadable create time fail closed, and a recycled pid
-    started at another time, so it fails the compare.
+    started at another time, so it fails the compare. The POSIX rule against a bare
+    ``create_time`` compare does not apply: Windows has no boot-relative ticks, and the
+    kernel stores the creation FILETIME itself, so a clock step does not move it.
     """
     created = proc_create_time(pid)
     if created is None:

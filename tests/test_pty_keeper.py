@@ -3123,3 +3123,46 @@ def test_stop_relay_reports_a_request_it_cannot_clear(tmp_path: Path, monkeypatc
     relay.tick(types.SimpleNamespace(write=writes.append))
     assert writes == ["\x03"]  # a request it cannot remove is still acted on
     assert "could not remove the stop request: denied" in capsys.readouterr().err
+
+
+def test_stop_relay_types_a_new_pair_for_a_later_request(tmp_path: Path, monkeypatch) -> None:
+    # The first Ctrl-C can only cancel a running turn, so a pair need not end claude; the
+    # runner's next stop must still reach the console instead of a relay that went quiet.
+    from clauster import pty_keeper
+
+    monkeypatch.setattr(pty_keeper, "_STOP_REQUEST_POLL", 0.0)
+    monkeypatch.setattr(pty_keeper, "_STOP_KEY_GAP", 0.0)
+    request = tmp_path / "b.keeper.stop"
+    relay = pty_keeper._StopRelay(request)
+    writes: list[str] = []
+    proc = types.SimpleNamespace(write=writes.append)
+
+    for _ in range(2):
+        request.write_text("stop\n", encoding="utf-8")
+        for _ in range(5):
+            relay.tick(proc)
+        assert not request.exists()
+
+    assert writes == ["\x03"] * 4  # one pair per request, never a third press per request
+
+
+def test_stop_relay_reports_a_failed_look_and_keeps_running(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    # A stat error (a file pending delete on Windows) must not escape into the drain loop,
+    # whose abort arm would end the very bridge the relay is meant to stop gently.
+    from clauster import pty_keeper
+
+    monkeypatch.setattr(pty_keeper, "_STOP_REQUEST_POLL", 0.0)
+    request = tmp_path / "b.keeper.stop"
+    relay = pty_keeper._StopRelay(request)
+
+    def _deny(self, *a, **k) -> bool:
+        raise PermissionError("pending delete")
+
+    monkeypatch.setattr(Path, "exists", _deny)
+    writes: list[str] = []
+    relay.tick(types.SimpleNamespace(write=writes.append))
+
+    assert writes == []
+    assert "could not look for a stop request: pending delete" in capsys.readouterr().err

@@ -1149,6 +1149,19 @@ def test_stop_on_windows_fails_closed_when_claude_stop_fails(tmp_path, monkeypat
     assert runs == [["/abs/claude", "stop", _JID]]  # and no rm of a job that may still run
 
 
+def test_stop_on_windows_redacts_the_claude_stop_error(tmp_path, monkeypatch):
+    # The StopError text becomes the route's 409 detail, so claude's stderr is redacted first.
+    secret = "token sk-abcdefghijklmnopqrstuv and id cse_01G7Z3qpge1vjDv3dkqeKrue"
+    roster, _, _ = _windows_stop_setup(
+        monkeypatch, tmp_path, alive_seq=[True], stop=_FakeProc(returncode=1, stderr=secret)
+    )
+    with pytest.raises(supervisor.StopError) as raised:
+        supervisor.stop_background_job(_JID, roster_json=roster)
+    assert "failed:" in str(raised.value)
+    assert "sk-abcdefghijklmnopqrstuv" not in str(raised.value)
+    assert "cse_01G7Z3qpge1vjDv3dkqeKrue" not in str(raised.value)
+
+
 def test_stop_on_windows_raises_when_the_worker_outlives_claude_stop(tmp_path, monkeypatch):
     roster, kills, runs = _windows_stop_setup(
         monkeypatch, tmp_path, alive_seq=[True, True, True], stop=_FakeProc(stdout="stopped")

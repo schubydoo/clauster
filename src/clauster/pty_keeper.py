@@ -1000,7 +1000,11 @@ class _StopRelay:
             if now < self._next_look:
                 return
             self._next_look = now + _STOP_REQUEST_POLL
-            if not self._request.exists():
+            try:
+                if not self._request.exists():
+                    return
+            except OSError as exc:  # e.g. a file pending delete on Windows; look again later
+                _report_keeper_fault(f"could not look for a stop request: {exc}")
                 return
             try:
                 self._request.unlink(missing_ok=True)
@@ -1015,6 +1019,11 @@ class _StopRelay:
         except Exception as exc:  # noqa: BLE001 — any pywinpty fault; report it, never raise
             self._presses = 2  # the console is not writable: a second try fails the same way
             _report_keeper_fault(f"could not type the stop key into the bridge console: {exc}")
+            return
+        if self._presses == 2:
+            # The pair is typed. If claude did not exit (the first Ctrl-C can only cancel a
+            # running turn), a later stop writes a new request, which gets its own pair.
+            self._presses = 0
 
 
 def _run_keeper_conpty(

@@ -2239,7 +2239,7 @@ class SessionRunner:
     @staticmethod
     def _sidecar_path_for(log_path: Path) -> Path:
         """Discovery JSON the keeper writes beside the bridge's --debug-file."""
-        return log_path.with_name(log_path.stem + ".keeper.json")  # pragma: skip-on-win
+        return log_path.with_name(log_path.stem + ".keeper.json")
 
     @staticmethod
     def _screen_sidecar_path_for(log_path: Path) -> Path:
@@ -2885,15 +2885,19 @@ class SessionRunner:
                     stop_request = await asyncio.to_thread(self._request_keeper_stop, instance)
                 else:
                     await asyncio.to_thread(self._signal_stop, pid, twice=twice)
-                await self._await_exit(
-                    project_name,
-                    pid,
-                    instance.bridge_proc_start,
-                    start_ticks=instance.bridge_start_ticks,
-                    boot_id=instance.bridge_boot_id,
-                )
-                if stop_request is not None:
-                    await asyncio.to_thread(self._clear_keeper_stop, stop_request)
+                try:
+                    await self._await_exit(
+                        project_name,
+                        pid,
+                        instance.bridge_proc_start,
+                        start_ticks=instance.bridge_start_ticks,
+                        boot_id=instance.bridge_boot_id,
+                    )
+                finally:
+                    if stop_request is not None:
+                        await asyncio.to_thread(
+                            self._clear_keeper_stop, stop_request, instance.instance_id
+                        )
             if keeper_pid is not None:  # pragma: skip-on-win
                 await asyncio.to_thread(
                     self._cleanup_keeper,
@@ -3167,12 +3171,33 @@ class SessionRunner:
         return request
 
     @staticmethod
-    def _clear_keeper_stop(request: Path) -> None:
-        """Remove a stop request the keeper did not consume (it exited or was killed first)."""
+    def _clear_keeper_stop(request: Path, instance_id: str) -> None:
+        """Remove a stop request the keeper did not consume, and warn that it did not.
+
+        The keeper removes the request when it types the first Ctrl-C, so a request that is
+        still here means the bridge did not stop through the keeper: it was force-killed, or
+        it exited for another reason, and its cloud session may remain. A request that
+        cannot be removed is logged too, so a later keeper of the same spawn cannot act on it
+        unseen (each spawn has its own file name, so no other bridge reads it).
+        """
         try:
-            request.unlink(missing_ok=True)
+            request.unlink()
+        except FileNotFoundError:
+            return  # the keeper took the request: the normal case
         except OSError as exc:
-            _log.debug("could not remove the keeper stop request %s: %s", request, exc)
+            _log.warning(
+                "stop of %s: could not remove the keeper stop request %s (%s)",
+                instance_id,
+                request,
+                exc,
+            )
+            return
+        _log.warning(
+            "stop of %s: the keeper did not take the stop request, so the bridge was not "
+            "stopped through it (force-killed or exited by itself); its cloud session may "
+            "remain",
+            instance_id,
+        )
 
     @staticmethod
     def _signal_stop(pid: int, *, twice: bool = False) -> None:
