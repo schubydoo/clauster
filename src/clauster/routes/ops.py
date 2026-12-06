@@ -26,8 +26,10 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+import yaml
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
@@ -406,9 +408,7 @@ async def api_config_put(body: dict, config: ConfigDep) -> dict:
             status_code=422, detail="body must include the 'hash' from GET /api/config"
         )
     try:
-        new_hash = await asyncio.to_thread(
-            config_writer.write_edits, path, edits, expected_hash=expected
-        )
+        new_hash = await asyncio.to_thread(_write_tier_a, path, edits, expected)
     except config_editor.DisallowedFieldError as exc:
         raise HTTPException(status_code=400, detail=f"not editable: {exc}") from exc
     except config_editor.StaleConfigError as exc:
@@ -416,6 +416,20 @@ async def api_config_put(body: dict, config: ConfigDep) -> dict:
     except config_editor.ConfigValidationError as exc:
         raise HTTPException(status_code=422, detail=f"invalid config: {exc}") from exc
     return {"hash": new_hash, "restart_required": True}
+
+
+def _write_tier_a(path: str | Path, edits: dict, expected: str) -> str:
+    """Write a Tier-A save, moving the deprecated claustrum.enabled switch (TASK-628).
+
+    The file is read here only to learn whether the old switch is on it. ``write_edits``
+    re-reads it and rejects the save when its hash no longer matches ``expected``.
+    """
+    try:
+        raw = yaml.safe_load(Path(path).read_bytes())
+    except (OSError, yaml.YAMLError):
+        raw = None  # write_edits reports the unreadable file
+    edits, removals = config_editor.migrate_claustrum_enabled(raw, edits)
+    return config_writer.write_edits(path, edits, removals=removals, expected_hash=expected)
 
 
 def _require_advanced(
