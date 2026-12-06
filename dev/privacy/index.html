@@ -1583,8 +1583,9 @@ remove that directory while the app is <strong>stopped</strong>.</p>
 <div class="admonition danger">
 <p class="admonition-title">Stop Clauster first</p>
 <p>Purging files out from under a running Clauster (or a live bridge) can leave
-orphaned bridge processes. Stop all bridges from the dashboard and stop the
-Clauster service before deleting anything.</p>
+orphaned bridge processes. Stop all bridges and Direct Sessions from the
+dashboard and stop the Clauster service before deleting anything. A stream
+keeper keeps its <code>claude</code> process running after Clauster stops.</p>
 </div>
 <ul>
 <li><strong>Forget a single bridge</strong> — the dashboard <strong>Forget</strong> action removes the
@@ -1599,6 +1600,12 @@ Clauster service before deleting anything.</p>
   transcripts and session debug logs that the <code>claude</code> CLI writes there are
   not pruned. Delete them yourself, and only when no running session writes
   them (see <a href="../operations/#bridge-transcripts">Files the <code>claude</code> CLI writes in the logs folder</a>).</li>
+<li><strong>Clear Direct Session output</strong> — each Direct Session on the stream keeper keeps
+  its output, without redaction, in a folder under <code>~/.clauster/stream-keeper/</code>.
+  While Direct Sessions run on the stream keeper, Clauster removes the folder of a
+  forgotten or resumed session after <code>logs.retention_max_age_days</code> (see the
+  inventory row above for the exceptions). To remove one sooner, first stop the session,
+  then forget it in the dashboard, then delete its folder.</li>
 <li><strong>Reset all login sessions</strong> — delete <code>~/.clauster/session.secret</code> and
   <code>~/.clauster/session.epoch</code>; everyone is logged out and a fresh secret is
   minted on the next start.</li>

@@ -1735,15 +1735,15 @@ Tabler UI from <code>templates/</code> (with <code>jinja2-fragments</code>) and 
 </tr>
 <tr>
 <td><code>claustrum_client.py</code></td>
-<td>Async unix-socket NDJSON JSON-RPC client for the claustrum daemon (hosted live-view channel; experimental).</td>
+<td>Async unix-socket NDJSON JSON-RPC client for the claustrum daemon (hosted live-view channel; deprecated, Clauster 2.0 removes it).</td>
 </tr>
 <tr>
 <td><code>claustrum_daemon.py</code></td>
-<td>Connect-or-spawn lifecycle + auth-token management + health for the per-deployment claustrum daemon (experimental).</td>
+<td>Connect-or-spawn lifecycle + auth-token management + health for the per-deployment claustrum daemon (deprecated).</td>
 </tr>
 <tr>
 <td><code>hosted.py</code></td>
-<td>Hosted-channel session engine — <code>HostedSession</code> (stream-json spawn, stdout control-plane routing, redaction + ring buffer + fan-out, fail-closed permission parking) and <code>HostedManager</code> (registry, separate from the bridge runner). Has a live-view + permissions UI and reattaches across restarts; experimental.</td>
+<td>Hosted-channel session engine — <code>HostedSession</code> (stream-json spawn, stdout control-plane routing, redaction + ring buffer + fan-out, fail-closed permission parking) and <code>HostedManager</code> (registry, separate from the bridge runner). Has a live-view + permissions UI and reattaches across restarts.</td>
 </tr>
 <tr>
 <td><code>hosted_transport.py</code></td>
@@ -1801,7 +1801,7 @@ the serialized wire tokens (<code>standard</code>, <code>pty</code>, <code>hoste
 <code>claude remote-control</code> multi-session server; an interactive session is
 <code>claude --remote-control</code>, a terminal paired with remote control.</p>
 <blockquote>
-<p>Orthogonal to these modes is the experimental <strong>Direct Session</strong> channel
+<p>Orthogonal to these modes is the <strong>Direct Session</strong> channel
 (<code>hosted.py</code>, wire token <code>channel</code> <code>"hosted"</code>): a headless stream-json <code>claude</code> run
 on the pipes of a stream keeper (<code>keeper_transport.py</code>, the default on Linux and
 macOS) or of the deprecated claustrum daemon (the Windows default), rather than as
