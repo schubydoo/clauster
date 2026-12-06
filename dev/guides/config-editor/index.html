@@ -1857,7 +1857,8 @@ the single home for key-by-key detail.</p>
 <h2 id="editing-clausteryml">Editing <code>clauster.yml</code><a class="headerlink" href="#editing-clausteryml" title="Permanent link">&para;</a></h2>
 <p>The pencil button opens the <strong>Configuration</strong> modal. Fields are grouped into
 sections — General, Claude, Instance defaults, Direct Sessions, claustrum
-(deprecated), Logs, Reaper, Usage, Metrics, Observability, Notifications — with jump chips
+(deprecated, shown only when claustrum runs Direct Sessions), Logs, Reaper, Usage, Metrics,
+Observability, Notifications — with jump chips
 at the top and a search box that filters by label, key, or description. Each
 field renders as a typed control (toggle, bounded number, text, or a select
 with human-readable option labels), with its raw YAML key shown as subtext so
@@ -1872,13 +1873,17 @@ re-validation. That covers <strong>exclusive</strong> bounds too: a timeout that
 <em>greater than</em> zero, not <em>at least</em> zero, is refused at zero — something
 <code>min="0"</code> alone cannot express.</p>
 <p>A switch whose feature needs an <strong>optional dependency</strong> that isn't installed
-(the deprecated <code>claustrum.enabled</code> → the <code>claustrum</code> binary, notifications → <code>apprise</code>, the live
-terminal view → <code>pyte</code>) can't be turned on and shows a "Requires … — run
+(notifications → <code>apprise</code>, the live terminal view → <code>pyte</code>) can't be turned on and shows a "Requires … — run
 <code>clauster deps install …</code>" note, so you're told what a feature needs at the
 moment you'd enable it rather than discovering it dormant later. Availability is
 resolved exactly the way the runtime resolves it (including a configured
 <code>claustrum.binary</code>), so a dependency that <em>is</em> present never greys out its
 switch.</p>
+<p><strong>Enable Direct Sessions</strong> (<code>hosted.enabled</code>) is the only Direct Sessions switch in the
+editor. The deprecated <code>claustrum.enabled</code> switch does not appear. If your file still has
+it, the next save writes its value to <code>hosted.enabled</code> and deletes the old key. Direct
+Sessions stay on or off as before. The claustrum daemon fields appear only when
+<code>hosted.transport</code> selects claustrum.</p>
 <p>Only the <strong>Tier-A allowlist</strong> of day-to-day operational fields appears here:</p>
 <!-- BEGIN GEN: editable_fields -->
 <table>

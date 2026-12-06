@@ -3734,9 +3734,9 @@ failure, because the stream keeper needs Linux or macOS. See
 With the Windows default, the row reads <code>claustrum daemon (the Windows default)</code>.</p>
 <p>A <code>claustrum-deprecated</code> warning appears when a <code>claustrum</code> key is in
 <code>clauster.yml</code>, when you set <code>hosted.transport: claustrum</code>, or when Direct
-Sessions run on claustrum. It names the keys.
-claustrum is deprecated, and Clauster 2.0 removes it. The same text is in the
-server log at startup. To clear the warning on Linux or macOS, replace
+Sessions run on claustrum. claustrum is deprecated, and Clauster 2.0 removes it.
+The warning says which transport runs Direct Sessions on this host, then names
+the keys to change. The same text is in the server log at startup. To clear the warning on Linux or macOS, replace
 <code>claustrum.enabled</code> with <code>hosted.enabled</code>, and remove the <code>claustrum</code> section and a
 <code>hosted.transport: claustrum</code>. Read <a href="../upgrading/">Upgrading</a> first, because a
 running claustrum session cannot be stopped after the switch.</p>
