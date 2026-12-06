@@ -82,8 +82,9 @@ remove that directory while the app is **stopped**.
   them (see [Files the `claude` CLI writes in the logs folder](operations.md#bridge-transcripts)).
 - **Clear Direct Session output** — each Direct Session on the stream keeper keeps
   its output, without redaction, in a folder under `~/.clauster/stream-keeper/`.
-  Clauster removes the folder of a forgotten or resumed session after
-  `logs.retention_max_age_days`. To remove one sooner, first stop the session,
+  While Direct Sessions run on the stream keeper, Clauster removes the folder of a
+  forgotten or resumed session after `logs.retention_max_age_days` (see the
+  inventory row above for the exceptions). To remove one sooner, first stop the session,
   then forget it in the dashboard, then delete its folder.
 - **Reset all login sessions** — delete `~/.clauster/session.secret` and
   `~/.clauster/session.epoch`; everyone is logged out and a fresh secret is

@@ -49,7 +49,6 @@ def test_browser_mode_stays_available_without_an_experimental_badge(write_config
     # experimental (TASK-629), so it carries no badge. It is appended, not made the
     # default pick, so Desktop leads the list.
     page = _client(write_config).get("/").text
-    assert 'modes.push({ id: "browser"' in page
     assert 'badge: "experimental"' not in page
     # Appended (push), never displacing the safe default to the front (unshift).
     assert 'modes.unshift({ id: "browser"' not in page

@@ -100,11 +100,13 @@ keys.
 
 The claustrum daemon keeps running after the upgrade. It outlives a Clauster
 restart, and the new version does not contact it while Direct Sessions run on the
-stream keeper. When no Direct Session runs on it, stop it:
+stream keeper. On Linux and macOS, when no Direct Session runs on it, stop it.
+Find this deployment's daemon by its socket, which is
+`<state_dir>/claustrum/daemon.sock` unless you set `claustrum.socket_path`:
 
 ```bash
-pgrep -af 'claustrum -serve'   # shows the daemon's process id
-kill <pid>
+pgrep -f 'claustrum -serve -socket /full/path/to/state_dir/claustrum/daemon.sock'
+kill <pid>   # the process id that pgrep printed
 ```
 
 You can then remove the claustrum binary with `clauster deps uninstall claustrum`.
