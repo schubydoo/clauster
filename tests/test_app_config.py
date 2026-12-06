@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from clauster.app import create_app
 from clauster.config import load_config
+from clauster.routes.ops import _write_tier_a
 from conftest import FAKE_CLAUDE
 
 
@@ -186,6 +189,16 @@ def test_an_unrelated_save_moves_the_old_switch_and_keeps_its_state(write_config
         "still has the old claustrum.enabled"
         not in after["specs"]["hosted.enabled"]["description"]
     )
+
+
+@pytest.mark.parametrize("body", [None, "usage: {fx_rate: 1.0\n"])
+def test_the_switch_move_leaves_an_unreadable_file_to_the_writer(tmp_path, body):
+    # TASK-628: the pre-read never masks the writer's own error for a missing or bad file.
+    path = tmp_path / "clauster.yml"
+    if body is not None:
+        path.write_text(body, encoding="utf-8")
+    with pytest.raises((FileNotFoundError, yaml.YAMLError)):
+        _write_tier_a(path, {"usage.fx_rate": 2.0}, "0" * 64)
 
 
 def test_put_config_requires_edits_and_hash_422(write_config, tmp_path):
