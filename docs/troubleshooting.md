@@ -1204,9 +1204,9 @@ With the Windows default, the row reads `claustrum daemon (the Windows default)`
 
 A `claustrum-deprecated` warning appears when a `claustrum` key is in
 `clauster.yml`, when you set `hosted.transport: claustrum`, or when Direct
-Sessions run on claustrum. It names the keys.
-claustrum is deprecated, and Clauster 2.0 removes it. The same text is in the
-server log at startup. To clear the warning on Linux or macOS, replace
+Sessions run on claustrum. claustrum is deprecated, and Clauster 2.0 removes it.
+The warning says which transport runs Direct Sessions on this host, then names
+the keys to change. The same text is in the server log at startup. To clear the warning on Linux or macOS, replace
 `claustrum.enabled` with `hosted.enabled`, and remove the `claustrum` section and a
 `hosted.transport: claustrum`. Read [Upgrading](upgrading.md) first, because a
 running claustrum session cannot be stopped after the switch.

@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 import clauster.app as app_module
+import clauster.config as config_module
 import clauster.routes.instances as instances_module
 from clauster import deps, keeper_transport, ops, stream_keeper
 from clauster.app import create_app
@@ -318,8 +319,18 @@ def test_a_new_windows_install_keeps_claustrum_with_direct_sessions_off(
     row = ops._check_hosted_transport(config)
     assert row is not None and row.status == ops.OK and "Windows default" in row.detail
     notice = config.claustrum_deprecation
-    assert notice is not None and "selected hosted transport" in notice
+    assert notice is not None and "the stream keeper does not run on this system" in notice
     assert "stream-keeper" not in notice  # no advice that cannot work on this host
+    # TASK-628: claustrum.enabled still works on Windows, so the notice only renames it.
+    notice = load_config(write_config("claustrum:\n  enabled: true\n")).claustrum_deprecation
+    assert notice is not None and notice.endswith(
+        "Replace claustrum.enabled with hosted.enabled (same value)."
+    )
+    # With Direct Sessions off and a stray key, the notice says to delete it.
+    notice = load_config(write_config("claustrum:\n  binary: C:/c.exe\n")).claustrum_deprecation
+    assert notice is not None and notice.endswith(
+        "Direct Sessions are off. To clear this warning, delete claustrum.binary."
+    )
 
 
 @pytest.mark.parametrize(
@@ -327,9 +338,17 @@ def test_a_new_windows_install_keeps_claustrum_with_direct_sessions_off(
     [
         ("", False, ()),
         ("hosted:\n  enabled: true\n", False, ()),
-        ("claustrum:\n  enabled: true\n", True, ("claustrum.enabled", "Use hosted.enabled")),
-        ("claustrum:\n  binary: /opt/claustrum\n", True, ("claustrum.binary",)),
-        ("hosted:\n  transport: claustrum\n", True, ("selected hosted transport",)),
+        (
+            "claustrum:\n  enabled: true\n",
+            True,
+            ("replace claustrum.enabled with hosted.enabled", "except claustrum.enabled"),
+        ),
+        ("claustrum:\n  binary: /opt/claustrum\n", True, ("delete claustrum.binary",)),
+        (
+            "hosted:\n  transport: claustrum\n",
+            True,
+            ("run on claustrum, because hosted.transport is claustrum",),
+        ),
         (
             "hosted:\n  enabled: true\nclaustrum:\n  enabled: false\n",
             True,
@@ -349,11 +368,42 @@ def test_the_claustrum_deprecation_is_due_for_a_key_or_the_transport(
     if notice is not None:
         assert "Clauster 2.0 removes it" in notice and "(see Upgrading)" in notice
         selected = "transport: claustrum" in text
-        assert ("End running claustrum sessions first" in notice) is selected
+        assert ("end every running claustrum session first" in notice) is selected
         assert ("is not reattached" in notice) is not selected
         assert "/opt/claustrum" not in notice  # keys, never values
     if "hosted:\n  enabled: true" in text and notice is not None:
-        assert "Use hosted.enabled" not in notice  # already set
+        assert "replace claustrum.enabled" not in notice  # already set
+
+
+def test_the_claustrum_deprecation_reads_in_order(write_config, monkeypatch):
+    # TASK-628: the deprecation, then what runs Direct Sessions now, then the steps. The
+    # first case is the maintainer's live configuration on 1.7.0, which read out of order.
+    monkeypatch.setattr(stream_keeper, "is_supported", lambda: True)
+    text = "claustrum:\n  enabled: true\n  binary: /opt/claustrum\n"
+    assert load_config(write_config(text)).claustrum_deprecation == (
+        "claustrum is deprecated, and Clauster 2.0 removes it. Direct Sessions here use the "
+        "stream keeper, not claustrum, so Clauster ignores the claustrum section, except "
+        "claustrum.enabled, which still turns Direct Sessions on. To clear this warning, "
+        "replace claustrum.enabled with hosted.enabled (same value) and delete "
+        "claustrum.binary. A Direct Session that was running on claustrum before the upgrade "
+        "is not reattached (see Upgrading)."
+    )
+    text = "hosted:\n  transport: claustrum\nclaustrum:\n  enabled: true\n  binary: /x\n"
+    assert load_config(write_config(text)).claustrum_deprecation == (
+        "claustrum is deprecated, and Clauster 2.0 removes it. Direct Sessions here run on "
+        "claustrum, because hosted.transport is claustrum. To switch to the stream keeper, "
+        "end every running claustrum session first (see Upgrading). Then change "
+        "hosted.transport to stream-keeper, replace claustrum.enabled with hosted.enabled "
+        "(same value) and delete claustrum.binary."
+    )
+
+
+@pytest.mark.parametrize(
+    ("items", "joined"),
+    [(["a"], "a"), (["a", "b"], "a and b"), (["a", "b", "c"], "a, b and c")],
+)
+def test_join_and_reads_as_a_list(items, joined):
+    assert config_module._join_and(items) == joined
 
 
 def test_startup_and_doctor_show_the_claustrum_deprecation(
