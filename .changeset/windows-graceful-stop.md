@@ -2,4 +2,4 @@
 default: patch
 ---
 
-On Windows, stop an Interactive Session through its keeper (Ctrl-C into the ConPTY) and a `claude --bg` job with `claude stop`, so both run `claude`'s orderly shutdown instead of a hard kill, and detect a live `--bg` worker from its FILETIME `procStart`.
+On Windows, Stop on an Interactive Session or a `claude --bg` job now runs `claude`'s orderly shutdown (Ctrl-C into the ConPTY, or `claude stop`) instead of a hard kill.

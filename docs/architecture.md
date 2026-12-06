@@ -48,9 +48,9 @@ Key modules under `src/clauster/`:
 | `prometheus.py` | Text exposition for the opt-in read-only `/metrics` endpoint. |
 | `environments.py` | Server-side bridge-environment listing + reaper logic. |
 | `supervisor.py` | Read / dispatch / stop Claude Code agent-view background sessions (`claude --bg`); backs the background-agents panel + `/api/agents`. |
-| `claustrum_client.py` | Async unix-socket NDJSON JSON-RPC client for the claustrum daemon (hosted live-view channel; experimental). |
-| `claustrum_daemon.py` | Connect-or-spawn lifecycle + auth-token management + health for the per-deployment claustrum daemon (experimental). |
-| `hosted.py` | Hosted-channel session engine — `HostedSession` (stream-json spawn, stdout control-plane routing, redaction + ring buffer + fan-out, fail-closed permission parking) and `HostedManager` (registry, separate from the bridge runner). Has a live-view + permissions UI and reattaches across restarts; experimental. |
+| `claustrum_client.py` | Async unix-socket NDJSON JSON-RPC client for the claustrum daemon (hosted live-view channel; deprecated, Clauster 2.0 removes it). |
+| `claustrum_daemon.py` | Connect-or-spawn lifecycle + auth-token management + health for the per-deployment claustrum daemon (deprecated). |
+| `hosted.py` | Hosted-channel session engine — `HostedSession` (stream-json spawn, stdout control-plane routing, redaction + ring buffer + fan-out, fail-closed permission parking) and `HostedManager` (registry, separate from the bridge runner). Has a live-view + permissions UI and reattaches across restarts. |
 | `hosted_transport.py` | The transport contract between `hosted.py` and the process host of an agent: `HostedTransport` (spawn, stdin, kill, reattach, stream, adopt-stream, lost-connection signal), `TransportStream`, and the transport error base. `claustrum_client.py` and `keeper_transport.py` implement it, and `hosted.py` imports no transport implementation. |
 | `hosted_channel.py` | Picks the hosted transport from `hosted.transport`, or its platform default, and serves only that kind, so a session of the other kind is refused rather than reattached. |
 | `keeper_transport.py` | The hosted transport over the stream keeper (POSIX): tails the stdout log from a byte offset, writes turns to the stdin FIFO, and reattaches after a Clauster restart. It also removes the folders of agents that ended (retention). The default transport on Linux and macOS. |
@@ -91,7 +91,7 @@ Reference: <https://code.claude.com/docs/en/remote-control> — Server mode is t
 `claude remote-control` multi-session server; an interactive session is
 `claude --remote-control`, a terminal paired with remote control.
 
-> Orthogonal to these modes is the experimental **Direct Session** channel
+> Orthogonal to these modes is the **Direct Session** channel
 > (`hosted.py`, wire token `channel` `"hosted"`): a headless stream-json `claude` run
 > on the pipes of a stream keeper (`keeper_transport.py`, the default on Linux and
 > macOS) or of the deprecated claustrum daemon (the Windows default), rather than as

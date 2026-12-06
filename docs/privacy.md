@@ -64,8 +64,9 @@ remove that directory while the app is **stopped**.
 
 !!! danger "Stop Clauster first"
     Purging files out from under a running Clauster (or a live bridge) can leave
-    orphaned bridge processes. Stop all bridges from the dashboard and stop the
-    Clauster service before deleting anything.
+    orphaned bridge processes. Stop all bridges and Direct Sessions from the
+    dashboard and stop the Clauster service before deleting anything. A stream
+    keeper keeps its `claude` process running after Clauster stops.
 
 - **Forget a single bridge** — the dashboard **Forget** action removes the
   bridge's record from `clauster.db`. Its log files in `~/.clauster/logs/` are
@@ -79,6 +80,12 @@ remove that directory while the app is **stopped**.
   transcripts and session debug logs that the `claude` CLI writes there are
   not pruned. Delete them yourself, and only when no running session writes
   them (see [Files the `claude` CLI writes in the logs folder](operations.md#bridge-transcripts)).
+- **Clear Direct Session output** — each Direct Session on the stream keeper keeps
+  its output, without redaction, in a folder under `~/.clauster/stream-keeper/`.
+  While Direct Sessions run on the stream keeper, Clauster removes the folder of a
+  forgotten or resumed session after `logs.retention_max_age_days` (see the
+  inventory row above for the exceptions). To remove one sooner, first stop the session,
+  then forget it in the dashboard, then delete its folder.
 - **Reset all login sessions** — delete `~/.clauster/session.secret` and
   `~/.clauster/session.epoch`; everyone is logged out and a fresh secret is
   minted on the next start.

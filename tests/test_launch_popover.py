@@ -5,7 +5,7 @@ Interactive Session) and Spawn sit under a single "More options" disclosure
 (tucked away by default), the trust-on-start + bypassPermissions confirm gates
 fold INSIDE the popover (no below-the-row alerts), and the default launch mode
 stays the stable safe ``desktop`` choice — never auto-flipped to the
-experimental hosted ``browser`` channel.
+hosted ``browser`` (Direct Session) channel.
 """
 
 from __future__ import annotations
@@ -37,18 +37,19 @@ def _between(text: str, start_marker: str, needle: str, end_marker: str) -> bool
 
 def test_default_launch_mode_is_the_stable_safe_default(write_config) -> None:
     # The pre-selected launch mode is always the safe Desktop/bridge launch — it is
-    # NOT auto-flipped to the experimental hosted ("browser") channel even when
+    # NOT auto-flipped to the hosted ("browser") channel even when
     # claustrum is enabled (#686). The old ternary flip is gone.
     page = _client(write_config).get("/").text
     assert 'const DEFAULT_LAUNCH_MODE = "desktop";' in page
     assert 'CLAUSTRUM_ENABLED ? "browser"' not in page
 
 
-def test_browser_mode_stays_available_and_experimental_badged(write_config) -> None:
-    # Browser is still offered (when claustrum is on) and carries the experimental
-    # badge — it is appended, not made the default pick, so Desktop leads the list.
+def test_browser_mode_stays_available_without_an_experimental_badge(write_config) -> None:
+    # Browser is still offered when Direct Sessions are on. Since 1.7 it is no longer
+    # experimental (TASK-629), so it carries no badge. It is appended, not made the
+    # default pick, so Desktop leads the list.
     page = _client(write_config).get("/").text
-    assert 'badge: "experimental"' in page
+    assert 'badge: "experimental"' not in page
     # Appended (push), never displacing the safe default to the front (unshift).
     assert 'modes.unshift({ id: "browser"' not in page
     assert 'modes.push({ id: "browser"' in page
