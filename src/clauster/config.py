@@ -1754,16 +1754,24 @@ class ClausterConfig(BaseModel):
             steps.append(f"delete {_join_and(rest)}")
         parts = ["claustrum is deprecated, and Clauster 2.0 removes it."]
         if selected and _stream_keeper_supported():
-            parts.append(
-                "Direct Sessions here run on claustrum, because hosted.transport is claustrum. "
-                "To switch to the stream keeper, end every running claustrum session first "
-                "(see Upgrading). Then "
-                f"{_join_and(['change hosted.transport to stream-keeper', *steps])}."
-            )
+            switch = _join_and(["change hosted.transport to stream-keeper", *steps])
+            if self.hosted_enabled:
+                parts.append(
+                    "Direct Sessions here run on claustrum, because hosted.transport is "
+                    "claustrum. To switch to the stream keeper, end every running claustrum "
+                    f"session first (see Upgrading). Then {switch}."
+                )
+            else:  # an explicit transport with the channel off: nothing runs on it
+                parts.append(
+                    "Direct Sessions are off, but hosted.transport selects claustrum. To use "
+                    f"the stream keeper instead, {switch} (see Upgrading)."
+                )
         elif selected:
             parts.append(
                 "Direct Sessions here run on claustrum, because the stream keeper does not run "
                 "on this system."
+                if self.hosted_enabled
+                else "Direct Sessions are off, but hosted.transport selects claustrum."
             )
             if move_enabled:  # the other keys still configure the running transport
                 parts.append(f"{replace[0].upper()}{replace[1:]}.")

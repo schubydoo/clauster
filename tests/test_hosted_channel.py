@@ -331,6 +331,11 @@ def test_a_new_windows_install_keeps_claustrum_with_direct_sessions_off(
     assert notice is not None and notice.endswith(
         "Direct Sessions are off. To clear this warning, delete claustrum.binary."
     )
+    # An explicit transport with Direct Sessions off says so: nothing runs on claustrum.
+    notice = load_config(write_config("hosted:\n  transport: claustrum\n")).claustrum_deprecation
+    assert notice is not None and notice.endswith(
+        "Direct Sessions are off, but hosted.transport selects claustrum."
+    )
 
 
 @pytest.mark.parametrize(
@@ -347,7 +352,7 @@ def test_a_new_windows_install_keeps_claustrum_with_direct_sessions_off(
         (
             "hosted:\n  transport: claustrum\n",
             True,
-            ("run on claustrum, because hosted.transport is claustrum",),
+            ("Direct Sessions are off, but hosted.transport selects claustrum",),
         ),
         (
             "hosted:\n  enabled: true\nclaustrum:\n  enabled: false\n",
@@ -368,7 +373,8 @@ def test_the_claustrum_deprecation_is_due_for_a_key_or_the_transport(
     if notice is not None:
         assert "Clauster 2.0 removes it" in notice and "(see Upgrading)" in notice
         selected = "transport: claustrum" in text
-        assert ("end every running claustrum session first" in notice) is selected
+        running = selected and "enabled: true" in text
+        assert ("end every running claustrum session first" in notice) is running
         assert ("is not reattached" in notice) is not selected
         assert "/opt/claustrum" not in notice  # keys, never values
     if "hosted:\n  enabled: true" in text and notice is not None:
