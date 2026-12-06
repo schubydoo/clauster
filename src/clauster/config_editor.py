@@ -947,6 +947,8 @@ def field_specs(
     feature whose optional dependency is missing (#1016).
     """
     dep_status = field_dep_status(config) if config is not None else {}
+    hidden = _hidden_for(config)
+    old_switch_on_disk = present is not None and "claustrum.enabled" in present
     specs: dict[str, dict[str, Any]] = {}
     for path in fields:
         section, key = path.split(".", 1) if "." in path else ("", path)
@@ -969,7 +971,8 @@ def field_specs(
             "depends_on_value": dep_value[1] if dep_value else None,
             "depends_on_any": list(FIELD_DEPENDS_ANY.get(path, ())) or None,
             "deprecated": path in DEPRECATED_FIELDS,
-            "hidden": (path in DEPRECATED_FIELDS and present is not None and path not in present),
+            "hidden": path in hidden
+            or (path in DEPRECATED_FIELDS and present is not None and path not in present),
             "default": default if isinstance(default, (str, int, float, bool)) else None,
             # A list/map renders a multi-control GROUP with no single `for=` target, so the UI
             # captions it with a plain element (not an orphan <label for>). Scalars stay labelled.
@@ -989,5 +992,62 @@ def field_specs(
                 spec["map_keys"] = [{"key": k, "default": d} for k, d in registered]
         if path in dep_status:
             spec["dep_status"] = dep_status[path]
+        if path == "hosted.enabled" and old_switch_on_disk and config is not None:
+            spec["description"] += _OLD_SWITCH_NOTE
         specs[path] = spec
     return specs
+
+
+# The claustrum daemon fields matter only while claustrum runs Direct Sessions (TASK-628).
+_CLAUSTRUM_DAEMON_FIELDS: frozenset[str] = frozenset(
+    {
+        "claustrum.socket_path",
+        "claustrum.spawn_timeout_seconds",
+        "claustrum.keep_children",
+        "claustrum.request_timeout_seconds",
+    }
+)
+
+_OLD_SWITCH_NOTE = (
+    " Your configuration file still has the old claustrum.enabled switch. The next save in "
+    "this editor writes its value here and deletes the old switch, so Direct Sessions stay "
+    "on or off as they are now."
+)
+
+
+def _hidden_for(config: ClausterConfig | None) -> frozenset[str]:
+    """Return the claustrum fields the editor hides for ``config`` (TASK-628).
+
+    With a config, the editor shows one Direct Sessions switch (``hosted.enabled``) and
+    never the deprecated ``claustrum.enabled`` beside it: a save moves the old key's value
+    to the new switch (:func:`migrate_claustrum_enabled`). The daemon fields are hidden
+    too unless claustrum is the selected transport. Without a config nothing is hidden.
+    """
+    if config is None:
+        return frozenset()
+    if config.hosted_transport == "claustrum":
+        return frozenset({"claustrum.enabled"})
+    return _CLAUSTRUM_DAEMON_FIELDS | {"claustrum.enabled"}
+
+
+def migrate_claustrum_enabled(raw: Any, edits: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Move the deprecated ``claustrum.enabled`` switch to ``hosted.enabled`` on a save.
+
+    Returns the edits to write and the keys to remove. When the file or ``edits`` holds
+    ``claustrum.enabled``, it is removed, and its value goes to ``hosted.enabled`` unless
+    that switch is already set on disk or in ``edits``. An unset ``hosted.enabled`` defers
+    to the old switch, so the move keeps Direct Sessions on or off as they were. A file
+    without the old switch is returned unchanged (TASK-628).
+    """
+    raw = raw if isinstance(raw, dict) else {}
+    claustrum = raw.get("claustrum")
+    on_disk = isinstance(claustrum, dict) and "enabled" in claustrum
+    if not on_disk and "claustrum.enabled" not in edits:
+        return edits, []
+    edits = dict(edits)
+    value = edits.pop("claustrum.enabled", claustrum["enabled"] if on_disk else None)
+    hosted = raw.get("hosted")
+    hosted_set = isinstance(hosted, dict) and hosted.get("enabled") is not None
+    if "hosted.enabled" not in edits and not hosted_set:
+        edits["hosted.enabled"] = value
+    return edits, ["claustrum.enabled"]

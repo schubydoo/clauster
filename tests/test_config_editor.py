@@ -19,6 +19,7 @@ from clauster.config_editor import (
     editable_values,
     field_specs,
     file_hash,
+    migrate_claustrum_enabled,
     validate_edits,
 )
 
@@ -362,6 +363,69 @@ def test_the_direct_sessions_switch_is_editable_and_claustrum_enabled_is_depreca
     assert "hosted.transport" not in EDITABLE_FIELDS  # a deliberate file edit plus a restart
     candidate = validate_edits(_raw(write_config), {"hosted.enabled": True})
     assert candidate["hosted"]["enabled"] is True
+
+
+_DAEMON = (
+    "claustrum.socket_path",
+    "claustrum.spawn_timeout_seconds",
+    "claustrum.keep_children",
+    "claustrum.request_timeout_seconds",
+)
+
+
+@pytest.mark.parametrize(
+    ("transport", "daemon_hidden"), [("stream-keeper", True), ("claustrum", False)]
+)
+def test_the_editor_hides_claustrum_fields_that_do_not_apply(
+    write_config, transport, daemon_hidden
+) -> None:
+    # TASK-628: one Direct Sessions switch, and daemon fields only while claustrum runs them.
+    config = load_config(
+        write_config(f"claustrum:\n  enabled: true\nhosted:\n  transport: {transport}\n")
+    )
+    specs = field_specs({"claustrum.enabled"}, config=config)
+    assert specs["claustrum.enabled"]["hidden"] is True
+    assert specs["hosted.enabled"]["hidden"] is False
+    assert [specs[p]["hidden"] for p in _DAEMON] == [daemon_hidden] * len(_DAEMON)
+    # Without a config (the metadata-only call) nothing on disk is hidden.
+    assert field_specs({"claustrum.enabled"})["claustrum.enabled"]["hidden"] is False
+
+
+def test_the_direct_sessions_switch_says_a_save_moves_the_old_switch(write_config) -> None:
+    config = load_config(write_config("claustrum:\n  enabled: true\n"))
+    note = "still has the old claustrum.enabled switch"
+    assert (
+        note in field_specs({"claustrum.enabled"}, config=config)["hosted.enabled"]["description"]
+    )
+    assert note not in field_specs(set(), config=config)["hosted.enabled"]["description"]
+    assert note not in field_specs(None, config=config)["hosted.enabled"]["description"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "edits", "expected"),
+    [
+        ({}, {"usage.fx_rate": 2.0}, {"usage.fx_rate": 2.0}),
+        (None, {"usage.fx_rate": 2.0}, {"usage.fx_rate": 2.0}),
+        ({"claustrum": {"enabled": True}}, {}, {"hosted.enabled": True}),
+        ({"claustrum": {"enabled": False}}, {}, {"hosted.enabled": False}),
+        (
+            {"claustrum": {"enabled": True}, "hosted": {"enabled": None}},
+            {},
+            {"hosted.enabled": True},
+        ),
+        ({"claustrum": {"enabled": True}, "hosted": {"enabled": False}}, {}, {}),
+        ({"claustrum": {"enabled": True}}, {"hosted.enabled": False}, {"hosted.enabled": False}),
+        ({"claustrum": {"enabled": False}}, {"claustrum.enabled": True}, {"hosted.enabled": True}),
+        ({}, {"claustrum.enabled": True}, {"hosted.enabled": True}),
+    ],
+)
+def test_a_save_moves_the_old_switch_to_the_new_one(raw, edits, expected) -> None:
+    # TASK-628: the move keeps Direct Sessions on or off exactly as hosted_enabled resolved.
+    moved, removals = migrate_claustrum_enabled(raw, edits)
+    assert moved == expected
+    on_disk = isinstance(raw, dict) and "claustrum" in raw
+    assert removals == (["claustrum.enabled"] if on_disk or "claustrum.enabled" in edits else [])
+    assert "claustrum.enabled" not in moved
 
 
 @pytest.mark.parametrize(

@@ -19,7 +19,8 @@ the single home for key-by-key detail.
 
 The pencil button opens the **Configuration** modal. Fields are grouped into
 sections — General, Claude, Instance defaults, Direct Sessions, claustrum
-(deprecated), Logs, Reaper, Usage, Metrics, Observability, Notifications — with jump chips
+(deprecated, shown only when claustrum runs Direct Sessions), Logs, Reaper, Usage, Metrics,
+Observability, Notifications — with jump chips
 at the top and a search box that filters by label, key, or description. Each
 field renders as a typed control (toggle, bounded number, text, or a select
 with human-readable option labels), with its raw YAML key shown as subtext so
@@ -36,13 +37,18 @@ re-validation. That covers **exclusive** bounds too: a timeout that must be
 `min="0"` alone cannot express.
 
 A switch whose feature needs an **optional dependency** that isn't installed
-(the deprecated `claustrum.enabled` → the `claustrum` binary, notifications → `apprise`, the live
-terminal view → `pyte`) can't be turned on and shows a "Requires … — run
+(notifications → `apprise`, the live terminal view → `pyte`) can't be turned on and shows a "Requires … — run
 `clauster deps install …`" note, so you're told what a feature needs at the
 moment you'd enable it rather than discovering it dormant later. Availability is
 resolved exactly the way the runtime resolves it (including a configured
 `claustrum.binary`), so a dependency that *is* present never greys out its
 switch.
+
+**Enable Direct Sessions** (`hosted.enabled`) is the only Direct Sessions switch in the
+editor. The deprecated `claustrum.enabled` switch does not appear. If your file still has
+it, the next save writes its value to `hosted.enabled` and deletes the old key. Direct
+Sessions stay on or off as before. The claustrum daemon fields appear only when
+`hosted.transport` selects claustrum.
 
 Only the **Tier-A allowlist** of day-to-day operational fields appears here:
 

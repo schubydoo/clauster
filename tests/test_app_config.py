@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from clauster.app import create_app
 from clauster.config import load_config
+from clauster.routes.ops import _write_tier_a
 from conftest import FAKE_CLAUDE
 
 
@@ -147,19 +150,55 @@ def test_put_config_invalid_value_422(write_config, tmp_path):
     assert res.status_code == 422
 
 
-def test_put_config_enables_claustrum(write_config, tmp_path):
-    # #539: the claustrum hosted channel is now flippable from the editor (it was yml-only).
+def test_put_config_moves_the_old_claustrum_switch(write_config, tmp_path):
+    # #539 made the switch editable. TASK-628: a save of the old key writes hosted.enabled.
     client, path = _client_and_path(write_config, tmp_path)
     body = client.get("/api/config").json()
-    assert body["fields"]["claustrum.enabled"] is False  # surfaced + off by default
+    assert body["fields"]["claustrum.enabled"] is False
     res = client.put(
         "/api/config", json={"edits": {"claustrum.enabled": True}, "hash": body["hash"]}
     )
     assert res.status_code == 200
+    assert res.json()["restart_required"] is True  # every save (no live reload)
+    saved = load_config(path)
+    assert saved.hosted.enabled is True
+    assert saved.claustrum.enabled is False  # the old key is gone from the file
+
+
+def test_an_unrelated_save_moves_the_old_switch_and_keeps_its_state(write_config, tmp_path):
+    # TASK-628: the production shape. The old switch turns Direct Sessions on, and the
+    # editor shows only the new switch and no daemon fields for the stream keeper.
+    path = write_config(
+        f"claude:\n  binary: {FAKE_CLAUDE}\nstate_dir: {tmp_path}/.s\n"
+        "claustrum:\n  enabled: true\n  spawn_timeout_seconds: 12\n"
+        "hosted:\n  transport: stream-keeper\n"
+    )
+    client = TestClient(create_app(load_config(path)))
+    body = client.get("/api/config").json()
+    assert not [p for p in body["editable"] if p.startswith("claustrum.")]
+    assert body["fields"]["hosted.enabled"] is True
+    assert "still has the old claustrum.enabled" in body["specs"]["hosted.enabled"]["description"]
+    res = client.put("/api/config", json={"edits": {"usage.fx_rate": 3.0}, "hash": body["hash"]})
+    assert res.status_code == 200
+    saved = load_config(path)
+    assert saved.hosted.enabled is True and saved.hosted_enabled is True
+    assert saved.claustrum.spawn_timeout_seconds == 12  # only the switch moved
+    assert "claustrum.enabled" not in (saved.claustrum_deprecation or "")
+    after = client.get("/api/config").json()
     assert (
-        res.json()["restart_required"] is True
-    )  # every save is restart-required (no live reload)
-    assert load_config(path).claustrum.enabled is True
+        "still has the old claustrum.enabled"
+        not in after["specs"]["hosted.enabled"]["description"]
+    )
+
+
+@pytest.mark.parametrize("body", [None, "usage: {fx_rate: 1.0\n"])
+def test_the_switch_move_leaves_an_unreadable_file_to_the_writer(tmp_path, body):
+    # TASK-628: the pre-read never masks the writer's own error for a missing or bad file.
+    path = tmp_path / "clauster.yml"
+    if body is not None:
+        path.write_text(body, encoding="utf-8")
+    with pytest.raises((FileNotFoundError, yaml.YAMLError)):
+        _write_tier_a(path, {"usage.fx_rate": 2.0}, "0" * 64)
 
 
 def test_put_config_requires_edits_and_hash_422(write_config, tmp_path):

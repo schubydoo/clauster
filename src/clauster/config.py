@@ -1355,6 +1355,13 @@ def _stream_keeper_supported() -> bool:
     return stream_keeper.is_supported()
 
 
+def _join_and(items: list[str]) -> str:
+    """Join ``items`` as English prose: ``a``, ``a and b``, ``a, b and c``."""
+    if len(items) < 3:
+        return " and ".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
 class HostedConfig(BaseModel):
     """The hosted (Direct Session) channel: its on/off switch and its transport.
 
@@ -1729,7 +1736,8 @@ class ClausterConfig(BaseModel):
         TASK-611.5. A notice is due when a ``claustrum.*`` key is set, or when claustrum is
         the selected transport: set explicitly, or the Windows default with the channel on.
         The Windows default with the channel off stays quiet, because nothing runs on it.
-        The text names keys and values only, never a path.
+        The text names keys only, never a value or a path. It reads in one order (TASK-628):
+        the deprecation, then what runs Direct Sessions now, then the steps that clear it.
         """
         keys = sorted(f"claustrum.{name}" for name in self.claustrum.model_fields_set)
         selected = self.hosted_transport == "claustrum" and (
@@ -1737,23 +1745,49 @@ class ClausterConfig(BaseModel):
         )
         if not keys and not selected:
             return None
-        keeper = _stream_keeper_supported()
+        # claustrum.enabled still decides the channel only while hosted.enabled is unset.
+        move_enabled = "claustrum.enabled" in keys and self.hosted.enabled is None
+        replace = "replace claustrum.enabled with hosted.enabled (same value)"
+        steps = [replace] if move_enabled else []
+        rest = [k for k in keys if not (move_enabled and k == "claustrum.enabled")]
+        if rest:
+            steps.append(f"delete {_join_and(rest)}")
         parts = ["claustrum is deprecated, and Clauster 2.0 removes it."]
-        if selected:
-            parts.append("It is the selected hosted transport.")
-        if keys:
-            parts.append(f"Set in the configuration: {', '.join(keys)}.")
-            if "claustrum.enabled" in keys and self.hosted.enabled is None:
-                parts.append("Use hosted.enabled in place of claustrum.enabled.")
-        if selected and keeper:
+        if selected and _stream_keeper_supported():
+            switch = _join_and(["change hosted.transport to stream-keeper", *steps])
+            if self.hosted_enabled:
+                parts.append(
+                    "Direct Sessions here run on claustrum, because hosted.transport is "
+                    "claustrum. To switch to the stream keeper, end every running claustrum "
+                    f"session first (see Upgrading). Then {switch}."
+                )
+            else:  # an explicit transport with the channel off: nothing runs on it
+                parts.append(
+                    "Direct Sessions are off, but hosted.transport selects claustrum. To use "
+                    f"the stream keeper instead, {switch} (see Upgrading)."
+                )
+        elif selected:
             parts.append(
-                "Set hosted.transport: stream-keeper to use the stream keeper. End running "
-                "claustrum sessions first (see Upgrading)."
+                "Direct Sessions here run on claustrum, because the stream keeper does not run "
+                "on this system."
+                if self.hosted_enabled
+                else "Direct Sessions are off, but hosted.transport selects claustrum."
             )
-        elif keeper:
+            if move_enabled:  # the other keys still configure the running transport
+                parts.append(f"{replace[0].upper()}{replace[1:]}.")
+        elif self.hosted_transport == "claustrum":  # the Windows default, channel off
+            parts.append(f"Direct Sessions are off. To clear this warning, {_join_and(steps)}.")
+        else:
+            except_enabled = (
+                ", except claustrum.enabled, which still turns Direct Sessions on"
+                if move_enabled
+                else ""
+            )
             parts.append(
-                "The stream keeper is the hosted transport here. A claustrum session that "
-                "still runs is not reattached (see Upgrading)."
+                "Direct Sessions here use the stream keeper, not claustrum, so Clauster "
+                f"ignores the claustrum section{except_enabled}. To clear this warning, "
+                f"{_join_and(steps)}. A Direct Session that was running on claustrum before "
+                "the upgrade is not reattached (see Upgrading)."
             )
         return " ".join(parts)
 
