@@ -98,7 +98,7 @@ Interactive Session mode, this *recaps* the prior conversation rather than truly
 - Background agents (**experimental**) — list / dispatch / stop `claude --bg`
   sessions from a dashboard panel (`/api/agents`); rides Claude Code's agent-view
   research preview, so it may change with the upstream CLI.
-- Hosted **Here in the browser** channel (**experimental**) — when Direct
+- Hosted **Here in the browser** channel — when Direct
   Sessions are on (`hosted.enabled`, default off), the launch popover gains
   a third option whose sessions are local live-view only: streamed in the
   dashboard but, unlike bridges, never attachable from `claude.ai/code`. See

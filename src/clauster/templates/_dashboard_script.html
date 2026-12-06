@@ -910,12 +910,12 @@
         ];
         // Hosted ("browser") needs a hosted transport (the stream keeper or claustrum,
         // TASK-611.4); offering it on a default install pre-selects
-        // a fail-closed mode (#345). Surface it — badged experimental — only when the
-        // channel is actually enabled, and APPEND it (#686): the safe Desktop default stays
-        // the first/primary option rather than being displaced by the experimental channel.
+        // a fail-closed mode (#345). Surface it only when the channel is actually enabled,
+        // and APPEND it (#686): the safe Desktop default stays the first/primary option
+        // rather than being displaced by the Direct Session channel.
         if (HOSTED_ENABLED) {
           modes.push({ id: "browser", label: "Here in the browser",
-                       sub: "watch it work live, approve tools inline", badge: "experimental" });
+                       sub: "watch it work live, approve tools inline" });
         }
         return modes;
       },

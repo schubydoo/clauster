@@ -103,7 +103,7 @@ then click **Run ·** `<permission>` (the button names the mode you picked).
   *before* the bridge spawns; a trusted directory shows a green shield and starts
   with no prompt. (Trust is Claude's own safety gate — see [Security](security.md).)
 - The card moves to **starting**, then **running** once the bridge registers.
-- The same popover offers an experimental **Here in the browser** option (only
+- The same popover offers a **Here in the browser** option (only
   when Direct Sessions are on — `hosted.enabled`, default off). Those
   sessions are local live-view only and, unlike a bridge, are never attachable
   from `claude.ai/code` — see [Architecture](architecture.md) and

@@ -35,9 +35,12 @@ Direct Sessions (the **Here in the browser** launch choice) now have their own
 on/off switch, `hosted.enabled`. On Linux and macOS they now run on the stream
 keeper by default. A stream keeper is a detached Clauster helper process that holds
 the pipes of one `claude` process, so the session keeps running when Clauster
-restarts. The claustrum daemon is deprecated, and Clauster 2.0 removes it. On
-Windows nothing changes: no stream keeper runs there, so `claustrum` stays the
-default transport.
+restarts. The claustrum daemon is deprecated, and Clauster 2.0 removes it.
+
+On Windows nothing changes in 1.7: no stream keeper runs there, so `claustrum`
+stays the default transport. By 2.0, Clauster either drops Direct Sessions on
+Windows or finds another way to run them. If you rely on Direct Sessions on
+Windows, open an issue and tell us.
 
 The upgrade keeps Direct Sessions on or off as they were:
 
@@ -86,16 +89,52 @@ hosted:
   enabled: true      # replaces claustrum.enabled: true
 ```
 
-Then remove the `claustrum` section and a `hosted.transport: claustrum` line. You can
-also remove the claustrum binary with `clauster deps uninstall claustrum`.
+Then remove the `claustrum` section and a `hosted.transport: claustrum` line.
+
+If you use the config editor, a save does the first step for you. It writes the
+value of `claustrum.enabled` to `hosted.enabled` and deletes the old key, so Direct
+Sessions stay on or off as before. The editor does not remove the other `claustrum`
+keys.
+
+### Stop the old claustrum daemon
+
+The claustrum daemon keeps running after the upgrade. It outlives a Clauster
+restart, and the new version does not contact it while Direct Sessions run on the
+stream keeper. When no Direct Session runs on it, stop it:
+
+```bash
+pgrep -af 'claustrum -serve'   # shows the daemon's process id
+kill <pid>
+```
+
+You can then remove the claustrum binary with `clauster deps uninstall claustrum`.
+
+### Stream keeper output
 
 The stream keeper keeps the output of each session under
 `<state_dir>/stream-keeper/`, without redaction. While Direct Sessions run on the
 stream keeper, Clauster removes the folder of a session that you forgot or resumed,
 once nothing wrote to it for `logs.retention_max_age_days` days (30 by default, `0`
-keeps every folder). For the
-details, see the [`hosted` configuration
-reference](docs/reference/config.md#hosted-hosted-channel-switch-and-transport-hostedconfig).
+keeps every folder). For the details, see the `hosted` section of the
+[configuration reference](docs/reference/config.md).
+
+## After 1.6.1: log retention keeps the `claude` CLI's files
+
+`logs.retention_*` no longer deletes or counts the files that the `claude` CLI
+writes in the logs folder: session transcripts, session debug logs, and the
+`latest` link. Before 1.7, retention deleted them with the bridge logs. Disk use in
+the logs folder now grows until you delete those files yourself. For the files and
+a cleanup command, see
+[Files the `claude` CLI writes in the logs folder](docs/operations.md#bridge-transcripts).
+
+## After 1.6.1: Windows local-scope MCP servers
+
+On Windows, older versions saved local-scope MCP servers and server approvals under
+a `C:\proj` key in `~/.claude.json`. Claude Code reads only the `C:/proj` key, so it
+never used them. Clauster now writes the `C:/proj` key. Add those servers and
+approvals again in the config editor. The old entries stay in `~/.claude.json` until
+you remove them. Workspace trust needs no step: Clauster copies an older `C:\proj`
+trust grant when a session starts.
 
 ## After 1.3.3: `inherit` needs `allow_bypass_permissions`
 

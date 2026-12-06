@@ -19,7 +19,7 @@ the single home for key-by-key detail.
 
 The pencil button opens the **Configuration** modal. Fields are grouped into
 sections — General, Claude, Instance defaults, Direct Sessions, claustrum
-(deprecated, shown only when claustrum runs Direct Sessions), Logs, Reaper, Usage, Metrics,
+(deprecated, shown only when claustrum is the selected transport), Logs, Reaper, Usage, Metrics,
 Observability, Notifications — with jump chips
 at the top and a search box that filters by label, key, or description. Each
 field renders as a typed control (toggle, bounded number, text, or a select

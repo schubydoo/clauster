@@ -130,7 +130,8 @@ auth:
 # logs:
 #   bridge_log_max_size_mb: 10     # rotate a running bridge's debug log at this size
 #   keep_rotated: 5                # rotated copies kept: <log>.1.log (newest) ... <log>.5.log
-#   stderr_log_max_size_mb: 1      # cap of a standard bridge's .stderr.log (its stdout/stderr)
+#   stderr_log_max_size_mb: 1      # cap of a standard bridge's .stderr.log (its stdout/stderr),
+#                                  # and of the output each stream keeper Direct Session keeps
 #   redact_session_url: false      # false = verbatim on disk, redacted over WS
 #   strip_ansi_in_stream: true
 #   # retention_max_age_days: 30   # drop a spawn's log set once its newest file is older (0 = forever)
