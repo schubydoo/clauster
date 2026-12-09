@@ -26,7 +26,7 @@ FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e2
 # renovate: datasource=repology depName=alpine_3_25/uv versioning=loose
 ARG UV_VERSION=0.13.10-r0
 # renovate: datasource=repology depName=alpine_3_25/python3 versioning=loose
-ARG PYTHON3_VERSION=3.14.10-r1
+ARG PYTHON3_VERSION=3.14.11-r0
 # System python3 is the interpreter uv builds the venv against; it must exist at
 # the same path in runtime (the copied venv points back at /usr/bin/python3). All
 # native deps ship musllinux wheels, so uv installs binaries — no compiler needed.
@@ -65,7 +65,7 @@ ARG OPENSSL_VERSION=3.5.10-r0
 # renovate: datasource=repology depName=alpine_3_25/zlib versioning=loose
 ARG ZLIB_VERSION=1.4-r0
 # renovate: datasource=repology depName=alpine_3_25/python3 versioning=loose
-ARG PYTHON3_VERSION=3.14.10-r1
+ARG PYTHON3_VERSION=3.14.11-r0
 # renovate: datasource=repology depName=alpine_3_25/git versioning=loose
 ARG GIT_VERSION=2.56.1-r0
 # renovate: datasource=repology depName=alpine_3_25/shadow versioning=loose
