@@ -90,7 +90,7 @@ jobs:
         working-directory: tests/e2e
         env:
           # renovate: datasource=custom.chrome-for-testing depName=chrome-for-testing
-          CHROME_VERSION: "159.0.8154.59"
+          CHROME_VERSION: "160.0.8195.19"
         run: |
           # pipefail: without it a failed `browsers install` is hidden behind awk's exit 0.
           set -o pipefail
