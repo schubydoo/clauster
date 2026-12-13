@@ -26,6 +26,7 @@ on:
       - "src/clauster/static/**"
       - "tests/e2e/**"
       - "scripts/e2e.sh"
+      - "scripts/e2e-shard-check.sh"
       - ".github/workflows/e2e.yml"
 
 # Read-only token; the job needs no write scopes and handles no secrets, so a fork PR
@@ -42,11 +43,22 @@ concurrency:
 
 jobs:
   e2e:
-    name: browser e2e (agent-browser)
+    name: browser e2e (agent-browser, shard ${{ matrix.shard }})
     # Draft PRs skip the browser suite; ready_for_review re-fires it (#623).
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
+    # One serial run grew to about 17 of these 20 minutes (TASK-630), so the suite runs as
+    # parallel shards, each on its own runner (no extra CPU contention per browser). Each
+    # job runs every Nth test (`--e2e-shard K/N`, tests/e2e/conftest.py). K and N come from
+    # strategy.job-index and strategy.job-total, not from matrix.shard (a label only), so
+    # every job the matrix starts is a real shard even if an axis is added later. Add a
+    # shard by adding a matrix entry. fail-fast off: one red shard must not cancel the
+    # others and hide their results.
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,15 +127,24 @@ jobs:
             *"Chrome/${major}."*) echo "pinned Chrome ${major} confirmed in use" ;;
             *) echo "::error::agent-browser is NOT using the pinned Chrome ${major} (ua=${ua})"; exit 1 ;;
           esac
-      - name: Run E2E suite
-        run: scripts/e2e.sh
+      # Every test runs in exactly one shard: compare the unsharded collection with the
+      # union of all N shard selections before spending a browser run on this one.
+      - name: Verify the shards run every test exactly once
+        env:
+          SHARDS: ${{ strategy.job-total }}
+        run: scripts/e2e-shard-check.sh "$SHARDS"
+      - name: Run E2E suite (shard ${{ matrix.shard }})
+        env:
+          JOB_INDEX: ${{ strategy.job-index }}
+          JOB_TOTAL: ${{ strategy.job-total }}
+        run: scripts/e2e.sh --e2e-shard "$((JOB_INDEX + 1))/$JOB_TOTAL"
       # The headless run has no display — a screenshot of the failing page (captured
       # per-failure in tests/e2e/conftest.py) is the only post-mortem signal.
       - name: Upload failure screenshots
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-failure-screenshots
+          name: e2e-failure-screenshots-job-${{ strategy.job-index }}
           path: tests/e2e/_artifacts/
           if-no-files-found: ignore
           retention-days: 7
