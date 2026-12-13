@@ -162,6 +162,12 @@ def test_transcript_empty_search_text_waits_for_the_new_results(
     no_match = '[data-test="transcript-no-matches"]'
     browser.fill(search, "zzz")
     browser.expect_text(no_match, "No messages match “zzz”.", timeout_ms=STATUS_TIMEOUT)
+    # The text alone is not enough (TASK-601): appliedQ and the empty list are set when the
+    # "zzz" search STARTS, so the text is in the DOM while the fetch is still in flight and
+    # the `!transcripts.loading` wrapper hides it, and a revealed x-show waits for the next
+    # animation frame. Visible means that search has landed and painted, so the read below
+    # starts from the settled "zzz" result.
+    browser.expect_visible(no_match, timeout_ms=STATUS_TIMEOUT)
 
     # Type a new term and read the text 50 ms later, inside the debounce window. Page
     # timers run in deadline order, so this read always lands before the 250 ms search.

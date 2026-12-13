@@ -80,6 +80,21 @@ def _resume_buttons(browser: AgentBrowser) -> int:
     )
 
 
+def _expect_reason(browser: AgentBrowser, text: str) -> None:
+    """Wait until the ended banner contains ``text`` AND is on screen (TASK-575).
+
+    A status change can move the row into a zone that was empty, so its ``x-show`` was
+    off: Active (``hasLive()``) at step 4, Recent (``hasRecent()``) at step 6. The
+    row and its banner render at once, but the vendored Alpine build shows an ``x-show``
+    element on the NEXT animation frame, and a hidden element's text still reads back.
+    The text alone therefore passes a frame early, and a visible-button count taken then
+    reads 0 (a false fail when 1 is expected, a vacuous pass when 0 is). Waiting for the
+    banner to be visible puts every later read on the rendered row.
+    """
+    browser.expect_text(_REASON, text, timeout_ms=_SETTLE_TIMEOUT_MS)
+    browser.expect_visible(_REASON, timeout_ms=_SETTLE_TIMEOUT_MS)
+
+
 def test_hosted_ended_banner_rereads_the_latest_snapshot(
     browser: AgentBrowser, hosted_server: str
 ) -> None:
@@ -100,20 +115,20 @@ def test_hosted_ended_banner_rereads_the_latest_snapshot(
     browser.click('[data-test="recent-toggle"]')
     browser.click('[data-test="hosted-view-toggle"]')
     # The server closes the unknown socket; `onclose` reads the crashed row and ends the view.
-    browser.expect_text(_REASON, "The session crashed.", timeout_ms=_SETTLE_TIMEOUT_MS)
+    _expect_reason(browser, "The session crashed.")
     assert _RESUME_HINT in browser.get_text(_REASON)
     assert _resume_buttons(browser) == 1
 
     # 2. The next poll reports the uuid as unusable (a restart that re-reads an off-shape
     # value, for example). The Resume button goes; the banner must stop pointing at it.
     _set_rows(browser, _row(claude_session_uuid=None))
-    browser.expect_text(_REASON, "no usable conversation id", timeout_ms=_SETTLE_TIMEOUT_MS)
+    _expect_reason(browser, "no usable conversation id")
     assert _RESUME_HINT not in browser.get_text(_REASON)
     assert _resume_buttons(browser) == 0
 
     # 3. The same row reads resumable again: the hint comes back. Neither direction latches.
     _set_rows(browser, _row(error_detail="exit 1"))
-    browser.expect_text(_REASON, _RESUME_HINT, timeout_ms=_SETTLE_TIMEOUT_MS)
+    _expect_reason(browser, _RESUME_HINT)
     assert "exit 1" in browser.get_text(_REASON)
     assert _resume_buttons(browser) == 1
 
@@ -121,26 +136,26 @@ def test_hosted_ended_banner_rereads_the_latest_snapshot(
     # or a reconnect give-up on a stale row). The row moves to Active and renders no
     # Resume, so the banner must not name it, even with a usable uuid and a project.
     _set_rows(browser, _row(status="running"))
-    browser.expect_text(_REASON, "This session is no longer live.", timeout_ms=_SETTLE_TIMEOUT_MS)
+    _expect_reason(browser, "This session is no longer live.")
     assert _RESUME_HINT not in browser.get_text(_REASON)
     assert _resume_buttons(browser) == 0
     # ...and a row that has not ended is not told it "cannot be resumed" either, even when
     # it has lost its uuid. The error_detail marks the re-render so the check is not vacuous.
     _set_rows(browser, _row(status="starting", claude_session_uuid=None, error_detail="warming"))
-    browser.expect_text(_REASON, "warming", timeout_ms=_SETTLE_TIMEOUT_MS)
+    _expect_reason(browser, "warming")
     assert "cannot be resumed" not in browser.get_text(_REASON)
     _set_rows(browser, _row(status="running"))
 
     # 5. Two terminal frames with different text while the row still reads running: the
     # banner leads with the LATEST frame, since the snapshot has no phrasing to offer yet.
     _frame(browser, {"type": "exit", "exit_code": 3})
-    browser.expect_text(_REASON, "Session ended (exit 3).", timeout_ms=_SETTLE_TIMEOUT_MS)
+    _expect_reason(browser, "Session ended (exit 3).")
     _frame(browser, {"type": "lost", "reason": "daemon went away"})
-    browser.expect_text(_REASON, "Stream lost — daemon went away", timeout_ms=_SETTLE_TIMEOUT_MS)
+    _expect_reason(browser, "Stream lost — daemon went away")
 
     # 6. The poll catches up: the snapshot's own phrasing and the Resume hint replace the
     # frame text, because the snapshot explains the end better than the frame does.
     _set_rows(browser, _row(status="stopped"))
-    browser.expect_text(_REASON, "Session stopped.", timeout_ms=_SETTLE_TIMEOUT_MS)
+    _expect_reason(browser, "Session stopped.")
     assert _RESUME_HINT in browser.get_text(_REASON)
     assert _resume_buttons(browser) == 1
