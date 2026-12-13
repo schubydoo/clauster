@@ -1441,20 +1441,13 @@
         c.trigger = document.activeElement;  // remember the opener to restore focus on close
         c.open = true; c.error = ""; c.saved = false; c.loading = true; this.configQuery = "";
         document.body.style.overflow = "hidden";  // lock background scroll while modal is up
-        try {
-          const res = await fetch(ROOT + "/api/config");
-          if (this._authExpired(res)) return;
-          if (!res.ok) { c.error = "Failed to load configuration."; return; }
-          const d = await res.json();
-          c.fields = d.fields || {}; c.specs = d.specs || {};
-          c.editable = d.editable || []; c.hash = d.hash;
-          c.edits = { ...c.fields };  // seed the form from current values
-        } catch (e) { c.error = "Failed to load configuration."; }
-        finally { c.loading = false; }
         // Advanced (Tier-B) init (#978): re-lock the UI, then try a step-up-gated load.
         // A live elevation cookie (within the 10-min window) reloads straight into the
         // unlocked view; otherwise the panel shows the unlock prompt. Fire-and-forget so
-        // it never blocks the Tier-A editor from opening.
+        // it never blocks the Tier-A editor from opening. It runs BEFORE the Tier-A await:
+        // the modal renders at that await, so the unlock form first shows once the probe
+        // settles. Run after that await, this block cleared a password typed meanwhile and
+        // hid the form again for the probe (TASK-576, TASK-609).
         const a = this.configAdvanced;
         a.gen = (a.gen || 0) + 1;  // bump so a stale in-flight advanced load/save is dropped on reopen
         a.unlocked = false; a.error = ""; a.saved = false; a.reauthError = ""; a.reauthPassword = "";
@@ -1466,6 +1459,16 @@
         // Only probe when a step-up can actually succeed: with no password configured the
         // endpoint would 403 forever — the panel shows a "needs a password" note instead.
         if (a.supported && a.passwordSet) this.advancedLoad();
+        try {
+          const res = await fetch(ROOT + "/api/config");
+          if (this._authExpired(res)) return;
+          if (!res.ok) { c.error = "Failed to load configuration."; return; }
+          const d = await res.json();
+          c.fields = d.fields || {}; c.specs = d.specs || {};
+          c.editable = d.editable || []; c.hash = d.hash;
+          c.edits = { ...c.fields };  // seed the form from current values
+        } catch (e) { c.error = "Failed to load configuration."; }
+        finally { c.loading = false; }
       },
       // Refuse a save the server would 422 on a numeric bound, EXCLUSIVE or inclusive.
       //
@@ -2759,11 +2762,22 @@
         this._configMgmtFocusLater('[aria-label="Config scope"] [aria-pressed="true"]');
       },
       // The clicked button hides on the next frame, so hand focus to the one that replaces it.
+      // That one shows on an animation frame too, which can come after $nextTick, and
+      // focus() on a hidden button does nothing: retry across a few frames, as
+      // revealFeedback does (TASK-609). Stop once the operator has moved to another control,
+      // so a late frame does not pull them out of the field they are typing in.
       _configMgmtFocusLater(selector) {
-        this.$nextTick(() => {
+        const origin = document.activeElement;
+        const attempt = (tries) => {
+          if (!this._focusIsFree(origin)) return;
           const el = document.querySelector(selector);
-          if (el) el.focus();
-        });
+          if (!el || !el.offsetParent) {  // absent or not yet visible (x-show pending)
+            if (tries > 0) requestAnimationFrame(() => attempt(tries - 1));
+            return;
+          }
+          el.focus();
+        };
+        this.$nextTick(() => attempt(5));
       },
       configMgmtPermissionsMode(mode) {
         const p = this.configMgmt.permissions;
