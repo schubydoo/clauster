@@ -24,7 +24,7 @@ Key-material handling guarantees
 
 Scope
 -----
-v1 = self-signed only.  ACME / Let's Encrypt is deferred to issue 774.
+v1 = self-signed only.  ACME / Let's Encrypt is not planned yet.
 """
 
 from __future__ import annotations

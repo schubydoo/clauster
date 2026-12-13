@@ -138,8 +138,7 @@ mode** — they are managed by Clauster.
     on your LAN — it does not provide public-CA-level identity assurance.
 
 !!! info "ACME / Let's Encrypt"
-    Automated certificate renewal via ACME is deferred to a follow-up issue
-    (issue 774).
+    Automated certificate renewal via ACME / Let's Encrypt is not planned yet.
 
 With native TLS (either mode) the connection is `https`, so `auth.cookie_secure:
 auto` already marks the session cookie `Secure` — no `cookie_secure: always`
