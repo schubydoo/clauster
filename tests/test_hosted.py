@@ -1180,25 +1180,29 @@ _AUTO_ACK = (
 async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
     fake_claustrum, monkeypatch, arm
 ):
-    """The ERROR reaches the row, and both the pump and Resume end the old agent.
+    """The ERROR reaches the row, and the pump's KILL goes out before Resume's own.
 
     ``_resume_locked`` accepts an ERROR row and only detaches the old session, and
     ``stop()`` treats ERROR as already ended. So both pump failure arms must end the
     agent. ``catch_all`` is an unanticipated exception (#1342). ``claustrum_error`` is an
     RpcError from a healthy daemon on the auto-ack stdin write: the agent is just as alive.
-    The Resume is scheduled from inside the failure path, right after the status flips, so
-    it can run at the pump's first suspension.
+    The Resume is scheduled from inside the failure path, at the moment the status becomes
+    ERROR, so it runs at the pump's first suspension after that.
 
     What the assertions prove: the status is ERROR when the parked requests resolve. The
-    fake records two SIGKILLs for the old agent, so the pump sent its own, and sent it
-    before the Resume ended (a pump kill delayed by 50 ms fails this test). And the old
-    agent was stopped when the new one spawned. That last check holds through Resume's
-    own kill, which it waits for before it spawns (TASK-461), even with no pump kill.
+    fake records two SIGKILLs for the old agent, and both read ``(pid, "KILL")``, so a spy
+    on the client's ``kill`` records the task that calls it: the pump called it first and
+    Resume second (TASK-635). This enforces the rule in ``_fail_closed`` that no ``await``
+    comes between the ERROR assignment and the pump's kill: one ``await asyncio.sleep(0)``
+    anywhere there lets Resume call ``kill`` first, and fails this test. That needs Resume
+    to reach its own ``kill`` without a suspension, as it does today. An ``await`` added
+    there would let a one-step delay pass again. ``kill`` writes its request before it
+    first suspends, so the first call is also the first request on the wire. And the old
+    agent was stopped when the new one spawned. That last check holds through Resume's own
+    kill, which it waits for before it spawns (TASK-461), even with no pump kill.
 
-    What they do not prove: the order of the two kills, because both read
-    ``(pid, "KILL")``. So the rule in ``_fail_closed`` that no ``await`` comes before the
-    pump's kill is not enforced here. One ``await asyncio.sleep(0)`` before that kill
-    passes, because Resume then sends its own kill first.
+    What they do not prove: which kill the daemon handled first. Resume does not rely on
+    that, because it waits for its own kill.
 
     The manager has no store, like :func:`_manager`'s. With one, the 2 s wait for the Resume
     also covered the state file's fsync in a worker thread, which once ran past it on a
@@ -1223,13 +1227,29 @@ async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
             await wait_until(lambda: mgr.session(pid).claude_session_uuid == uuid)
 
             session = mgr.session(pid)
+            pump_task = session._pump_task
+            kill_callers: list[asyncio.Task | None] = []
+            real_kill = client.kill
+
+            async def _kill_spy(*args, **kwargs):
+                kill_callers.append(asyncio.current_task())
+                return await real_kill(*args, **kwargs)
+
+            monkeypatch.setattr(client, "kill", _kill_spy)
             real_resolve = session._resolve_parked
             status_at_resolve: list[str] = []
             resume_task: list[asyncio.Future] = []
 
-            def _resolve_then_resume(*args, **kwargs):
+            def _resolve_spy(*args, **kwargs):
                 real_resolve(*args, **kwargs)
                 status_at_resolve.append(session.status)
+
+            real_setattr = HostedSession.__setattr__
+
+            def _error_then_resume(obj, name, value):
+                real_setattr(obj, name, value)
+                if obj is not session or name != "status" or value != InstanceStatus.ERROR:
+                    return
                 if resume_task:
                     return  # schedule exactly one Resume, however often this runs
                 # Status is ERROR now, so a Resume may start at the pump's next suspension.
@@ -1239,7 +1259,8 @@ async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
                     )
                 )
 
-            monkeypatch.setattr(session, "_resolve_parked", _resolve_then_resume)
+            monkeypatch.setattr(session, "_resolve_parked", _resolve_spy)
+            monkeypatch.setattr(HostedSession, "__setattr__", _error_then_resume)
             if arm == "catch_all":
                 _poison_redactor(monkeypatch)
                 await fake.emit(pid, "stdout", _POISON)
@@ -1254,9 +1275,10 @@ async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
             assert resumed.status is InstanceStatus.RUNNING
             assert resumed.claustrum_process_id != pid
             assert "--resume" in fake.spawned[-1]["args"]
-            # The pump's SIGKILL and Resume's own (TASK-461). Both read the same, so this
-            # does not show which one the fake handled first.
+            # The pump's SIGKILL and Resume's own (TASK-461). Both read the same here.
             assert [(k["id"], k.get("signal")) for k in fake.killed] == [(pid, "KILL")] * 2
+            # The callers tell them apart: the pump called kill before Resume could.
+            assert kill_callers == [pump_task, resume_task[0]]
             # Two spawns: the original, then the resume. The old agent was stopped when the
             # resume spawned, which Resume's own kill ensures because it waits for it.
             assert len(running_at_spawn) == 2
