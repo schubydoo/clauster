@@ -199,6 +199,7 @@ jobs:
         env:
           PYTHON_VERSION: ${{ matrix.python }}
           RUNNER_OS: ${{ runner.os }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
           MATRIX_OS: ${{ matrix.os }}
         run: |
           # Time the suite and record it — the runners (esp. Windows) vary a lot, so a
@@ -208,8 +209,18 @@ jobs:
           #
           # `-n logical` (TASK-543) overrides pyproject's `-n auto` here only. With psutil
           # installed, `auto` counts PHYSICAL cores, which on a hosted 4-vCPU runner can
-          # leave half the CPUs idle; `logical` uses every vCPU. The CPU counts go in the
-          # Summary so the worker count is visible (`-q` never prints it).
+          # leave half the CPUs idle; `logical` uses every vCPU. The CPU counts and the `-n`
+          # value go in the Summary (`-q` never prints the worker count).
+          #
+          # Trial (TASK-604): the self-hosted Mac VM (4 vCPU, 6 GB) runs 6 workers. Measured
+          # 2026-12-13 with 4 workers: 1.5-2.5 vCPUs sat idle for about 55% of pytest (tests
+          # wait, CPU does not), memory was tight (90-200 MB free, no swap), disk was no limit.
+          # Hosted macOS (fork PRs, other events, MMINI_MACOS=false) and every other leg keep
+          # `logical`.
+          workers=logical
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ] && [ "$RUNNER_OS" = "macOS" ]; then
+            workers=6
+          fi
           cpus=$(uv run --python "$PYTHON_VERSION" python -c \
             'import os, psutil; print(f"{os.cpu_count()} / {psutil.cpu_count(logical=False)}")' \
             2>/dev/null || echo "unknown")
@@ -228,16 +239,16 @@ jobs:
               --cov-config=.coveragerc-win \
               --cov-report=xml --junitxml=junit.xml -o junit_family=legacy || rc=$?
           else
-            uv run --python "$PYTHON_VERSION" pytest -q -n logical --durations=15 \
+            uv run --python "$PYTHON_VERSION" pytest -q -n "$workers" --durations=15 \
               --cov-report=xml --junitxml=junit.xml -o junit_family=legacy || rc=$?
           fi
           dur=$(( $(date +%s) - start ))
           {
             echo "### ⏱ pytest timing"
             echo ""
-            echo "| OS | Python | CPUs (logical / physical) | Wall time | Result |"
-            echo "| --- | --- | --- | --- | --- |"
-            echo "| $MATRIX_OS | $PYTHON_VERSION | $cpus | ${dur}s | $([ "$rc" -eq 0 ] && echo pass || echo FAIL) |"
+            echo "| OS | Python | CPUs (logical / physical) | Workers (-n) | Wall time | Result |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+            echo "| $MATRIX_OS | $PYTHON_VERSION | $cpus | $workers | ${dur}s | $([ "$rc" -eq 0 ] && echo pass || echo FAIL) |"
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       # The codecov-action uploader checks its own signature with gpg and exits before
