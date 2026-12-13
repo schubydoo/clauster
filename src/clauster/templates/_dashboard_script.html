@@ -2764,9 +2764,12 @@
       // The clicked button hides on the next frame, so hand focus to the one that replaces it.
       // That one shows on an animation frame too, which can come after $nextTick, and
       // focus() on a hidden button does nothing: retry across a few frames, as
-      // revealFeedback does (TASK-609).
+      // revealFeedback does (TASK-609). Stop once the operator has moved to another control,
+      // so a late frame does not pull them out of the field they are typing in.
       _configMgmtFocusLater(selector) {
+        const origin = document.activeElement;
         const attempt = (tries) => {
+          if (!this._focusIsFree(origin)) return;
           const el = document.querySelector(selector);
           if (!el || !el.offsetParent) {  // absent or not yet visible (x-show pending)
             if (tries > 0) requestAnimationFrame(() => attempt(tries - 1));

@@ -3724,6 +3724,47 @@ def test_config_mgmt_auto_mode_remove_moves_focus_on_slow_frames(
     )
 
 
+# Moves focus to the confirmation field with no delay (before the first focus try, which
+# waits for $nextTick) or after 30 ms (after that try, before the 100 ms late frame). Timers
+# fire in deadline order, so each move lands in its window on a slow host too.
+_MOVE_TO_CONFIRM_JS = {
+    "before-first-try": "document.querySelector('[data-test=\"cm-confirm\"]').focus();",
+    "between-tries": (
+        "setTimeout(() => document.querySelector('[data-test=\"cm-confirm\"]').focus(), 30);"
+    ),
+}
+
+
+@pytest.mark.parametrize("move", sorted(_MOVE_TO_CONFIRM_JS))
+def test_config_mgmt_auto_mode_late_keep_does_not_steal_focus(
+    browser: AgentBrowser, config_mgmt_server: Server, move: str
+) -> None:
+    """TASK-609: once the operator moves to another control, the late Keep leaves focus alone.
+
+    The click on Remove and the move to the confirmation field start in one script, so the
+    move lands before the late frame that shows Keep. A focus try that ignores the move
+    takes focus back from the field the operator is typing in. Both windows are covered:
+    before the first try, and between the first try and its retry.
+    """
+    path = _projects_root(config_mgmt_server) / "alpha" / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(json.dumps({"autoMode": {"allow": ["$defaults"]}}).encode("utf-8"))
+    _open_permissions_at(browser, config_mgmt_server, "project")
+    browser.expect_visible('[data-test="cm-automode-remove"]')
+    browser.expect_visible('[data-test="cm-confirm"]')
+    assert browser.eval_json(_SLOW_FRAMES_JS)
+
+    assert browser.eval_json(
+        "(() => { document.querySelector('[data-test=\"cm-automode-remove\"]').click(); "
+        + _MOVE_TO_CONFIRM_JS[move]
+        + " return true; })()"
+    )
+    browser.expect_visible('[data-test="cm-automode-keep"]')
+    assert browser.eval_json(
+        "document.activeElement === document.querySelector('[data-test=\"cm-confirm\"]')"
+    ), "the late Keep reveal took focus from the confirmation field"
+
+
 def test_config_mgmt_refused_settings_save_reveals_error(
     browser: AgentBrowser, config_mgmt_server: Server
 ) -> None:
