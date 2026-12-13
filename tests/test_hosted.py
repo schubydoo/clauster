@@ -1178,21 +1178,31 @@ _AUTO_ACK = (
 
 @pytest.mark.parametrize("arm", ["catch_all", "claustrum_error"])
 async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
-    fake_claustrum, tmp_path, monkeypatch, arm
+    fake_claustrum, monkeypatch, arm
 ):
-    """The ERROR reaches the row, and the KILL is sent before a Resume can spawn.
+    """The ERROR reaches the row, and both the pump and Resume end the old agent.
 
     ``_resume_locked`` accepts an ERROR row and only detaches the old session, and
     ``stop()`` treats ERROR as already ended. So both pump failure arms must end the
-    agent, and the kill must already be on the wire when a Resume can first see the
-    ERROR. ``catch_all`` is an unanticipated exception (#1342). ``claustrum_error`` is an
+    agent. ``catch_all`` is an unanticipated exception (#1342). ``claustrum_error`` is an
     RpcError from a healthy daemon on the auto-ack stdin write: the agent is just as alive.
     The Resume is scheduled from inside the failure path, right after the status flips, so
-    it runs at the pump's first suspension: one ``await`` before the kill fails this test.
-    The fake records whether the old agent was still running when the new one spawned.
-    The fake handles requests in order and marks a process stopped on any signal, so
-    this pins the send order; the ``fake.killed`` assertion pins the pump's SIGKILL and
-    Resume's own one after it.
+    it can run at the pump's first suspension.
+
+    What the assertions prove: the status is ERROR when the parked requests resolve. The
+    fake records two SIGKILLs for the old agent, so the pump sent its own, and sent it
+    before the Resume ended (a pump kill delayed by 50 ms fails this test). And the old
+    agent was stopped when the new one spawned. That last check holds through Resume's
+    own kill, which it waits for before it spawns (TASK-461), even with no pump kill.
+
+    What they do not prove: the order of the two kills, because both read
+    ``(pid, "KILL")``. So the rule in ``_fail_closed`` that no ``await`` comes before the
+    pump's kill is not enforced here. One ``await asyncio.sleep(0)`` before that kill
+    passes, because Resume then sends its own kill first.
+
+    The manager has no store, like :func:`_manager`'s. With one, the 2 s wait for the Resume
+    also covered the state file's fsync in a worker thread, which once ran past it on a
+    Windows runner with a slow disk (TASK-577). Nothing here reads the store.
     """
     fake = await fake_claustrum()
     running_at_spawn: list[dict[str, bool]] = []
@@ -1203,9 +1213,8 @@ async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
         await real_spawn(request_id, params, writer)
 
     monkeypatch.setattr(fake, "_m_process_spawn", _spawn_spy)
-    store = HostedStateStore(tmp_path)
     async with ClaustrumClient(fake.socket_path, fake.token) as client:
-        mgr = HostedManager(store)
+        mgr = HostedManager()
         try:
             pid = (await _spawn(mgr, client)).claustrum_process_id
             uuid = "11111111-2222-4333-8444-555555555555"
@@ -1245,11 +1254,11 @@ async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
             assert resumed.status is InstanceStatus.RUNNING
             assert resumed.claustrum_process_id != pid
             assert "--resume" in fake.spawned[-1]["args"]
-            # The pump's SIGKILL, written first, then Resume's own, which it waits for
-            # before it spawns (TASK-461).
+            # The pump's SIGKILL and Resume's own (TASK-461). Both read the same, so this
+            # does not show which one the fake handled first.
             assert [(k["id"], k.get("signal")) for k in fake.killed] == [(pid, "KILL")] * 2
-            # Two spawns: the original, then the resume. The fake handled the KILL before
-            # the resume's spawn, because the kill was written first.
+            # Two spawns: the original, then the resume. The old agent was stopped when the
+            # resume spawned, which Resume's own kill ensures because it waits for it.
             assert len(running_at_spawn) == 2
             assert running_at_spawn[1][pid] is False
         finally:
