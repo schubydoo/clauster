@@ -1178,7 +1178,7 @@ _AUTO_ACK = (
 
 @pytest.mark.parametrize("arm", ["catch_all", "claustrum_error"])
 async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
-    fake_claustrum, tmp_path, monkeypatch, arm
+    fake_claustrum, monkeypatch, arm
 ):
     """The ERROR reaches the row, and the KILL is sent before a Resume can spawn.
 
@@ -1193,6 +1193,10 @@ async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
     The fake handles requests in order and marks a process stopped on any signal, so
     this pins the send order; the ``fake.killed`` assertion pins the pump's SIGKILL and
     Resume's own one after it.
+
+    The manager has no store, like :func:`_manager`'s. With one, the 2 s wait for the Resume
+    also covered the state file's fsync in a worker thread, which once ran past it on a
+    Windows runner with a slow disk (TASK-577). Nothing here reads the store.
     """
     fake = await fake_claustrum()
     running_at_spawn: list[dict[str, bool]] = []
@@ -1203,9 +1207,8 @@ async def test_manager_pump_failure_ends_the_agent_before_resume_can_add_one(
         await real_spawn(request_id, params, writer)
 
     monkeypatch.setattr(fake, "_m_process_spawn", _spawn_spy)
-    store = HostedStateStore(tmp_path)
     async with ClaustrumClient(fake.socket_path, fake.token) as client:
-        mgr = HostedManager(store)
+        mgr = HostedManager()
         try:
             pid = (await _spawn(mgr, client)).claustrum_process_id
             uuid = "11111111-2222-4333-8444-555555555555"
