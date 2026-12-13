@@ -1499,7 +1499,7 @@ class TlsConfig(BaseModel):
         ``cert_file`` / ``key_file`` must be absent — they are written by the
         provisioner and passed to uvicorn directly.
 
-    ACME / Let's Encrypt provisioning is deferred to issue 774.
+    ACME / Let's Encrypt provisioning is not planned yet.
     """
 
     provision: Literal["off", "self-signed"] = Field(
@@ -1508,7 +1508,7 @@ class TlsConfig(BaseModel):
         "`key_file` pointing at an already-provisioned cert + key. `self-signed` = "
         "Clauster generates a self-signed cert+key under `state_dir/tls/` at startup "
         "(requires the `cryptography` package; regenerates on expiry or SAN change). "
-        "ACME / Let's Encrypt is deferred to issue 774.",
+        "ACME / Let's Encrypt is not planned yet.",
     )
     hostnames: list[str] = Field(
         default_factory=list,
@@ -1670,7 +1670,7 @@ class ClausterConfig(BaseModel):
         "`cert_file` + `key_file` pointing at an existing cert + key (validated "
         "fail-closed); `provision = self-signed` generates a self-signed cert+key under "
         "`state_dir/tls/` automatically (`cryptography` package required). ACME is "
-        "deferred to issue 774.",
+        "not planned yet.",
     )
 
     _source_path: Path | None = PrivateAttr(default=None)
