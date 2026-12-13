@@ -3683,6 +3683,47 @@ def test_config_mgmt_stored_auto_mode_is_read_only_and_removable(
     assert stored == {"model": "opus", "permissions": {"deny": [], "allow": ["Bash(ls:*)"]}}
 
 
+# Makes each animation frame come 100 ms late, as on a CPU-starved browser. Alpine shows a
+# non-first x-show on the next frame, so this widens the gap between a click and the reveal
+# it causes. Like a real frame, every callback requested before it runs in it, in order.
+_SLOW_FRAMES_JS = (
+    "(() => { const raf = window.requestAnimationFrame.bind(window); let queue = null;"
+    " window.requestAnimationFrame = (cb) => {"
+    " if (!queue) { queue = []; setTimeout(() => { const q = queue; queue = null;"
+    " raf((ts) => q.forEach((f) => f(ts))); }, 100); }"
+    " queue.push(cb); return 0; };"
+    " return true; })()"
+)
+
+
+def test_config_mgmt_auto_mode_remove_moves_focus_on_slow_frames(
+    browser: AgentBrowser, config_mgmt_server: Server
+) -> None:
+    """TASK-609: Remove and Keep hand focus over even when the reveal is a frame late.
+
+    ``_configMgmtFocusLater`` focused in ``$nextTick``, a timer that can run before the
+    animation frame that shows the other button, and focus() on a hidden button does
+    nothing, so focus fell to the page.
+    """
+    path = _projects_root(config_mgmt_server) / "alpha" / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(json.dumps({"autoMode": {"allow": ["$defaults"]}}).encode("utf-8"))
+    _open_permissions_at(browser, config_mgmt_server, "project")
+    browser.expect_visible('[data-test="cm-automode-remove"]')
+    assert browser.eval_json(_SLOW_FRAMES_JS)
+
+    browser.click('[data-test="cm-automode-remove"]')
+    browser.expect_visible('[data-test="cm-automode-keep"]')
+    assert browser.eval_json(
+        "document.activeElement === document.querySelector('[data-test=\"cm-automode-keep\"]')"
+    )
+    browser.click('[data-test="cm-automode-keep"]')
+    browser.expect_visible('[data-test="cm-automode-remove"]')
+    assert browser.eval_json(
+        "document.activeElement === document.querySelector('[data-test=\"cm-automode-remove\"]')"
+    )
+
+
 def test_config_mgmt_refused_settings_save_reveals_error(
     browser: AgentBrowser, config_mgmt_server: Server
 ) -> None:

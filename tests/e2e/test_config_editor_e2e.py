@@ -214,6 +214,41 @@ def test_advanced_panel_untrimmed_list_not_dirty_on_open(
     browser.expect_disabled(save)
 
 
+# Holds the editor's Tier-A ``GET /api/config`` until the test calls
+# ``window.__releaseConfigLoad()``, so the window between the modal opening and the end of
+# that load lasts as long as the test needs instead of a few milliseconds.
+_HOLD_CONFIG_LOAD_JS = (
+    "(() => { const real = window.fetch; let release;"
+    " const gate = new Promise((done) => { release = done; });"
+    " window.__releaseConfigLoad = () => release();"
+    " window.fetch = (url, opts) => String(url).endsWith('/api/config')"
+    " ? gate.then(() => real(url, opts)) : real(url, opts);"
+    " return true; })()"
+)
+
+
+def test_advanced_unlock_keeps_a_password_typed_while_the_editor_loads(
+    browser: AgentBrowser, advanced_config_server: Server, e2e_password: str
+) -> None:
+    """TASK-576, TASK-609: once the unlock form shows, opening the editor never clears it.
+
+    ``openConfig`` used to mount the form during the Tier-A load, then clear the password
+    and hide the form for the step-up probe. A fill in that window was lost, or it landed
+    on the hidden field and agent-browser refused it. Holding the load open makes the
+    window wide enough to hit on every run.
+    """
+    _login(browser, advanced_config_server.url, e2e_password)
+    assert browser.eval_json(_HOLD_CONFIG_LOAD_JS)
+    browser.click('[aria-label="Edit configuration"]')
+    browser.fill('[data-test="adv-password"]', e2e_password)
+    assert not browser.is_visible('[id="cfg-usage.fx_rate"]')  # the load is still held
+    browser.eval_js("window.__releaseConfigLoad()")
+    browser.expect_visible('[id="cfg-usage.fx_rate"]')  # the Tier-A load has finished
+    assert browser.get_value('[data-test="adv-password"]') == e2e_password
+    browser.click('[data-test="adv-unlock"]')
+    browser.expect_visible('[id="adv-clone.timeout_seconds"]')
+
+
 def test_advanced_panel_rejects_wrong_password(
     browser: AgentBrowser, advanced_config_server: Server, e2e_password: str
 ) -> None:
