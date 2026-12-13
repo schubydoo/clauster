@@ -476,6 +476,43 @@ def pytest_sessionfinish() -> None:
     reap_fixture_stub_strays()
 
 
+# --- Keep pytest-xdist from retitling its macOS workers (TASK-634) --------------------
+#
+# A worker calls setproctitle twice per test ("[pytest-xdist running] <nodeid>", then
+# "[pytest-xdist idle]"), and clauster depends on setproctitle, so xdist finds it. On macOS
+# each call is an LSDisplayName change in launchservicesd, which broadcasts it to every UI
+# agent in the session. Measured on the self-hosted Mac CI VM: launchservicesd took 25% of a
+# core on average (70% peak) for the whole pytest step, and 0-1% before and after it.
+
+
+def _no_title(title: str) -> None:
+    """Drop a worker title (stands in for setproctitle inside xdist's worker namespace)."""
+
+
+def quiet_xdist_worker_titles(config: pytest.Config) -> bool:
+    """Swap xdist's ``setproctitle`` for a no-op in this worker; True when it was swapped.
+
+    xdist runs ``xdist/remote.py`` in the worker as an execnet channel namespace, not as the
+    importable ``xdist.remote`` module, so patching the module would miss it. That namespace
+    is reachable through the ``WorkerInteractor`` plugin it registers, and its
+    ``worker_title`` reads the ``setproctitle`` global at call time.
+    ``test_xdist_worker_title.py`` fails if a pytest-xdist upgrade moves that seam.
+    """
+    for plugin in config.pluginmanager.get_plugins():
+        if type(plugin).__name__ == "WorkerInteractor":
+            namespace = type(plugin).pytest_runtestloop.__globals__
+            if "worker_title" in namespace and "setproctitle" in namespace:
+                namespace["setproctitle"] = _no_title
+                return True
+    return False
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Stop xdist worker titles on macOS only (TASK-634; Linux and Windows keep them)."""
+    if sys.platform == "darwin" and hasattr(config, "workerinput"):
+        quiet_xdist_worker_titles(config)
+
+
 @pytest.fixture
 async def fake_claustrum() -> AsyncIterator[Callable[..., Awaitable]]:
     """Factory yielding started :class:`FakeClaustrum` daemons, all stopped on teardown.
