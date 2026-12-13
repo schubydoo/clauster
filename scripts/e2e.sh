@@ -5,7 +5,8 @@
 # pyproject) so it never adds a browser dependency or latency to the required
 # `tests` gate. This script runs it on demand: it clears the default addopts (drop
 # the coverage gate + xdist + the ignore), installs the browser if needed, and runs
-# only tests/e2e. Pass through any extra pytest args, e.g. `scripts/e2e.sh -k login`.
+# only tests/e2e. Pass through any extra pytest args, e.g. `scripts/e2e.sh -k login`, or
+# `scripts/e2e.sh --e2e-shard 2/3` to run one of the CI shards (.github/workflows/e2e.yml).
 #
 # The tests drive Chromium through Vercel's `agent-browser` CLI (see
 # tests/e2e/_driver.py), installed version-pinned from tests/e2e/package-lock.json.

@@ -81,6 +81,51 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     setattr(item, f"rep_{outcome.get_result().when}", outcome.get_result())
 
 
+# Splits the suite across parallel CI jobs (.github/workflows/e2e.yml). Each job passes
+# `--e2e-shard K/N` and keeps every Nth test of the final selection, so N jobs that collect
+# the same tests run each one exactly once. Round-robin rather than contiguous blocks:
+# test_config_mgmt_e2e.py alone is over half the suite's wall time, and interleaving spreads
+# it evenly instead of handing it to one shard.
+_SHARD_RE = re.compile(r"(\d+)/(\d+)")
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register ``--e2e-shard K/N``: run only the K-th of N round-robin slices (1-based)."""
+    parser.addoption(
+        "--e2e-shard",
+        default=None,
+        metavar="K/N",
+        help="run only shard K of N (1-based, round-robin over the selected e2e tests)",
+    )
+
+
+def _parse_shard(value: str) -> tuple[int, int]:
+    """Return (index, total) from ``K/N``; a malformed value is a usage error, never a no-op."""
+    match = _SHARD_RE.fullmatch(value.strip())
+    if match is None:
+        raise pytest.UsageError(f"--e2e-shard expects K/N, got {value!r}")
+    index, total = int(match.group(1)), int(match.group(2))
+    if not 1 <= index <= total:
+        raise pytest.UsageError(f"--e2e-shard {value!r}: K must be between 1 and N")
+    return index, total
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Keep only this shard's tests, after ``-m``/``-k`` have already deselected theirs."""
+    value = config.getoption("--e2e-shard")
+    if value is None:
+        return
+    index, total = _parse_shard(value)
+    keep: list[pytest.Item] = []
+    drop: list[pytest.Item] = []
+    for pos, item in enumerate(items):
+        (keep if pos % total == index - 1 else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+    items[:] = keep
+
+
 # Known password for the auth_server fixture (hashed fresh per run).
 E2E_PASSWORD = "e2e-secret-123"
 
