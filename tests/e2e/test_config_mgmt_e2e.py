@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 import yaml
+from _helpers import SLOW_FRAMES_JS, has_focus
 
 from clauster import config_write as cw
 from clauster.config_write_subagents import MAX_NAME_CHARS
@@ -959,6 +960,25 @@ def test_config_mgmt_settings_rows_raw_switch_keeps_every_value(
     _save_alpha(browser)
     stored = json.loads(_alpha_settings_path(config_mgmt_server).read_text(encoding="utf-8"))
     assert stored == {**seeded, "verbose": False, "feedbackSurveyRate": 0.5}
+
+
+def test_config_mgmt_settings_edit_raw_focuses_the_box_on_slow_frames(
+    browser: AgentBrowser, config_mgmt_server: Server
+) -> None:
+    """TASK-633: Edit in Raw JSON puts focus in the Raw JSON box, even when it shows late.
+
+    ``configMgmtSettingsEditRaw`` focused in ``$nextTick``, a timer that can run before the
+    animation frame that shows the box, and focus() on a hidden box does nothing, so focus
+    fell to the page when the clicked button hid.
+    """
+    _seed_alpha_settings(config_mgmt_server, {"statusLine": {"type": "command", "command": "x"}})
+    _open_settings_rows(browser, config_mgmt_server)
+    browser.expect_visible(_row("statusLine", "cm-settings-edit-raw"))
+    assert browser.eval_json(SLOW_FRAMES_JS)
+
+    browser.click(_row("statusLine", "cm-settings-edit-raw"))
+    browser.expect_visible('[data-test="cm-settings-text"]')
+    assert has_focus(browser, '[data-test="cm-settings-text"]')
 
 
 def test_config_mgmt_settings_env_of_another_shape_is_a_read_only_row(
@@ -3683,19 +3703,6 @@ def test_config_mgmt_stored_auto_mode_is_read_only_and_removable(
     assert stored == {"model": "opus", "permissions": {"deny": [], "allow": ["Bash(ls:*)"]}}
 
 
-# Makes each animation frame come 100 ms late, as on a CPU-starved browser. Alpine shows a
-# non-first x-show on the next frame, so this widens the gap between a click and the reveal
-# it causes. Like a real frame, every callback requested before it runs in it, in order.
-_SLOW_FRAMES_JS = (
-    "(() => { const raf = window.requestAnimationFrame.bind(window); let queue = null;"
-    " window.requestAnimationFrame = (cb) => {"
-    " if (!queue) { queue = []; setTimeout(() => { const q = queue; queue = null;"
-    " raf((ts) => q.forEach((f) => f(ts))); }, 100); }"
-    " queue.push(cb); return 0; };"
-    " return true; })()"
-)
-
-
 def test_config_mgmt_auto_mode_remove_moves_focus_on_slow_frames(
     browser: AgentBrowser, config_mgmt_server: Server
 ) -> None:
@@ -3710,7 +3717,7 @@ def test_config_mgmt_auto_mode_remove_moves_focus_on_slow_frames(
     path.write_bytes(json.dumps({"autoMode": {"allow": ["$defaults"]}}).encode("utf-8"))
     _open_permissions_at(browser, config_mgmt_server, "project")
     browser.expect_visible('[data-test="cm-automode-remove"]')
-    assert browser.eval_json(_SLOW_FRAMES_JS)
+    assert browser.eval_json(SLOW_FRAMES_JS)
 
     browser.click('[data-test="cm-automode-remove"]')
     browser.expect_visible('[data-test="cm-automode-keep"]')
@@ -3752,7 +3759,7 @@ def test_config_mgmt_auto_mode_late_keep_does_not_steal_focus(
     _open_permissions_at(browser, config_mgmt_server, "project")
     browser.expect_visible('[data-test="cm-automode-remove"]')
     browser.expect_visible('[data-test="cm-confirm"]')
-    assert browser.eval_json(_SLOW_FRAMES_JS)
+    assert browser.eval_json(SLOW_FRAMES_JS)
 
     assert browser.eval_json(
         "(() => { document.querySelector('[data-test=\"cm-automode-remove\"]').click(); "
