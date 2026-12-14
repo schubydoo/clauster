@@ -58,6 +58,21 @@ _RECENT_GROUP = 'section.zone-active div[x-show="hasRecent()"]'
 _PENDING_ROW = '[data-test="pty-pending-row"]'
 _COLLISION_HINT = '[data-project="alpha"] [data-test="pty-collision-hint"]'
 
+# Holds the dashboard's spawn ``POST /api/instances`` until the test calls
+# ``window.__releaseSpawn()``. The pending stub lives only while that POST is in flight,
+# and the Active card around it is revealed on the next animation frame: a frame later
+# than the fake's ready-wait (FAKE_CLAUDE_SLOW) meant the stub was gone before it was ever
+# visible (TASK-632). Polls (GETs) pass through. Once released, the gate stays open, so
+# later spawns are not held.
+_HOLD_SPAWN_JS = (
+    "(() => { const real = window.fetch; let release;"
+    " const gate = new Promise((done) => { release = done; });"
+    " window.__releaseSpawn = () => release();"
+    " window.fetch = (url, opts) => String(url).endsWith('/api/instances')"
+    " && (opts || {}).method === 'POST' ? gate.then(() => real(url, opts)) : real(url, opts);"
+    " return true; })()"
+)
+
 
 def _pick_mode_and_spawn(browser: AgentBrowser, project: str, mode: str, spawn: str) -> None:
     """Expand "More options" and pick the Mode (standard|pty) + Spawn for this launch.
@@ -112,10 +127,12 @@ def test_two_interactive_sessions_plus_standard_bridge_stop_and_resume(
     _pick_mode_and_spawn(browser, "alpha", "pty", "same-dir")
     # The amber no-worktree collision hint shows BEFORE launching (warn, never block).
     browser.expect_visible(_COLLISION_HINT)
+    assert browser.eval_json(_HOLD_SPAWN_JS)
     trust_and_start(browser, "alpha")
-    # The pending stub bridges the gap until the spawn POST mints the session row
-    # (the fixture's pty_slow fake keeps that window open long enough to observe).
+    # The pending stub bridges the gap until the spawn POST mints the session row. The
+    # POST is held, so the stub stays for as long as the check needs; then release it.
     browser.expect_visible(_PENDING_ROW, timeout_ms=STATUS_TIMEOUT)
+    browser.eval_js("window.__releaseSpawn()")
     # The launch proceeded anyway and the server echoed the same advisory (#778)
     # as a warning toast.
     browser.expect_text(

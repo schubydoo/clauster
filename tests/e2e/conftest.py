@@ -843,10 +843,11 @@ def multi_session_server(
 
     The multi-session E2E (#779) launches several interactive (pty) sessions per
     project. ``FAKE_CLAUDE_MODE=pty_slow`` holds every pty spawn in its ready-wait for
-    ``FAKE_CLAUDE_SLOW`` seconds (the real ``claude`` takes seconds too), so the
-    pending-launch stub (``data-test="pty-pending-row"``) is reliably observable —
-    with the default instant-URL fake the spawn POST returns sub-second and the stub
-    would be a coin-flip to catch. ``run_bridge`` (the standard subcommand form)
+    ``FAKE_CLAUDE_SLOW`` seconds (the real ``claude`` takes seconds too), so each
+    spawn POST stays in flight over a real wait. The test does not count on that window
+    to see the pending-launch stub (``data-test="pty-pending-row"``): a late animation
+    frame can outlast it, so the test holds its first spawn POST in the browser until it
+    has seen the stub (TASK-632). ``run_bridge`` (the standard subcommand form)
     ignores this mode, so the project's standard bridge spawns normally.
     """
     tmp = tmp_path_factory.mktemp("e2e-multi-session")
