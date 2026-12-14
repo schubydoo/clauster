@@ -22,11 +22,22 @@ confirm trusts ``gamma``, a mutation that must not leak between tests).
 from __future__ import annotations
 
 import http.client
+import json
+import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import pytest
-from _helpers import STATUS_TIMEOUT, open_desktop_launch, trust_and_start
+import yaml
+from _helpers import (
+    SLOW_FRAMES_JS,
+    STATUS_TIMEOUT,
+    click_run,
+    has_focus,
+    open_desktop_launch,
+    trust_and_start,
+)
 
 if TYPE_CHECKING:
     from _driver import AgentBrowser
@@ -215,3 +226,84 @@ def test_reaper_panel_and_endpoint_absent_when_disabled(
     browser.expect_visible("#project-grid")
     browser.expect_count(_REAPER_BLOCK, 0)
     assert _ghosts_status(open_server) == 404
+
+
+# TASK-633: each launch gate moves focus to its first control once it shows, and Cancel on
+# the MCP gate moves it back to Run. SLOW_FRAMES_JS makes the reveal come well after
+# ``$nextTick``: the helpers used to focus there, on a control that was still hidden, and
+# focus() on a hidden control does nothing.
+_MCP_BLOCK = '[data-project="alpha"] [data-test="mcp-approval-block"]'
+_DASHBOARD = "Alpine.$data(document.querySelector('[x-data^=\"dashboard\"]'))"
+
+
+def test_trust_gate_focuses_its_checkbox_on_slow_frames(
+    browser: AgentBrowser, bypass_server: Server
+) -> None:
+    """TASK-633: Run on an untrusted project puts focus on the trust checkbox."""
+    browser.goto(bypass_server.url)
+    browser.expect_visible('[data-project="gamma"]')
+    open_desktop_launch(browser, "gamma")
+    assert browser.eval_json(SLOW_FRAMES_JS)
+
+    click_run(browser, "gamma", expect_close=False)  # the trust gate keeps it open
+    browser.expect_visible('[data-project="gamma"] [data-test="trust-confirm"]')
+    assert has_focus(browser, "#trust-ok-gamma")
+
+
+def test_bypass_gate_focuses_its_input_on_slow_frames(
+    browser: AgentBrowser, bypass_server: Server
+) -> None:
+    """TASK-633: Trust & start into the bypass gate puts focus on the typed-name box."""
+    browser.goto(bypass_server.url)
+    browser.expect_visible('[data-project="gamma"]')
+    open_desktop_launch(browser, "gamma")
+    browser.select("#perm-gamma", "bypassPermissions")
+    assert browser.eval_json(SLOW_FRAMES_JS)
+
+    trust_and_start(browser, "gamma")
+    browser.expect_visible(
+        '[data-project="gamma"] [data-test="bypass-confirm"]', timeout_ms=STATUS_TIMEOUT
+    )
+    assert has_focus(browser, "#bypass-typed-gamma")
+
+
+def _open_mcp_gate(browser: AgentBrowser, server: Server) -> None:
+    """Commit an unapproved MCP server in alpha, then Run an interactive launch into the gate."""
+    cfg = yaml.safe_load((Path(server.state_dir).parent / "clauster.yml").read_text("utf-8"))
+    mcp_json = Path(cfg["projects_root"]) / "alpha" / ".mcp.json"
+    mcp_json.write_text(json.dumps({"mcpServers": {"gizmo": {"command": "echo"}}}), "utf-8")
+    browser.goto(server.url)
+    browser.expect_visible('[data-project="alpha"]')
+    open_desktop_launch(browser, "alpha")
+    browser.select("#resume-alpha", "pty")
+    # The gate needs alpha's readiness answer, which loads after the page does.
+    deadline = time.monotonic() + STATUS_TIMEOUT / 1000
+    while not browser.eval_json(f"{_DASHBOARD}._mcpGateBlocks('alpha')"):
+        assert time.monotonic() < deadline, "alpha's readiness never reported the MCP server"
+        time.sleep(0.2)
+
+
+def test_mcp_gate_focuses_resolve_on_slow_frames(
+    browser: AgentBrowser, bypass_server: Server
+) -> None:
+    """TASK-633: an interactive Run blocked on MCP approval puts focus on Resolve."""
+    _open_mcp_gate(browser, bypass_server)
+    assert browser.eval_json(SLOW_FRAMES_JS)
+
+    click_run(browser, "alpha", expect_close=False)  # the MCP gate keeps it open
+    browser.expect_visible(_MCP_BLOCK)
+    assert has_focus(browser, f'{_MCP_BLOCK} [data-test="mcp-resolve"]')
+
+
+def test_mcp_gate_cancel_focuses_run_on_slow_frames(
+    browser: AgentBrowser, bypass_server: Server
+) -> None:
+    """TASK-633: Cancel on the MCP gate gives focus back to the Run button it hid."""
+    _open_mcp_gate(browser, bypass_server)
+    click_run(browser, "alpha", expect_close=False)
+    browser.expect_visible(_MCP_BLOCK)
+    assert browser.eval_json(SLOW_FRAMES_JS)
+
+    browser.click(f'{_MCP_BLOCK} [data-test="mcp-cancel"]')
+    browser.expect_visible('[data-project="alpha"] [data-test="launch-run-go"]')
+    assert has_focus(browser, '[data-project="alpha"] [data-test="launch-run-go"]')

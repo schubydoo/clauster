@@ -40,6 +40,25 @@ BG_ENDED_JOB = "e2e00590"
 BG_LIVE_JOB = "e2e01958"
 BG_SESSION = "e2e00590-1958-4abc-8def-0123456789ab"
 
+# Makes each animation frame come 100 ms late, as on a CPU-starved browser. Alpine shows a
+# non-first x-show on the next frame, so this widens the gap between a click and the reveal
+# it causes. Like a real frame, every callback requested before it runs in it, in order.
+SLOW_FRAMES_JS = (
+    "(() => { const raf = window.requestAnimationFrame.bind(window); let queue = null;"
+    " window.requestAnimationFrame = (cb) => {"
+    " if (!queue) { queue = []; setTimeout(() => { const q = queue; queue = null;"
+    " raf((ts) => q.forEach((f) => f(ts))); }, 100); }"
+    " queue.push(cb); return 0; };"
+    " return true; })()"
+)
+
+
+def has_focus(browser: AgentBrowser, selector: str) -> bool:
+    """Return whether the first element that ``selector`` matches has the focus."""
+    return browser.eval_json(
+        f"document.activeElement === document.querySelector({json.dumps(selector)})"
+    )
+
 
 def read_launch_argv(state_dir: Path, project: str) -> list[str]:
     """Return the argv of the LATEST fake ``claude`` spawned for ``project``.
