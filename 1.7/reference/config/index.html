@@ -2029,7 +2029,7 @@ Changing settings from the browser is covered in
 <td><code>tls</code></td>
 <td>TlsConfig | null</td>
 <td><code>null</code></td>
-<td>Native HTTPS termination. Unset (default) = serve plain HTTP and rely on a reverse proxy / <code>tailscale serve</code> for TLS. Set <code>tls</code> to have Clauster terminate TLS itself. Two modes: <code>provision = off</code> (default) requires <code>cert_file</code> + <code>key_file</code> pointing at an existing cert + key (validated fail-closed); <code>provision = self-signed</code> generates a self-signed cert+key under <code>state_dir/tls/</code> automatically (<code>cryptography</code> package required). ACME is deferred to issue 774.</td>
+<td>Native HTTPS termination. Unset (default) = serve plain HTTP and rely on a reverse proxy / <code>tailscale serve</code> for TLS. Set <code>tls</code> to have Clauster terminate TLS itself. Two modes: <code>provision = off</code> (default) requires <code>cert_file</code> + <code>key_file</code> pointing at an existing cert + key (validated fail-closed); <code>provision = self-signed</code> generates a self-signed cert+key under <code>state_dir/tls/</code> automatically (<code>cryptography</code> package required). ACME is not planned yet.</td>
 </tr>
 </tbody>
 </table>
@@ -3373,7 +3373,7 @@ Notifications on a LAN IP — without a proxy.</p>
 <td><code>provision</code></td>
 <td><code>off</code> | <code>self-signed</code></td>
 <td><code>off</code></td>
-<td>TLS provisioning mode. <code>off</code> (default) = supply <code>cert_file</code> + <code>key_file</code> pointing at an already-provisioned cert + key. <code>self-signed</code> = Clauster generates a self-signed cert+key under <code>state_dir/tls/</code> at startup (requires the <code>cryptography</code> package; regenerates on expiry or SAN change). ACME / Let's Encrypt is deferred to issue 774.</td>
+<td>TLS provisioning mode. <code>off</code> (default) = supply <code>cert_file</code> + <code>key_file</code> pointing at an already-provisioned cert + key. <code>self-signed</code> = Clauster generates a self-signed cert+key under <code>state_dir/tls/</code> at startup (requires the <code>cryptography</code> package; regenerates on expiry or SAN change). ACME / Let's Encrypt is not planned yet.</td>
 </tr>
 <tr>
 <td><code>hostnames</code></td>
@@ -3413,8 +3413,8 @@ deliberately <strong>not</strong> editable from the in-app config editor.</p>
 </div>
 <p>When TLS is active the connection is <code>https</code>, so <code>auth.cookie_secure: auto</code> marks
 the session cookie <code>Secure</code> and the plain-http cookie warning is suppressed.
-Self-signed-cert generation and ACME/Let's Encrypt are <strong>out of scope</strong> for this
-block — point it at an already-provisioned cert + key. See
+ACME / Let's Encrypt is not planned yet. For a self-signed cert, set
+<code>provision: self-signed</code>. See
 <a href="../../networking/#native-https-built-in-tls">Networking → Native HTTPS</a>.</p>
 
 
