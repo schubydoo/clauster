@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.1 (2026-12-14)
+
+[Compare with 1.7.0](https://github.com/schubydoo/clauster/compare/v1.7.0...v1.7.1)
+
+### Fixes
+
+- The config editor no longer hides the password field while it loads or loses a typed password, and Remove now moves focus to Keep. ([#2093](https://github.com/schubydoo/clauster/pull/2093))
+- The trust, bypass and MCP launch gates, MCP Cancel and Edit in Raw JSON now move focus to the right control even when it shows a frame late. ([#2096](https://github.com/schubydoo/clauster/pull/2096))
+- Update the vendored Tabler UI to 1.8.2. ([#2061](https://github.com/schubydoo/clauster/pull/2061))
+
 ## 1.7.0 (2026-12-06)
 
 [Compare with 1.6.1](https://github.com/schubydoo/clauster/compare/v1.6.1...v1.7.0)
