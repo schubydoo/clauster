@@ -951,9 +951,9 @@ typing-inspection==0.4.5 \
     # via
     #   fastapi
     #   pydantic
-uvicorn==0.56.0 \
-    --hash=sha256:060a22a20146effda0dc29a84b500504a5645f357b796f2e53c075b39c3ca440 \
-    --hash=sha256:978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d
+uvicorn==0.57.0 \
+    --hash=sha256:b43db6f4fd31710c256e4f026f06c04a3a299e41941894a5ceba3b96c137e374 \
+    --hash=sha256:f5e31b22f98a13f276241bfc971f639e6fc97b7e34019d9056f99e9eeac3f276
     # via clauster
 uvloop==0.24.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32' \
     --hash=sha256:021c94e41ec70a78f3d4f473e537291d01e2908fe1f73bd2c242d7bc0c469bf2 \
