@@ -33,7 +33,8 @@ FAKE_REX = FAKE_REX_DIR / "rex"
 
 
 class _Tab:
-    def __init__(self, proc: subprocess.Popen, screen: Path, options: dict) -> None:
+    def __init__(self, proc: subprocess.Popen, screen: Path, options: dict, label: str) -> None:
+        self.label = label
         self.proc = proc
         self.screen = screen
         self.options = options
@@ -74,7 +75,12 @@ class _FakeRex:
             return {"session_id": sid}
         if method == "session.list_blocks":
             blocks = self.sessions[params["session_id"]]["blocks"]
-            return {"blocks": [{"block_id": b} for b in blocks]}
+            return {
+                "blocks": [
+                    {"block_id": b, "label": self.tabs[b].label, "placement": "placed"}
+                    for b in blocks
+                ]
+            }
         if method == "session.new_window":
             spec = params["layout"]["block"]
             options = spec["options"]
@@ -90,7 +96,7 @@ class _FakeRex:
                     stdout=out,
                     stderr=subprocess.STDOUT,
                 )
-            self.tabs[block] = _Tab(proc, screen, options)
+            self.tabs[block] = _Tab(proc, screen, options, spec["label"])
             self.sessions[params["session_id"]]["blocks"].append(block)
             return {"window_id": self._id("window"), "block_ids": [block], "revision": 1}
         if method == "block.close":
@@ -586,6 +592,9 @@ async def test_a_cancelled_spawn_closes_the_tab_it_opened(
         await asyncio.sleep(0.05)
     assert block not in fake_rex.sessions[sid]["blocks"]
     assert fake_rex.tabs[block].proc.poll() is not None  # nothing runs that no row tracks
+    # The row says how it ended, so a later save does not leave a STARTING row behind.
+    (inst,) = runner._registry._instances.values()
+    assert inst.status is InstanceStatus.STOPPED and inst.intentional_stop is True
 
 
 async def test_a_tab_closed_before_the_bridge_ran_reads_stopped(
@@ -702,12 +711,15 @@ async def test_a_spawn_cancelled_while_its_tab_opens_still_closes_that_tab(
 
     monkeypatch.setattr(spawn_coordinator.SpawnCoordinator, "_open_rex_tab", _slow_open)
     runner = _rex_runner(runner_config, monkeypatch)
+    before = asyncio.all_tasks()
     task = asyncio.ensure_future(runner.spawn("alpha"))
     for _ in range(200):
         if opening.is_set():
             break
         await asyncio.sleep(0.01)
-    task.cancel()
+    # As asyncio.run does at shutdown: cancel every task, not only the spawn.
+    for other in asyncio.all_tasks() - before - {asyncio.current_task()}:
+        other.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     for _ in range(200):
@@ -733,3 +745,92 @@ def test_rex_calls_find_the_server_through_claude_env(
     assert client._env["REX_SERVER"] == "/run/user/1000/rex/server.sock"
     assert client._env["XDG_RUNTIME_DIR"] == "/run/user/1000"
     assert client._env["REX_AUTOSTART"] == "0"
+
+
+def _forget_the_pids(runner, inst) -> None:
+    """Make the row and the sidecar look as they did before the bridge pid was known."""
+    (sidecar,) = [
+        p
+        for p in runner._spawner._rediscovery._keeper_sidecars_for(inst.project)
+        if json.loads(p.read_text(encoding="utf-8")).get("launcher") == "rex"
+    ]
+    facts = json.loads(sidecar.read_text(encoding="utf-8"))
+    for key in ("bridge_pid", "bridge_proc_start", "bridge_start_ticks", "url"):
+        facts.pop(key, None)
+    facts["state"] = "starting"
+    sidecar.write_text(json.dumps(facts), encoding="utf-8")
+    inst.bridge_pid = inst.bridge_proc_start = inst.bridge_start_ticks = None
+    inst.status = InstanceStatus.STARTING
+
+
+async def test_a_restart_before_the_bridge_pid_adopts_the_live_bridge_with_its_tab(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    # Clauster dies after the tab opened and its row was saved, before the bridge pid was
+    # known: the live-bridge scan finds the bridge, and the row gives it its tab back.
+    first = _rex_runner(runner_config, monkeypatch)
+    inst = await first.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    _forget_the_pids(first, inst)
+    await first._registry._persist()
+    second = _rex_runner(runner_config, monkeypatch)
+    await second.rediscover()
+    found = second.get_instance_for_project("alpha")
+    assert found is not None and found.bridge_pid == fake_rex.tabs[inst.rex_block_id].proc.pid
+    assert (found.rex_session_id, found.rex_block_id) == (inst.rex_session_id, inst.rex_block_id)
+    await second.stop(found.instance_id)
+    assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
+
+
+async def test_a_dead_bridge_saved_before_its_pid_keeps_the_tab_on_the_card(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    # The same restart, with the bridge gone too: the STOPPED card still names the tab, so
+    # Resume closes it (and its scrollback) before it opens a new one.
+    first = _rex_runner(runner_config, monkeypatch)
+    inst = await first.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    old_session, old_block = inst.rex_session_id, inst.rex_block_id
+    tab = fake_rex.tabs[old_block]
+    tab.proc.kill()
+    tab.proc.wait(timeout=10)
+    _forget_the_pids(first, inst)
+    await first._registry._persist()
+    second = _rex_runner(runner_config, monkeypatch)
+    await second.rediscover()
+    card = second.get_instance_for_project("alpha")
+    assert card is not None and card.status is InstanceStatus.STOPPED
+    assert (card.rex_session_id, card.rex_block_id) == (old_session, old_block)
+    # The project-level fallback builds the same card from the same row.
+    rebuilt = second._stopped_from_persisted("alpha")
+    assert rebuilt is not None
+    assert (rebuilt.rex_session_id, rebuilt.rex_block_id) == (old_session, old_block)
+    resumed = await second.resume(card.instance_id)
+    try:
+        assert resumed.status is InstanceStatus.RUNNING, resumed.error_detail
+        assert old_block not in fake_rex.sessions[old_session]["blocks"]
+    finally:
+        await second.stop(resumed.instance_id)
+
+
+async def test_the_row_is_saved_with_its_tab_before_the_bridge_pid_lookup(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    runner = _rex_runner(runner_config, monkeypatch)
+    real_pid = RexClient.bridge_pid
+    saved_rows: list[dict] = []
+
+    def _look(self, session_id, block_id, *args, **kwargs):
+        saved_rows.extend(runner._persistence.state_store().load().values())
+        return real_pid(self, session_id, block_id, *args, **kwargs)
+
+    monkeypatch.setattr(RexClient, "bridge_pid", _look)
+    inst = await runner.spawn("alpha")
+    try:
+        assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+        rows = [r for r in saved_rows if r.get("rex_block_id") == inst.rex_block_id]
+        assert rows, saved_rows
+        # Saved with the tab, but without the pids until the readiness wait ends.
+        assert rows[0].get("bridge_pid") is None
+    finally:
+        await runner.stop(inst.instance_id)

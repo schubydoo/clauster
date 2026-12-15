@@ -471,6 +471,10 @@ class Rediscovery:
             keeper_pid=None,
             keeper_proc_start=None,
             keeper_start_ticks=None,
+            # Kept, unlike the pids: a Rex row saved before its bridge pid was known still
+            # names a tab that may hold a running bridge, and a Resume or a forget closes it.
+            rex_session_id=_saved_rex_ids(saved)[0],
+            rex_block_id=_saved_rex_ids(saved)[1],
         )
 
     def _modes_with_an_unclaimed_live_bridge(

@@ -325,6 +325,9 @@ class RexClient:
     ) -> str:
         """Start ``argv`` with no shell in a new tab of the session; return its block id.
 
+        ``label`` must be unique to this spawn: after a failed call, it finds the tab that the
+        call may still have made.
+
         The tab stays open when the program exits (``on_completion: false``), so a crash
         stays visible as a tab that still exists, and only a tab a person closed is gone.
         Clauster closes the tab itself after its own stop.
@@ -346,17 +349,31 @@ class RexClient:
         }
         try:
             result = self.call("session.new_window", params)
-        except RexError as exc:
-            # A call that timed out may still have made the tab. The same key returns the
-            # earlier call's response rather than a second tab, so one retry finds that tab
-            # (and its bridge) instead of leaving it running with no row. A real refusal
-            # fails the same way twice.
-            _log.info("rex session.new_window failed, retrying once with its key: %s", exc)
-            result = self.call("session.new_window", params)
+        except RexError:
+            # A call that failed (a timeout, say) may still have made the tab, and its bridge
+            # would then run with no row. ``label`` is unique to this spawn, so close any tab
+            # that carries it, then fail. A tab the server makes after this look is not
+            # caught.
+            self._close_tabs_labeled(session_id, label)
+            raise
         blocks = result.get("block_ids") or []
         if not blocks or not isinstance(blocks[0], str):
             raise RexError("rex api call session.new_window returned no block id")
         return blocks[0]
+
+    def _close_tabs_labeled(self, session_id: str, label: str) -> None:
+        """Close every block in the session labeled ``label``; best-effort, never raising."""
+        try:
+            found = self.call("session.list_blocks", {"session_id": session_id}).get("blocks")
+            for block in found or []:
+                if (
+                    isinstance(block, dict)
+                    and block.get("label") == label
+                    and block.get("block_id")
+                ):
+                    self.close_tab(session_id, block["block_id"])
+        except RexError as exc:
+            _log.warning("could not look for the tab of a failed Rex launch: %s", exc)
 
     def bridge_pid(
         self, session_id: str, block_id: str, debug_log: Path, *, timeout: float = _PID_TIMEOUT

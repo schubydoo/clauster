@@ -300,33 +300,38 @@ def test_open_bridge_tab_starts_the_argv_with_no_shell(monkeypatch, tmp_path) ->
     assert options["exit"] == {"on_completion": False}
 
 
-def test_open_bridge_tab_retries_once_with_the_same_key(monkeypatch, tmp_path) -> None:
-    # A call that timed out may still have made the tab: the retry with the same key gets
-    # the earlier response, so the bridge is found instead of left with no row.
-    answers = iter([RexError("timed out"), {"block_ids": ["b1"]}])
-
-    def _new_window(_params):
-        nxt = next(answers)
-        if isinstance(nxt, Exception):
-            raise nxt
-        return nxt
-
-    client, server = _client(monkeypatch, {"session.new_window": _new_window})
-    block = client.open_bridge_tab(
-        "s1", label="a", argv=["x"], cwd=tmp_path, env={}, idempotency_key="key-1"
+def test_open_bridge_tab_closes_a_tab_the_failed_call_made(monkeypatch, tmp_path) -> None:
+    # A call that timed out may still have made the tab: the unique label finds it, and it
+    # is closed, so no bridge runs with no row. A tab with another label is left alone.
+    blocks = {
+        "blocks": [
+            {"block_id": "mine", "label": "alpha [1234abcd]"},
+            {"block_id": "other", "label": "alpha [99999999]"},
+        ]
+    }
+    client, server = _client(
+        monkeypatch,
+        {"session.new_window": RexError("timed out"), "session.list_blocks": blocks},
     )
-    assert block == "b1"
-    keys = [p["idempotency_key"] for m, p in server.calls if m == "session.new_window"]
-    assert keys == ["key-1", "key-1"]
+    with pytest.raises(RexError, match="timed out"):
+        client.open_bridge_tab(
+            "s1", label="alpha [1234abcd]", argv=["x"], cwd=tmp_path, env={}, idempotency_key="k"
+        )
+    assert ("block.close", {"session_id": "s1", "block_id": "mine"}) in server.calls
+    assert ("block.close", {"session_id": "s1", "block_id": "other"}) not in server.calls
+    assert [m for m, _ in server.calls].count("session.new_window") == 1
 
 
-def test_open_bridge_tab_fails_closed_when_the_retry_fails_too(monkeypatch, tmp_path) -> None:
-    client, server = _client(monkeypatch, {"session.new_window": RexError("refused")})
+def test_open_bridge_tab_failure_survives_a_failed_look(monkeypatch, tmp_path, caplog) -> None:
+    client, _ = _client(
+        monkeypatch,
+        {"session.new_window": RexError("refused"), "session.list_blocks": RexError("down")},
+    )
     with pytest.raises(RexError, match="refused"):
         client.open_bridge_tab(
             "s1", label="a", argv=["x"], cwd=tmp_path, env={}, idempotency_key="k"
         )
-    assert len(server.calls) == 2
+    assert "could not look for the tab of a failed Rex launch" in caplog.text
 
 
 def test_open_bridge_tab_fails_closed_with_no_block_id(monkeypatch, tmp_path) -> None:

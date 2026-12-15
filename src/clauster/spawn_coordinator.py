@@ -68,6 +68,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import weakref
 from collections.abc import Awaitable, Callable, Coroutine
@@ -1471,11 +1472,13 @@ class SpawnCoordinator:
         cwd = Path(os.path.abspath(proj.path))
         block_id = client.open_bridge_tab(
             session_id,
-            label=instance.label,
+            # The bridge's name, plus the start of its instance id so the label is unique to
+            # this bridge: a failed open finds a tab it may still have made by this label.
+            label=f"{instance.label} [{instance.instance_id[:8]}]",
             argv=self._launch._scoped_argv(bridge_argv, cwd),
             cwd=cwd,
             env=env,
-            # One key per spawn: a retried call creates no second tab.
+            # One key per spawn, so a request Rex receives twice makes one tab.
             idempotency_key=f"clauster:{instance.instance_id}:{debug.name}",
         )
         return client, session_id, block_id
@@ -1523,15 +1526,32 @@ class SpawnCoordinator:
             bridge_argv[0] = resolve_binary(bridge_argv[0])
         except (OSError, ClaudeNotFound) as exc:
             return await self._fail_rex_launch(instance, name, str(exc))
-        # The open runs in a thread that a cancel cannot stop, so a cancel must not lose the
-        # tab it makes: shielded, and closed once it exists if the spawn was cancelled.
-        opening = asyncio.ensure_future(
-            asyncio.to_thread(self._open_rex_tab, instance, proj, bridge_argv, debug_path)
-        )
+        # The open runs in a worker thread that a cancel cannot stop. The thread itself
+        # decides, under a lock, whether the spawn still wants the tab it made: a cancel
+        # (even asyncio.run's cancel-all at shutdown, which also cancels the to_thread
+        # wrapper) sets `abandoned`, and the thread then closes its tab before it returns.
+        abandoned = threading.Event()
+        lock = threading.Lock()
+        opened: list[tuple[str, str]] = []
+
+        def _open() -> tuple[rex_launcher.RexClient, str, str]:
+            """Open the tab, then keep it only if the spawn still waits for it."""
+            result = self._open_rex_tab(instance, proj, bridge_argv, debug_path)
+            with lock:
+                if abandoned.is_set():
+                    self._launch.close_rex_tab(result[1], result[2])
+                    raise rex_launcher.RexError("the spawn was cancelled while its tab opened")
+                opened.append((result[1], result[2]))
+            return result
+
         try:
-            client, session_id, block_id = await asyncio.shield(opening)
+            client, session_id, block_id = await asyncio.to_thread(_open)
         except asyncio.CancelledError:
-            opening.add_done_callback(self._close_tab_of_cancelled_open)
+            with lock:
+                abandoned.set()
+                ready = list(opened)
+            for sid, bid in ready:  # the thread finished first: close its tab here
+                self._close_rex_tab_detached(sid, bid)
             raise
         except (OSError, rex_launcher.RexError) as exc:
             return await self._fail_rex_launch(instance, name, str(exc))
@@ -1542,21 +1562,26 @@ class SpawnCoordinator:
                 instance, client, sidecar, debug_path, name, launched_at=launched_at
             )
         except BaseException:
-            # A cancel (a shutdown) or a bug after the tab opened: close the tab in a thread
-            # that outlives this task, so nothing runs that no row tracks.
-            asyncio.get_running_loop().run_in_executor(
-                None, self._launch.close_rex_tab, session_id, block_id
-            )
+            # A cancel (a shutdown) or a bug after the tab opened. Record the end first, so
+            # any later save says so (not a STARTING row that the next start reads as a
+            # crash), then close the tab so nothing runs that no row tracks.
+            instance.intentional_stop = True
+            instance.status = InstanceStatus.STOPPED
+            self._close_rex_tab_detached(session_id, block_id)
             raise
 
-    def _close_tab_of_cancelled_open(self, opening: asyncio.Future) -> None:
-        """Close the tab a cancelled Rex launch opened after its spawn stopped waiting."""
-        if opening.cancelled() or opening.exception() is not None:
-            return
-        _client, session_id, block_id = opening.result()
-        asyncio.get_running_loop().run_in_executor(
-            None, self._launch.close_rex_tab, session_id, block_id
-        )
+    def _close_rex_tab_detached(self, session_id: str, block_id: str) -> None:
+        """Close a Rex tab in a new thread that outlives this task and the event loop.
+
+        Not the loop's executor: at an ``asyncio.run`` teardown that executor may already be
+        shut down. A non-daemon thread finishes before the interpreter exits.
+        """
+        threading.Thread(
+            target=self._launch.close_rex_tab,
+            args=(session_id, block_id),
+            name="clauster-rex-close",
+            daemon=False,
+        ).start()
 
     async def _run_rex_launch(  # pragma: skip-on-win — pty mode is off on Windows CI
         self,
@@ -1571,7 +1596,10 @@ class SpawnCoordinator:
         """Find the bridge in its new Rex tab and wait for it to be ready (TASK-636)."""
         session_id = instance.rex_session_id or ""
         block_id = instance.rex_block_id or ""
-        # Saved at once, so a Clauster restart from here on still knows the tab.
+        # Saved at once, so a Clauster restart from here on still knows the tab: a Resume or
+        # a forget of the card then closes it. Saved without the bridge's pids on purpose,
+        # until the readiness wait ends: a row with live pids could be adopted by another
+        # Clauster process while this spawn still owns it (as for a keeper launch).
         await self._registry._persist()
         boot_id = await asyncio.to_thread(procutil.proc_boot_id)
         base: dict[str, object] = {
@@ -1610,8 +1638,6 @@ class SpawnCoordinator:
         instance.bridge_boot_id = boot_id
         base.update(bridge_pid=pid, bridge_proc_start=start, bridge_start_ticks=ticks)
         await asyncio.to_thread(pty_keeper._write_sidecar, sidecar, base)
-        # Saved with its pids, so a restart during the readiness wait reattaches the bridge.
-        await self._registry._persist()
         grace_deadline = launched_at + _READY_TIMEOUT + self._config.claude.startup_grace_seconds
         # As for a keeper bridge: past the URL timeout a live bridge with no URL is ready with
         # no link, and a grace that ends first leaves it unregistered, an ERROR.
@@ -1656,7 +1682,9 @@ class SpawnCoordinator:
         after a Clauster restart during its startup, the one thing that marked its sidecar
         ready (this process's startup watch) is gone. The poll loop calls this, then reads
         the sidecar as for any other bridge. Only a ready screen is written, so a failure
-        here leaves the row as it was. A no-op for every other row.
+        here leaves the row as it was. A login or Settings Error screen is not written either,
+        so such a row stays STARTING until it is stopped: no grace timer runs for a row that
+        a restart reattached. A no-op for every other row.
         """
         pid = instance.bridge_pid
         session_id, block_id = instance.rex_session_id, instance.rex_block_id

@@ -196,7 +196,13 @@ while Clauster still starts, stops and resumes it. Standard bridges are not affe
   `CRASHED`. Resume closes the old tab and opens a new tab with `--continue`. Forget also
   closes the old tab.
 - After a Clauster restart, a bridge that still runs in its tab is reattached, not
-  started twice. This also holds for a bridge that was still starting.
+  started twice. This also holds for a bridge that was still starting. But a Clauster
+  that shuts down cleanly while its spawn request still waits for the bridge cancels
+  that spawn, and the cancelled spawn closes its tab. So no bridge runs that no row
+  tracks, and the card reads `STOPPED`.
+- A Rex server that comes back with none of its saved sessions (its state lost, or a
+  different runtime directory) looks the same as a session that a person closed, so a
+  bridge that died with that server reads `STOPPED`, not `CRASHED`.
 - A missing `rex` or a Rex server that does not answer gives an `ERROR` row that names
   the reason. Clauster never falls back to the keeper. Windows is not supported: there
   the row is an `ERROR` too.
