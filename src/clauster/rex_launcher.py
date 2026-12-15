@@ -16,12 +16,14 @@ What it keeps from the keeper path, and why:
 - **Fail closed.** A missing ``rex``, an unreachable server or a failed call raises
   :class:`RexError`, whose text the caller puts on an ERROR row. Nothing falls back to the
   keeper.
-- **The same environment, and no credential at rest.** Rex applies a terminal's ``env`` on
-  top of the Rex server's own environment and saves it with the terminal. The caller passes
-  the complete scrubbed environment a keeper-launched bridge would get, so the bridge sees
-  the same ``HOME``, ``PATH`` and ``claude.env``. Because Rex saves that environment,
-  :func:`credential_env_names` names every variable that looks like a credential, and the
-  caller refuses the launch when there is one.
+- **The keeper's environment, and no credential at rest.** Rex applies a terminal's ``env``
+  on top of the Rex server's own environment and saves it with the terminal. The caller
+  passes the complete scrubbed environment a keeper-launched bridge would get, so the bridge
+  sees the same ``HOME``, ``PATH`` and ``claude.env``. A variable that only the Rex server
+  has still reaches the bridge, and no check here can see it. Because Rex saves the
+  environment it is given, :func:`credential_env_names` names every variable that looks
+  like a credential, and the caller refuses the launch when there is one.
+- **No secret in an argv.** The parameters of each call go to ``rex`` on stdin.
 
 The screen text read here is used only to find the URL and the screens that hold a bridge.
 It never reaches the WebSocket (invariant 4). Rex itself keeps the full, unredacted
@@ -89,7 +91,15 @@ _CREDENTIAL_NAME_PARTS = (
     "PRIVATE_KEY",
     "COOKIE",
 )
-_RE_KEY_SUFFIX = re.compile(r"(?:^|_)KEY$")
+# Name endings that mark a credential: a bare ``KEY``, a personal access token (``_PAT``), an
+# auth value (``_AUTH``) or a connection string (``_DSN``), which can embed a password.
+_RE_CREDENTIAL_SUFFIX = re.compile(r"(?:^|_)(?:KEY|PAT|AUTH|DSN)$")
+# Whole names that usually embed a password in a connection URL.
+_CREDENTIAL_NAMES = frozenset({"DATABASE_URL"})
+
+#: Seconds a quick probe may take: the closed-tab check of the poll loop and the tab close
+#: after a stop. Short, so a hung Rex server cannot hold a poll tick or a stop for long.
+PROBE_TIMEOUT = 3.0
 
 
 class RexError(RuntimeError):
@@ -106,7 +116,11 @@ def credential_env_names(env: Mapping[str, str]) -> list[str]:
     found = []
     for name in env:
         upper = name.upper()
-        if any(part in upper for part in _CREDENTIAL_NAME_PARTS) or _RE_KEY_SUFFIX.search(upper):
+        if (
+            any(part in upper for part in _CREDENTIAL_NAME_PARTS)
+            or _RE_CREDENTIAL_SUFFIX.search(upper)
+            or upper in _CREDENTIAL_NAMES
+        ):
             found.append(name)
     return sorted(found)
 
@@ -192,16 +206,23 @@ class RexClient:
     """Call the Rex server through the ``rex`` command-line tool. Synchronous: use a thread.
 
     ``env`` is the environment of each ``rex`` call (Clauster's own, secret-scrubbed); the
-    tool finds the server socket of the same user from it.
+    tool finds the server socket of the same user from it. ``REX_AUTOSTART=0`` is always set:
+    a ``rex`` command otherwise starts a server of its own when it finds none, and a bridge
+    would then run on a server that the person's Rex app does not show.
     """
 
-    def __init__(self, *, binary: str, env: Mapping[str, str]) -> None:
-        """Bind to the absolute path of ``rex`` and the environment its calls run with."""
+    def __init__(
+        self, *, binary: str, env: Mapping[str, str], timeout: float = _CALL_TIMEOUT
+    ) -> None:
+        """Bind to the absolute path of ``rex``, the environment its calls run with, a timeout."""
         self._binary = binary
-        self._env = dict(env)
+        self._env = {**env, "REX_AUTOSTART": "0"}
+        self._timeout = timeout
 
     @classmethod
-    def resolve(cls, *, path: str | None, env: Mapping[str, str]) -> RexClient:
+    def resolve(
+        cls, *, path: str | None, env: Mapping[str, str], timeout: float = _CALL_TIMEOUT
+    ) -> RexClient:
         """Resolve ``rex`` on ``path`` to an absolute path, or raise :class:`RexError`.
 
         Fails closed on Windows: the Rex launcher was tested only on Linux.
@@ -217,17 +238,22 @@ class RexClient:
                 "claude.pty_launcher is rex, but the rex command was not found on the PATH of "
                 "the bridge. Install Rex, or add its directory to claude.path_append."
             )
-        return cls(binary=binary, env=env)
+        return cls(binary=binary, env=env, timeout=timeout)
 
     def call(self, method: str, params: Mapping[str, object]) -> dict:
-        """Call one Rex API method and return its JSON result, or raise :class:`RexError`."""
-        argv = [self._binary, "api", "call", method, json.dumps(params)]
+        """Call one Rex API method and return its JSON result, or raise :class:`RexError`.
+
+        The parameters go on stdin (``-``), never in the argv: they can hold the bridge's whole
+        environment, and the argv of a process is readable by every local user.
+        """
+        argv = [self._binary, "api", "call", method, "-"]
         try:
             res = subprocess.run(
                 argv,
+                input=json.dumps(params),
                 capture_output=True,
                 text=True,
-                timeout=_CALL_TIMEOUT,
+                timeout=self._timeout,
                 env=self._env,
                 check=False,
             )
@@ -311,18 +337,22 @@ class RexClient:
             "size": dict(TERMINAL_SIZE),
             "exit": {"on_completion": False},
         }
-        result = self.call(
-            "session.new_window",
-            {
-                "session_id": session_id,
-                "window_label": label[:128],
-                "focus": False,
-                "idempotency_key": idempotency_key[:128],
-                "layout": {
-                    "block": {"flavor": TERMINAL_FLAVOR, "label": label, "options": options}
-                },
-            },
-        )
+        params = {
+            "session_id": session_id,
+            "window_label": label[:128],
+            "focus": False,
+            "idempotency_key": idempotency_key[:128],
+            "layout": {"block": {"flavor": TERMINAL_FLAVOR, "label": label, "options": options}},
+        }
+        try:
+            result = self.call("session.new_window", params)
+        except RexError as exc:
+            # A call that timed out may still have made the tab. The same key returns the
+            # earlier call's response rather than a second tab, so one retry finds that tab
+            # (and its bridge) instead of leaving it running with no row. A real refusal
+            # fails the same way twice.
+            _log.info("rex session.new_window failed, retrying once with its key: %s", exc)
+            result = self.call("session.new_window", params)
         blocks = result.get("block_ids") or []
         if not blocks or not isinstance(blocks[0], str):
             raise RexError("rex api call session.new_window returned no block id")
@@ -389,14 +419,16 @@ class RexClient:
         self.call("block.close", {"session_id": session_id, "block_id": block_id})
 
     def tab_closed(self, session_id: str, block_id: str) -> bool:
-        """Whether a person closed the tab: the server and session answer, the block is gone.
+        """Whether a person closed the tab: the server answers, and the tab or its session is gone.
 
-        False when Rex cannot say (an unreachable server, a session that is gone), so a
-        bridge that died with its Rex server is not mistaken for one a person closed.
+        A whole session that is gone counts too: Rex can close a session with its last tab
+        (the "Closing last tab" setting), and a restarted Rex server brings its sessions
+        back. False when Rex cannot say (an unreachable server), so a bridge that died with
+        its Rex server is not mistaken for one a person closed.
         """
         try:
             if not any(s["session_id"] == session_id for s in self.sessions()):
-                return False
+                return True
             return block_id not in self.block_ids(session_id)
         except RexError as exc:
             _log.info("could not ask Rex whether tab %s was closed: %s", block_id, exc)

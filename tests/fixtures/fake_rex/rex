@@ -8,7 +8,8 @@ Only `rex api call <method> <json>` is understood. Behaviour is selected via env
   - not_json:   print text that is not JSON
   - not_object: print a JSON list
   - slow:       sleep FAKE_REX_SLOW seconds (default 5) before the ok result
-  FAKE_REX_LOG = a path; every call appends {"argv": [...], "env_home": ...} as one line
+  FAKE_REX_LOG = a path; every call appends {"argv", "params", "env_home", "autostart"}
+                 as one line (params read from stdin when the ARGS argument is "-")
 
 It never starts a program: the runner-level tests stand in for the Rex server in process,
 so every bridge they start stays a child of the test run and is reaped with it.
@@ -22,13 +23,19 @@ import time
 def main():
     args = sys.argv[1:]
     log = os.environ.get("FAKE_REX_LOG")
-    if log:
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"argv": args, "env_home": os.environ.get("HOME")}) + "\n")
     if args[:2] != ["api", "call"] or len(args) != 4:
-        sys.stderr.write("usage: rex api call <method> <json>\n")
+        sys.stderr.write("usage: rex api call <method> <json|->\n")
         return 2
-    json.loads(args[3])  # the parameters must be JSON
+    params = json.loads(sys.stdin.read() if args[3] == "-" else args[3])  # must be JSON
+    if log:
+        record = {
+            "argv": args,
+            "params": params,
+            "env_home": os.environ.get("HOME"),
+            "autostart": os.environ.get("REX_AUTOSTART"),
+        }
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
     mode = os.environ.get("FAKE_REX_MODE", "ok")
     if mode == "fail":
         sys.stderr.write(os.environ.get("FAKE_REX_STDERR", "error: no server") + "\n")

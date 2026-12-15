@@ -174,6 +174,10 @@ class RunnerState:
                 # gone, and the row would otherwise be rebuilt with the derived name and
                 # resume into a second worktree. None for every ordinary session.
                 "worktree_name": inst.worktree_name,
+                # The Rex session and tab of a Rex-launched pty bridge (TASK-636), so a stop,
+                # the closed-tab check and a Resume find the tab after a restart.
+                "rex_session_id": inst.rex_session_id,
+                "rex_block_id": inst.rex_block_id,
                 # Liveness identity (#1088/#1091): without these persisted, a fresh process
                 # cannot tell which rows are live, and `rediscover` could only ever resolve
                 # one instance per project via the (project-keyed) pointer walk. A dead

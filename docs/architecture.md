@@ -177,16 +177,26 @@ while Clauster still starts, stops and resumes it. Standard bridges are not affe
 - The bridge gets the same environment as a keeper bridge: Clauster's own, with its
   secrets removed and `claude.path_append`, `claude.node_from_nvm` and `claude.env` on
   top. Rex applies that environment on top of the Rex server's own environment, so a
-  variable that only the Rex server has still reaches the bridge.
+  variable that only the Rex server has still reaches the bridge. For example, an
+  `ANTHROPIC_API_KEY` in the Rex server's environment can change how the bridge bills,
+  and Clauster cannot see it. Clauster sends the parameters of each `rex` call on stdin,
+  never in an argv that other local users can read.
+- Clauster never starts a Rex server: each `rex` call runs with `REX_AUTOSTART=0`. Start
+  the server yourself. `rex` finds the server from Clauster's environment. A Clauster that
+  runs as a system service often has no `XDG_RUNTIME_DIR` of its own, so set
+  `REX_SERVER` (the server's socket) or `XDG_RUNTIME_DIR` in `claude.env`. Without them,
+  the launch fails with an `ERROR` row that says the Rex server is not reachable.
 - Clauster reads the connect URL from the tab's screen, and the row reaches the same
   ready state as a keeper bridge. The login screen and the Settings Error screen are an
   `ERROR`, as with the keeper.
 - Stop sends the usual double SIGINT, and Clauster then closes the tab.
 - A tab that a person closes ends the bridge, and the row reads `STOPPED`, not an
-  error. A bridge that dies with its tab still open, or with the Rex server, reads
-  `CRASHED`. Resume then opens a new tab with `--continue`.
+  error. The same holds when Rex closes the whole `clauster:<project>` session with its
+  last tab. A bridge that dies with its tab still open, or with the Rex server, reads
+  `CRASHED`. Resume closes the old tab and opens a new tab with `--continue`. Forget also
+  closes the old tab.
 - After a Clauster restart, a bridge that still runs in its tab is reattached, not
-  started twice.
+  started twice. This also holds for a bridge that was still starting.
 - A missing `rex` or a Rex server that does not answer gives an `ERROR` row that names
   the reason. Clauster never falls back to the keeper. Windows is not supported: there
   the row is an `ERROR` too.

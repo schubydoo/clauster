@@ -83,6 +83,16 @@ _PROC_START_TOLERANCE = 2.0
 _WORKTREE_NAME_RE = re.compile(r"clauster-[0-9a-f]{8}\Z")
 
 
+def _saved_rex_ids(saved: dict) -> tuple[str | None, str | None]:
+    """Return a persisted row's Rex session and tab ids (TASK-636), each a str or None."""
+
+    def _one(value: object) -> str | None:
+        """Return the value when it is a non-empty string, else None."""
+        return value if isinstance(value, str) and value else None
+
+    return _one(saved.get("rex_session_id")), _one(saved.get("rex_block_id"))
+
+
 def _pointer_instance_id(project: str, ptr: BridgePointer) -> str:
     """Derive a pointer-found bridge's instance id from the pointer's own identity (#1302).
 
@@ -1018,8 +1028,8 @@ class Rediscovery:
             # appear-then-vanish across the tick that re-owns the bridge. Absent from the
             # dict clears a stale note, matching `_apply_pty_info`'s unconditional assign.
             current.notice = connect.get("notice")
-            current.rex_session_id = connect.get("rex_session_id")
-            current.rex_block_id = connect.get("rex_block_id")
+            # The Rex tab of a Rex-launched bridge (TASK-636), from the row like the pids.
+            current.rex_session_id, current.rex_block_id = _saved_rex_ids(saved)
             # This row now describes a new process, so the old crash reason no longer applies.
             current.task_limit_note = None
             current.bridge_debug_log_path = log_path
@@ -1207,6 +1217,11 @@ class Rediscovery:
                 bridge_raw_log_path=(
                     self._raw_log_path_for(log_path) if log_path is not None else None
                 ),
+                # The Rex tab of a Rex-launched bridge (TASK-636): the row has it from the
+                # moment the tab opened, so a stop, the closed-tab check and a Resume find it
+                # even when the restart came before the bridge was ready.
+                rex_session_id=_saved_rex_ids(saved)[0],
+                rex_block_id=_saved_rex_ids(saved)[1],
                 **connect,
             )
         return claimed, stopped_projects
@@ -1278,11 +1293,6 @@ class Rediscovery:
                 # readiness, so it promotes on the ready state, never on itself, and `None`
                 # here clears a stale note exactly as the spawn path's assign does.
                 facts["notice"] = _sidecar_notice(info)
-                # A Rex-launched bridge (TASK-636) has no keeper: its sidecar names the Rex
-                # session and tab instead, which the stop and the closed-tab check need.
-                for key in ("rex_session_id", "rex_block_id"):
-                    if isinstance(info.get(key), str) and info[key]:
-                        facts[key] = info[key]
                 return facts
             return {}
         ptr = pointers.pointer_for_project(proj.path)
@@ -1370,6 +1380,10 @@ class Rediscovery:
             keeper_pid=None,
             keeper_proc_start=None,
             keeper_start_ticks=None,
+            # Kept, unlike the pids: a Resume or a forget closes the dead bridge's Rex tab, which
+            # still holds its unredacted scrollback (TASK-636).
+            rex_session_id=_saved_rex_ids(saved)[0],
+            rex_block_id=_saved_rex_ids(saved)[1],
         )
 
     async def rediscover(self, *, persist: bool = True) -> None:

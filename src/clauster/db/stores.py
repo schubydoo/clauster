@@ -95,6 +95,10 @@ _INSTANCE_FIELDS = (
     # for the bridge. ``_present`` drops the NULL for a pre-#1402 row, which then compares on
     # the epoch alone until that keeper is next spawned, reattached or adopted.
     "keeper_start_ticks",
+    # The Rex session and tab of a Rex-launched pty bridge (TASK-636). ``_present`` drops the
+    # NULL of every other row.
+    "rex_session_id",
+    "rex_block_id",
 )
 # The mutable-payload subset: ``project_name`` is the non-null FK, set explicitly in
 # _sync (guarded so a record that omits it can't blank an existing row's parent), so

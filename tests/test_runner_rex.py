@@ -366,6 +366,8 @@ async def test_a_bridge_that_died_with_its_rex_server_reads_crashed(
         assert resumed.status is InstanceStatus.RUNNING, resumed.error_detail
         assert resumed.rex_block_id != inst.rex_block_id
         assert "--continue" in fake_rex.tabs[resumed.rex_block_id].options["command"]
+        # The dead bridge's tab, which still held its scrollback, was closed first.
+        assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
     finally:
         await runner.stop(resumed.instance_id)
 
@@ -543,3 +545,191 @@ async def test_a_stop_during_the_startup_watch_ends_the_watch(
     await asyncio.wait_for(asyncio.gather(watch, return_exceptions=True), timeout=5)
     assert stopped.status is InstanceStatus.STOPPED
     assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
+
+
+async def test_a_forgotten_crashed_bridge_has_its_tab_closed(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    tab = fake_rex.tabs[inst.rex_block_id]
+    tab.proc.kill()
+    tab.proc.wait(timeout=10)
+    await runner.poll_once()
+    assert inst.status is InstanceStatus.CRASHED
+    assert inst.rex_block_id in fake_rex.sessions[inst.rex_session_id]["blocks"]
+    await runner.forget(inst.instance_id)
+    assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
+
+
+async def test_a_cancelled_spawn_closes_the_tab_it_opened(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_no_url")
+    runner = _rex_runner(runner_config, monkeypatch)
+    task = asyncio.ensure_future(runner.spawn("alpha"))
+    for _ in range(200):
+        if fake_rex.tabs:
+            break
+        await asyncio.sleep(0.02)
+    assert fake_rex.tabs, "the spawn never opened its tab"
+    await asyncio.sleep(0.2)  # into the readiness wait
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (block,) = fake_rex.tabs
+    sid = next(iter(fake_rex.sessions))
+    for _ in range(200):
+        if block not in fake_rex.sessions[sid]["blocks"]:
+            break
+        await asyncio.sleep(0.05)
+    assert block not in fake_rex.sessions[sid]["blocks"]
+    assert fake_rex.tabs[block].proc.poll() is not None  # nothing runs that no row tracks
+
+
+async def test_a_tab_closed_before_the_bridge_ran_reads_stopped(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    def _closed_first(self, session_id, block_id, *_a, **_k):
+        fake_rex.close(session_id, block_id)
+        return None
+
+    monkeypatch.setattr(RexClient, "bridge_pid", _closed_first)
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.STOPPED
+    assert inst.intentional_stop is True
+
+
+async def test_a_bridge_with_no_url_by_the_url_timeout_is_running_without_a_link(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_no_url")
+    monkeypatch.setattr("clauster.spawn_coordinator._READY_TIMEOUT", 0.3)
+    monkeypatch.setattr("clauster.spawn_coordinator._STARTUP_WATCH_INTERVAL", 0.2)
+    monkeypatch.setattr(rex_launcher.pty_keeper, "_URL_TIMEOUT", 0.8)
+    # Every read fails from the first look on: the URL timeout still makes it ready.
+    real_call = RexClient.call
+
+    def _unreadable(self, method, params):
+        if method.endswith(".format"):
+            raise RexError("busy")
+        return real_call(self, method, params)
+
+    monkeypatch.setattr(RexClient, "call", _unreadable)
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    try:
+        assert inst.status is InstanceStatus.STARTING
+        await _until_not_starting(inst)
+        assert inst.status is InstanceStatus.RUNNING
+        assert inst.url is None
+    finally:
+        await runner.stop(inst.instance_id)
+
+
+async def test_a_restart_during_startup_keeps_the_tab_and_promotes_the_bridge(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_slow")
+    monkeypatch.setenv("FAKE_CLAUDE_SLOW", "1.2")
+    monkeypatch.setattr("clauster.spawn_coordinator._READY_TIMEOUT", 0.3)
+    first = _rex_runner(runner_config, monkeypatch)
+    inst = await first.spawn("alpha")
+    assert inst.status is InstanceStatus.STARTING
+    # The first Clauster goes away: its startup watch with it.
+    first._registry._startup_watches[inst.instance_id].cancel()
+    second = _rex_runner(runner_config, monkeypatch)
+    await second.rediscover()
+    found = second.get_instance_for_project("alpha")
+    assert found is not None and found.status is InstanceStatus.STARTING
+    assert (found.rex_session_id, found.rex_block_id) == (
+        inst.rex_session_id,
+        inst.rex_block_id,
+    )
+    try:
+        for _ in range(100):
+            await second.poll_once()
+            if found.status is not InstanceStatus.STARTING:
+                break
+            await asyncio.sleep(0.1)
+        assert found.status is InstanceStatus.RUNNING
+        assert found.url is not None and "/code/session_" in found.url
+    finally:
+        await second.stop(found.instance_id)
+    assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
+
+
+def test_rex_bridge_alive_checks_the_whole_identity(runner_config, monkeypatch) -> None:
+    # The epoch alone is not the identity: a wrong tick count or boot id is another process.
+    seen = {}
+
+    def _spy(pid, start, *, start_ticks=None, boot_id=None):
+        seen.update(pid=pid, start=start, start_ticks=start_ticks, boot_id=boot_id)
+        return True
+
+    monkeypatch.setattr(procutil, "is_live_bridge", _spy)
+    from clauster.models import RemoteControlInstance
+
+    inst = RemoteControlInstance(
+        project="alpha",
+        label="alpha",
+        bridge_pid=42,
+        bridge_proc_start=1.5,
+        bridge_start_ticks=7,
+        bridge_boot_id="boot-1",
+    )
+    assert spawn_coordinator.SpawnCoordinator._rex_bridge_alive(inst)() is True
+    assert seen == {"pid": 42, "start": 1.5, "start_ticks": 7, "boot_id": "boot-1"}
+    no_pid = RemoteControlInstance(project="alpha", label="alpha")
+    assert spawn_coordinator.SpawnCoordinator._rex_bridge_alive(no_pid)() is False
+
+
+async def test_a_spawn_cancelled_while_its_tab_opens_still_closes_that_tab(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    import threading
+    import time
+
+    real_open = spawn_coordinator.SpawnCoordinator._open_rex_tab
+    opening = threading.Event()
+
+    def _slow_open(self, *args):
+        opening.set()
+        time.sleep(0.5)  # the cancel lands while the thread still opens the tab
+        return real_open(self, *args)
+
+    monkeypatch.setattr(spawn_coordinator.SpawnCoordinator, "_open_rex_tab", _slow_open)
+    runner = _rex_runner(runner_config, monkeypatch)
+    task = asyncio.ensure_future(runner.spawn("alpha"))
+    for _ in range(200):
+        if opening.is_set():
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(200):
+        if fake_rex.tabs and all(
+            b not in s["blocks"] for b in fake_rex.tabs for s in fake_rex.sessions.values()
+        ):
+            break
+        await asyncio.sleep(0.05)
+    (block,) = fake_rex.tabs
+    assert all(block not in s["blocks"] for s in fake_rex.sessions.values())
+    assert fake_rex.tabs[block].proc.poll() is not None
+
+
+def test_rex_calls_find_the_server_through_claude_env(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    launch = _rex_runner(
+        runner_config,
+        monkeypatch,
+        env={"REX_SERVER": "/run/user/1000/rex/server.sock", "XDG_RUNTIME_DIR": "/run/user/1000"},
+    )._launch
+    client = launch.rex_client()
+    assert client._env["REX_SERVER"] == "/run/user/1000/rex/server.sock"
+    assert client._env["XDG_RUNTIME_DIR"] == "/run/user/1000"
+    assert client._env["REX_AUTOSTART"] == "0"

@@ -448,19 +448,31 @@ class BridgeLaunch:
         ``claude.node_from_nvm`` and ``claude.env`` overlay on top. The WHOLE environment, not
         only the overlay, because Rex applies a terminal's ``env`` on top of the Rex server's
         environment: with the overlay alone, a bridge would get the Rex server's ``HOME``
-        rather than the one Clauster runs with.
+        rather than the one Clauster runs with. A variable that only the Rex server has still
+        reaches the bridge, so the bridge can see more than a keeper bridge does.
         """
         return procutil.child_env(self._bridge_env_overlay())
 
-    def rex_client(self, env: dict[str, str] | None = None) -> rex_launcher.RexClient:
+    def rex_client(
+        self, env: dict[str, str] | None = None, *, timeout: float | None = None
+    ) -> rex_launcher.RexClient:
         """Return a :class:`~clauster.rex_launcher.RexClient` for ``rex`` on the bridge's PATH.
 
         Raises :class:`~clauster.rex_launcher.RexError` when ``rex`` is missing or the platform
         is Windows. ``env`` is :meth:`rex_bridge_env` when the caller already built it.
+        Each ``rex`` call runs with Clauster's own scrubbed environment, plus ``REX_SERVER`` and
+        ``XDG_RUNTIME_DIR`` when ``claude.env`` sets them: ``rex`` finds the user's server
+        socket from them, and a system service often has neither of its own.
         """
         bridge_env = env if env is not None else self.rex_bridge_env()
+        call_env = procutil.child_env()
+        for name in ("REX_SERVER", "XDG_RUNTIME_DIR"):
+            if name in self._config.claude.env:
+                call_env[name] = self._config.claude.env[name]
+        if timeout is None:
+            return rex_launcher.RexClient.resolve(path=bridge_env.get("PATH"), env=call_env)
         return rex_launcher.RexClient.resolve(
-            path=bridge_env.get("PATH"), env=procutil.child_env()
+            path=bridge_env.get("PATH"), env=call_env, timeout=timeout
         )
 
     def close_rex_tab(self, session_id: str, block_id: str) -> None:
@@ -470,7 +482,7 @@ class BridgeLaunch:
         A failure is logged, and the tab then stays until a person closes it.
         """
         try:
-            client = self.rex_client()
+            client = self.rex_client(timeout=rex_launcher.PROBE_TIMEOUT)
             if block_id in client.block_ids(session_id):
                 client.close_tab(session_id, block_id)
         except rex_launcher.RexError as exc:
@@ -479,7 +491,7 @@ class BridgeLaunch:
     def rex_tab_closed(self, session_id: str, block_id: str) -> bool:
         """Whether a person closed a Rex-launched bridge's tab (see ``RexClient.tab_closed``)."""
         try:
-            client = self.rex_client()
+            client = self.rex_client(timeout=rex_launcher.PROBE_TIMEOUT)
         except rex_launcher.RexError as exc:
             _log.info("could not ask Rex whether tab %s was closed: %s", block_id, exc)
             return False

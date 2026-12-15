@@ -28,7 +28,8 @@ claude:
   # pty_launcher: native     # native (PTY keeper) | rex (a tab in a Rex session, Linux/macOS). Rex keeps
                              # the scrollback unredacted, saves the terminal env (a credential-shaped
                              # variable refuses the launch) and trusts every same-user process on its
-                             # socket; run `loginctl enable-linger` for its user. See docs/architecture.md.
+                             # socket. Clauster never starts the Rex server; run `loginctl enable-linger`
+                             # for its user. See docs/architecture.md.
   # Tuning knobs — sensible defaults; the full list is in docs/reference/config.md (claude section):
   # min_version: "2.1.145"
   # agents_json_poll_interval_seconds: 30    # liveness/crash-detection poll cadence

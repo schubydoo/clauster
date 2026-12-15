@@ -127,6 +127,7 @@ class PollLoop:
         prune_stale_pointers: Callable[[], Awaitable[None]],
         retire_ended_starters: Callable[[], Awaitable[None]],
         rex_tab_closed: Callable[[RemoteControlInstance], bool],
+        rex_refresh: Callable[[RemoteControlInstance], None],
     ) -> None:
         """Bind to config + the shared registry/record and the injected runner helpers.
 
@@ -169,6 +170,9 @@ class PollLoop:
         self._retire_ended_starters = retire_ended_starters
         # Whether a person closed a Rex-launched bridge's tab (TASK-636). Blocking: a thread.
         self._rex_tab_closed = rex_tab_closed
+        # Re-reads the Rex tab of a STARTING Rex-launched bridge that no watch reads any more
+        # (one reattached after a restart) into its sidecar (TASK-636). Blocking: a thread.
+        self._rex_refresh = rex_refresh
         # The reconciled working-session cache produced by `poll_once`. Owned here; the
         # runner re-exposes it as a proxy property for its query methods and the tests.
         self._sessions: list[WorkingSession] = []
@@ -1010,6 +1014,11 @@ class PollLoop:
         ]
         if not stuck:
             return
+        rex_rows = [inst for inst in stuck if inst.rex_block_id is not None]
+        if rex_rows:
+            # A Rex-launched bridge has no keeper to mark its sidecar ready: after a restart
+            # nothing reads its tab but this. Refresh the sidecar first, then read it below.
+            await asyncio.to_thread(lambda: [self._rex_refresh(inst) for inst in rex_rows])
         discovered = self._discovered()
         pending: dict[
             str, tuple[Project, ResumeMode, int, float | None, int | None, str | None]
@@ -1077,8 +1086,6 @@ class PollLoop:
             # RUNNING with no link AND no reason (the exact #1438 state) on a row reattached
             # STARTING and later promoted here.
             inst.notice = connect.get("notice")
-            inst.rex_session_id = connect.get("rex_session_id") or inst.rex_session_id
-            inst.rex_block_id = connect.get("rex_block_id") or inst.rex_block_id
             inst.status = InstanceStatus.RUNNING
             if side_effects:
                 self._record._emit_lifecycle("ready", inst)

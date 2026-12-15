@@ -76,6 +76,10 @@ def test_session_label_is_prefixed() -> None:
         "SIGNING_KEY",
         "KEY",
         "anthropic_api_key",
+        "GH_PAT",
+        "PROXY_AUTH",
+        "SENTRY_DSN",
+        "DATABASE_URL",
     ],
 )
 def test_credential_env_names_catches_credential_shaped_names(name: str) -> None:
@@ -296,6 +300,35 @@ def test_open_bridge_tab_starts_the_argv_with_no_shell(monkeypatch, tmp_path) ->
     assert options["exit"] == {"on_completion": False}
 
 
+def test_open_bridge_tab_retries_once_with_the_same_key(monkeypatch, tmp_path) -> None:
+    # A call that timed out may still have made the tab: the retry with the same key gets
+    # the earlier response, so the bridge is found instead of left with no row.
+    answers = iter([RexError("timed out"), {"block_ids": ["b1"]}])
+
+    def _new_window(_params):
+        nxt = next(answers)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+    client, server = _client(monkeypatch, {"session.new_window": _new_window})
+    block = client.open_bridge_tab(
+        "s1", label="a", argv=["x"], cwd=tmp_path, env={}, idempotency_key="key-1"
+    )
+    assert block == "b1"
+    keys = [p["idempotency_key"] for m, p in server.calls if m == "session.new_window"]
+    assert keys == ["key-1", "key-1"]
+
+
+def test_open_bridge_tab_fails_closed_when_the_retry_fails_too(monkeypatch, tmp_path) -> None:
+    client, server = _client(monkeypatch, {"session.new_window": RexError("refused")})
+    with pytest.raises(RexError, match="refused"):
+        client.open_bridge_tab(
+            "s1", label="a", argv=["x"], cwd=tmp_path, env={}, idempotency_key="k"
+        )
+    assert len(server.calls) == 2
+
+
 def test_open_bridge_tab_fails_closed_with_no_block_id(monkeypatch, tmp_path) -> None:
     client, _ = _client(monkeypatch, {"session.new_window": {"block_ids": []}})
     with pytest.raises(RexError, match="no block id"):
@@ -383,8 +416,10 @@ def test_close_tab_calls_block_close(monkeypatch) -> None:
             },
             True,
         ),
-        # The whole session is gone (a restarted server): Rex cannot say.
-        ({"session.list": {"sessions": []}}, False),
+        # The whole session is gone while the server answers: Rex closes a session with its
+        # last tab when its "Closing last tab" setting says so, and a restarted server
+        # brings its sessions back, so this was a person too.
+        ({"session.list": {"sessions": []}}, True),
         # The server does not answer: Rex cannot say.
         ({"session.list": RexError("no server")}, False),
     ],
@@ -463,14 +498,21 @@ def _cli(tmp_path, **env: str) -> tuple[RexClient, Path]:
 
 
 @_POSIX_ONLY
-def test_call_passes_a_list_argv_and_returns_the_json_result(tmp_path) -> None:
+def test_call_sends_the_parameters_on_stdin_and_returns_the_json_result(tmp_path) -> None:
     client, log = _cli(tmp_path, FAKE_REX_RESULT='{"session_id": "s1"}')
-    params = {"label": 'clauster:it\'s "quoted"; $(echo no)'}
+    params = {
+        "label": 'clauster:it\'s "quoted"; $(echo no)',
+        "env": {"DB_HOST_VALUE": "a-value-other-users-must-not-read"},
+    }
     assert client.call("session.create", params) == {"session_id": "s1"}
     record = json.loads(log.read_text(encoding="utf-8"))
-    # One argv item per part, the JSON intact: nothing went through a shell.
-    assert record["argv"] == ["api", "call", "session.create", json.dumps(params)]
+    # A list argv with no parameter in it: the argv of a process is readable by every
+    # local user, so the parameters (which can hold the bridge's environment) go on stdin.
+    assert record["argv"] == ["api", "call", "session.create", "-"]
+    assert record["params"] == params
     assert record["env_home"] == str(tmp_path)  # the call ran with the env it was given
+    # And never with autostart: a missing server is an error, not a new hidden server.
+    assert record["autostart"] == "0"
 
 
 @_POSIX_ONLY
@@ -495,8 +537,8 @@ def test_call_fails_closed_on_output_it_cannot_read(tmp_path, mode, match) -> No
 
 @_POSIX_ONLY
 def test_call_fails_closed_on_a_timeout(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(rex_launcher, "_CALL_TIMEOUT", 0.3)
-    client, _ = _cli(tmp_path, FAKE_REX_MODE="slow", FAKE_REX_SLOW="5")
+    slow, _ = _cli(tmp_path, FAKE_REX_MODE="slow", FAKE_REX_SLOW="5")
+    client = RexClient(binary=slow._binary, env=slow._env, timeout=0.3)
     with pytest.raises(RexError, match="could not run"):
         client.call("session.list", {})
 

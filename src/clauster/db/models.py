@@ -171,6 +171,10 @@ class Instance(Base, TimestampMixin):
     worktree_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     keeper_proc_start: Mapped[float | None] = mapped_column(Float, nullable=True)
     keeper_start_ticks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The Rex session and tab of a pty bridge launched with `claude.pty_launcher: rex`
+    # (TASK-636). NULL for every keeper or standard bridge.
+    rex_session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    rex_block_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     project: Mapped[Project] = relationship(back_populates="instances")
 

@@ -583,6 +583,7 @@ class SessionRunner:
             rex_tab_closed=lambda inst: self._launch.rex_tab_closed(
                 inst.rex_session_id or "", inst.rex_block_id or ""
             ),
+            rex_refresh=lambda inst: self._spawner.refresh_rex_sidecar(inst),
         )
         # Spawn / resume path (#1157): the security-critical collaborator that owns the fail-closed
         # gate sequence, both bridge launches (standard + pty), the readiness waits, and the
@@ -3092,6 +3093,7 @@ class SessionRunner:
                     )
                 self._instances.pop(instance_id, None)
                 self._procs.pop(instance_id, None)
+                rex_tab = (instance.rex_session_id, instance.rex_block_id)
             else:
                 # Same fail-closed gate for a row that exists ONLY in _persisted. There is no
                 # status to consult, so the row's own pids are the whole check — and this is
@@ -3120,6 +3122,11 @@ class SessionRunner:
                     raise InstanceStillLive(
                         f"{instance_id!r} still has a live keeper — Stop it first"
                     )
+                rex_tab = (_row_str(row.get("rex_session_id")), _row_str(row.get("rex_block_id")))
+            if rex_tab[0] is not None and rex_tab[1] is not None:
+                # A forgotten Rex-launched bridge's tab still holds its unredacted scrollback
+                # (TASK-636). Best-effort: a failure is logged and never fails the forget.
+                await asyncio.to_thread(self._launch.close_rex_tab, rex_tab[0], rex_tab[1])
             # Rebuild as a NEW dict rather than .pop() in place: _persist aliases _persisted
             # and _last_saved to the same object, so mutating _persisted would also mutate the
             # dedup baseline and _persist would skip the write (leaving the row on disk).
