@@ -324,6 +324,25 @@ def test_exit_reason_carries_the_exit_code_and_the_redacted_screen_tail(monkeypa
     assert token not in reason
 
 
+def test_exit_reason_redacts_a_secret_that_straddles_the_cut() -> None:
+    # The screen tail is cut to 1500 characters. A session id that starts before the cut
+    # and ends after it must still be masked, so the redaction runs on the whole screen.
+    token = "session_01ABCDEFGHJKMNPQRSTVWXYZ"
+    screen = "start " + token + " " + "." * 1490
+    cut = len(screen) - 1500
+    assert screen.index(token) < cut < screen.index(token) + len(token)  # the cut splits it
+
+    class _C(RexClient):
+        def block_call(self, method, *_a, **_k):
+            if method == "process":
+                return {"last_exit": {"exit_code": 1}}
+            return {"content": screen}
+
+    reason = _C(binary="rex", env={}).exit_reason("s", "b") or ""
+    assert token[-9:] not in reason
+    assert "exit code 1" in reason
+
+
 def test_exit_reason_is_none_with_nothing_to_say_and_the_error_when_rex_fails(
     monkeypatch,
 ) -> None:

@@ -377,7 +377,9 @@ class RexClient:
         parts = []
         if isinstance(last, dict):
             parts.append(f"The bridge exited in its Rex tab (exit code {last.get('exit_code')}).")
-        tail = screen.strip()[-1500:]
+        # Redact the whole screen BEFORE the cut: a cut first can split a secret, and the
+        # exact-value redactor then misses the partial value.
+        tail = redact.redact_for_disk(screen.strip())[-1500:]
         if tail:
             parts.append(tail)
         return redact.redact_for_disk("\n".join(parts))[-2000:] if parts else None
