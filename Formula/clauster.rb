@@ -13,8 +13,8 @@ class Clauster < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/schubydoo/clauster/releases/download/v1.7.1/clauster-1.7.1.tar.gz"
-      sha256 "d1877bf47ed97b32cf9422d15479811dbd1252f5b416520fa14453d475758870"
+      url "https://github.com/schubydoo/clauster/releases/download/v1.7.1/clauster-1.7.1-macos-arm64"
+      sha256 "55857b387686386f18e8623e957b2f5f24973e33bbe4d8fd65885f339dfec371"
     end
     on_intel do
       url "https://github.com/schubydoo/clauster/releases/download/v1.7.1/clauster-1.7.1-macos-x86_64"
