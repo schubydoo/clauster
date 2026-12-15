@@ -22,7 +22,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .bootstrap import import_legacy_json, upgrade_to_head
 from .engine import create_db_engine, dispose_engine, make_session_factory
-from .stores import ApiTokenStore, HostedStateStore, SessionHistoryStore, StateStore
+from .stores import (
+    ApiTokenStore,
+    HostedStateStore,
+    RexSessionStore,
+    SessionHistoryStore,
+    StateStore,
+)
 
 
 class Persistence:
@@ -80,6 +86,10 @@ class Persistence:
     def api_token_store(self) -> ApiTokenStore:
         """Return a DB-backed :class:`ApiTokenStore` (named public-API tokens, #302)."""
         return ApiTokenStore(self._session_factory)
+
+    def rex_session_store(self) -> RexSessionStore:
+        """Return a DB-backed :class:`RexSessionStore` (each project's Rex session, TASK-636)."""
+        return RexSessionStore(self._session_factory)
 
     def dispose(self) -> None:
         """Close the engine's connection pool (call on app shutdown)."""

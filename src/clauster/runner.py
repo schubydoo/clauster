@@ -580,6 +580,9 @@ class SessionRunner:
             rediscover=lambda: self.rediscover(),
             prune_stale_pointers=lambda: self._prune_stale_pointers(),
             retire_ended_starters=lambda: self._retire_ended_starters(),
+            rex_tab_closed=lambda inst: self._launch.rex_tab_closed(
+                inst.rex_session_id or "", inst.rex_block_id or ""
+            ),
         )
         # Spawn / resume path (#1157): the security-critical collaborator that owns the fail-closed
         # gate sequence, both bridge launches (standard + pty), the readiness waits, and the
@@ -637,6 +640,7 @@ class SessionRunner:
             crash_note=lambda inst, pid: self._poll_loop.crash_note(inst, pid),
             announce_crash=lambda inst, note: self._poll_loop.announce_crash(inst, note),
             reports_crashes=lambda: self._poll_loop.reports_crashes,
+            rex_sessions=self._persistence.rex_session_store(),
         )
 
     # ----- read API -------------------------------------------------------
@@ -2861,6 +2865,7 @@ class SessionRunner:
                         keeper_proc_start=keeper_proc_start,
                         keeper_start_ticks=keeper_start_ticks,
                     )
+                await self._close_rex_tab(instance)
                 instance.status = InstanceStatus.STOPPED
                 await asyncio.to_thread(self._unlock_pty_worktree, instance)  # #1089
                 await self._release_launch(instance_id, keeper_pid)  # resume re-adds it
@@ -2916,11 +2921,25 @@ class SessionRunner:
                     keeper_proc_start=keeper_proc_start,
                     keeper_start_ticks=keeper_start_ticks,
                 )
+            await self._close_rex_tab(instance)
             instance.status = InstanceStatus.STOPPED
             await asyncio.to_thread(self._unlock_pty_worktree, instance)  # #1089
             await self._release_launch(instance_id, keeper_pid)  # resume re-adds it
             self._emit_lifecycle("stop", instance)
             return instance
+
+    async def _close_rex_tab(self, instance: RemoteControlInstance) -> None:
+        """Close a Rex-launched bridge's tab once its stop ended the bridge (TASK-636).
+
+        The tab stays open after its program exits (so a crash stays visible), so Clauster
+        closes it after its own stop. A no-op for a keeper-launched bridge. Best-effort: a
+        failure is logged by :meth:`BridgeLaunch.close_rex_tab` and never fails the stop.
+        """
+        if instance.rex_session_id is None or instance.rex_block_id is None:
+            return
+        await asyncio.to_thread(
+            self._launch.close_rex_tab, instance.rex_session_id, instance.rex_block_id
+        )
 
     async def _release_launch(self, instance_id: str, keeper_pid: int | None) -> None:
         """Drop the instance's ``Popen`` handle, reaping a frozen keeper's bootloader first.

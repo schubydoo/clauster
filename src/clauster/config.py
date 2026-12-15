@@ -242,6 +242,23 @@ class ClaudeConfig(BaseModel):
         "`<redacted>` token here, without the `env_`/`session_`/`cse_` prefix the log keeps. A "
         "welded secret, and a welded identifier without the leading `01` shape, stay visible.",
     )
+    pty_launcher: Literal["native", "rex"] = Field(
+        default="native",
+        description="(pty mode) What holds the terminal of a new pty bridge. `native` = "
+        "Clauster's own PTY keeper. `rex` = a tab in Rex (the terminal multiplexer from "
+        "superlogical.com), so you can watch the bridge and type into it from the Rex app while "
+        "Clauster still manages it: one Rex session per project, labeled `clauster:<project>`, "
+        "and one tab per bridge. Linux and macOS only. Clauster runs the bridge with no shell, so "
+        "Rex never restarts it on its own, and Clauster resolves `rex` on the PATH of the "
+        "bridge. A missing `rex` or an unreachable Rex server gives an `ERROR` row with the "
+        "reason; Clauster never falls back to the keeper. Caveats: Rex keeps the full "
+        "scrollback of each tab on its server unredacted; Rex saves the environment of each "
+        "terminal, so Clauster refuses the launch when a variable name in the bridge's "
+        "environment looks like a credential (for example `ANTHROPIC_API_KEY`); every process "
+        "of the same user can drive the tabs through the Rex socket. A Rex server that stops "
+        "takes its bridges down with it, so run `loginctl enable-linger` for that user on "
+        "Linux. Standard bridges are not affected.",
+    )
     path_append: list[str] = Field(
         default_factory=list,
         description="Directories appended to the bridge subprocess `PATH` so a `claude` "

@@ -233,6 +233,42 @@ class StateStore:
                 session.delete(row)
 
 
+class RexSessionStore:
+    """The Rex session id of each project, in ``projects.rex_session_id`` (TASK-636).
+
+    Fail-closed on read like the other stores: a DB error reads as "no stored id", and the
+    caller then finds the session by its label. A write error is logged and dropped, for the
+    same reason: the label still finds the session next time.
+    """
+
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        """Bind the store to a session factory (the shared engine's ``sessionmaker``)."""
+        self._sessions = session_factory
+
+    def get(self, project_name: str) -> str | None:
+        """Return the stored Rex session id of ``project_name``, or ``None``."""
+        try:
+            with self._sessions() as session:
+                row = session.get(Project, project_name)
+                return row.rex_session_id if row is not None else None
+        except SQLAlchemyError as exc:
+            _log.warning("rex session read failed for %s: %s", project_name, exc)
+            return None
+
+    def set(self, project_name: str, rex_session_id: str) -> None:
+        """Record ``rex_session_id`` for ``project_name``, creating the project row if needed."""
+        try:
+            with self._sessions() as session:
+                with session.begin():
+                    row = session.get(Project, project_name)
+                    if row is None:
+                        session.add(Project(name=project_name, rex_session_id=rex_session_id))
+                    else:
+                        row.rex_session_id = rex_session_id
+        except SQLAlchemyError as exc:
+            _log.warning("rex session write failed for %s: %s", project_name, exc)
+
+
 class HostedStateStore:
     """Hosted-channel sessions, backed by the ``hosted_sessions`` table.
 

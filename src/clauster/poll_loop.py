@@ -126,6 +126,7 @@ class PollLoop:
         rediscover: Callable[[], Awaitable[None]],
         prune_stale_pointers: Callable[[], Awaitable[None]],
         retire_ended_starters: Callable[[], Awaitable[None]],
+        rex_tab_closed: Callable[[RemoteControlInstance], bool],
     ) -> None:
         """Bind to config + the shared registry/record and the injected runner helpers.
 
@@ -166,6 +167,8 @@ class PollLoop:
         self._rediscover = rediscover
         self._prune_stale_pointers = prune_stale_pointers
         self._retire_ended_starters = retire_ended_starters
+        # Whether a person closed a Rex-launched bridge's tab (TASK-636). Blocking: a thread.
+        self._rex_tab_closed = rex_tab_closed
         # The reconciled working-session cache produced by `poll_once`. Owned here; the
         # runner re-exposes it as a proxy property for its query methods and the tests.
         self._sessions: list[WorkingSession] = []
@@ -491,6 +494,18 @@ class PollLoop:
             # The watch decides the outcome, and counts and announces a real startup crash
             # itself, through the two helpers below. The spawn's own readiness wait owns the
             # row in the same way, before the watch exists.
+            if (
+                not alive
+                and instance.rex_block_id is not None
+                and instance.status in (InstanceStatus.RUNNING, InstanceStatus.STARTING)
+                and not instance.intentional_stop
+                and not self._startup_owned(instance)
+                and await asyncio.to_thread(self._rex_tab_closed, instance)
+            ):
+                # A person closed the bridge's Rex tab, which ended the bridge: that is a stop,
+                # not a crash (TASK-636). A bridge that died with its Rex server, or crashed
+                # with its tab still open, keeps the rule below and reads CRASHED.
+                instance.intentional_stop = True
             if not self._startup_owned(instance):
                 self._reconcile_status(instance, alive)
             if (
@@ -1062,6 +1077,8 @@ class PollLoop:
             # RUNNING with no link AND no reason (the exact #1438 state) on a row reattached
             # STARTING and later promoted here.
             inst.notice = connect.get("notice")
+            inst.rex_session_id = connect.get("rex_session_id") or inst.rex_session_id
+            inst.rex_block_id = connect.get("rex_block_id") or inst.rex_block_id
             inst.status = InstanceStatus.RUNNING
             if side_effects:
                 self._record._emit_lifecycle("ready", inst)

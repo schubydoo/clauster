@@ -70,12 +70,12 @@ import subprocess
 import sys
 import time
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from . import bridge_log, pointers, procutil, redact, usage
+from . import bridge_log, pointers, procutil, pty_keeper, redact, rex_launcher, usage
 from .bridge_launch import BridgeLaunch
 from .claude_cli import ClaudeNotFound, resolve_binary
 from .claude_json import ClaudeJsonUnparseable
@@ -100,6 +100,7 @@ from .trust import (
 )
 
 if TYPE_CHECKING:  # avoid the runner<->spawn_coordinator import cycle (runner imports us)
+    from .db.stores import RexSessionStore
     from .runner import SpawnOutcome
 
 _log = logging.getLogger("clauster.spawn_coordinator")
@@ -202,6 +203,7 @@ class SpawnCoordinator:
         crash_note: Callable[[RemoteControlInstance, int | None], Awaitable[str | None]],
         announce_crash: Callable[[RemoteControlInstance, str | None], None],
         reports_crashes: Callable[[], bool],
+        rex_sessions: RexSessionStore,
     ) -> None:
         """Bind to config + the shared registry/record/launch/rediscovery and injected helpers.
 
@@ -256,6 +258,8 @@ class SpawnCoordinator:
         self._crash_note = crash_note
         self._announce_crash = announce_crash
         self._reports_crashes = reports_crashes
+        # Each project's Rex session id, for `claude.pty_launcher: rex` (TASK-636).
+        self._rex_sessions = rex_sessions
         # Mark remote control as acknowledged once, before the first spawn.
         self._rc_setting_ensured = False
         # Install the resume-recap SessionStart hook once, before the first spawn.
@@ -1350,6 +1354,18 @@ class SpawnCoordinator:
             instance.status = InstanceStatus.ERROR
             await self._registry._persist()
             return instance
+        if self._config.claude.pty_launcher == "rex":
+            # Opt-in (TASK-636): a Rex tab holds the terminal in place of the keeper. Reached
+            # after the same gates as the keeper launch, and never unified with it.
+            return await self._spawn_pty_rex(
+                instance,
+                proj,
+                name,
+                log_path,
+                permission_mode,
+                resume,
+                resume_session_id=resume_session_id,
+            )
         # The sidecar stays keyed off the public log_path; the bridge's --debug-file goes
         # to the private raw parse-source (== log_path unless on-disk redaction is on).
         sidecar = self._sidecar_path_for(log_path)
@@ -1415,6 +1431,291 @@ class SpawnCoordinator:
         if instance.status is InstanceStatus.STARTING:
             self._start_startup_watch(instance.instance_id)
         return instance
+
+    # ----- pty bridge in a Rex tab (claude.pty_launcher: rex, TASK-636) ----------------------
+    # Kept apart from the keeper launch above: no keeper, no Popen, and readiness read from the
+    # Rex tab's screen rather than a sidecar the keeper writes. Clauster writes the sidecar for
+    # a Rex launch itself, in the keeper's format but with no `keeper_pid`, so the reattach after
+    # a restart reads the connect facts and the Rex ids from it unchanged.
+
+    def _open_rex_tab(
+        self, instance: RemoteControlInstance, proj: Project, bridge_argv: list[str], debug: Path
+    ) -> tuple[rex_launcher.RexClient, str, str]:
+        """Open the bridge's Rex tab; return the client, the session id and the block id.
+
+        Synchronous (Rex calls and a DB read): run it in a thread. Every refusal raises
+        :class:`~clauster.rex_launcher.RexError` BEFORE the tab exists: a credential-shaped
+        variable in the environment (Rex saves it), a missing ``rex`` or a Rex server that
+        does not answer.
+        """
+        env = self._launch.rex_bridge_env()
+        names = rex_launcher.credential_env_names(env)
+        if names:
+            raise rex_launcher.RexError(rex_launcher.credential_refusal(names))
+        client = self._launch.rex_client(env)
+        client.check_server()
+        stored = self._rex_sessions.get(instance.project)
+        session_id = client.project_session(instance.project, stored)
+        if session_id != stored:
+            self._rex_sessions.set(instance.project, session_id)
+        cwd = Path(os.path.abspath(proj.path))
+        block_id = client.open_bridge_tab(
+            session_id,
+            label=instance.label,
+            argv=self._launch._scoped_argv(bridge_argv, cwd),
+            cwd=cwd,
+            env=env,
+            # One key per spawn: a retried call creates no second tab.
+            idempotency_key=f"clauster:{instance.instance_id}:{debug.name}",
+        )
+        return client, session_id, block_id
+
+    async def _fail_rex_launch(
+        self, instance: RemoteControlInstance, name: str, reason: str
+    ) -> RemoteControlInstance:
+        """End a Rex launch that failed before its bridge ran, as an ERROR row with the reason."""
+        # Redacted and bounded like every other `error_detail` writer (TASK-515).
+        instance.error_detail = redact.redact_for_disk(reason)[-2000:]
+        _log.warning("pty spawn of %s in Rex failed: %s", name, instance.error_detail)
+        instance.status = InstanceStatus.ERROR
+        await self._registry._persist()
+        return instance
+
+    async def _spawn_pty_rex(  # pragma: skip-on-win — pty mode is off on Windows CI
+        self,
+        instance: RemoteControlInstance,
+        proj: Project,
+        name: str,
+        log_path: Path,
+        permission_mode: PermissionMode,
+        resume: bool,
+        resume_session_id: str | None = None,
+    ) -> RemoteControlInstance:
+        """Spawn path for a pty bridge in a Rex tab (``claude.pty_launcher: rex``, TASK-636).
+
+        Runs after the same trust, remote-control and cap gates as the keeper launch. The
+        argv is the keeper's own flag-form argv, with the claude binary resolved to an
+        absolute path. Any failure before the bridge runs is an ERROR row that names it,
+        with no fallback to the keeper (invariant 1).
+        """
+        launched_at = time.monotonic()
+        sidecar = self._sidecar_path_for(log_path)
+        debug_path = Path(os.path.abspath(instance.bridge_raw_log_path or log_path))
+        bridge_argv = self._launch._build_pty_bridge_argv(
+            debug_path,
+            name,
+            permission_mode,
+            resume=resume,
+            resume_session_id=resume_session_id,
+            worktree_name=self._pty_worktree_name(instance),
+        )
+        try:
+            bridge_argv[0] = resolve_binary(bridge_argv[0])
+            client, session_id, block_id = await asyncio.to_thread(
+                self._open_rex_tab, instance, proj, bridge_argv, debug_path
+            )
+        except (OSError, ClaudeNotFound, rex_launcher.RexError) as exc:
+            return await self._fail_rex_launch(instance, name, str(exc))
+        instance.rex_session_id = session_id
+        instance.rex_block_id = block_id
+        boot_id = await asyncio.to_thread(procutil.proc_boot_id)
+        base: dict[str, object] = {
+            "launcher": "rex",
+            "rex_session_id": session_id,
+            "rex_block_id": block_id,
+            "state": "starting",
+            "boot_id": boot_id,
+            "worktree_name": self._pty_worktree_name(instance),
+        }
+        await asyncio.to_thread(pty_keeper._write_sidecar, sidecar, base)
+        try:
+            pid = await asyncio.to_thread(client.bridge_pid, session_id, block_id, debug_path)
+        except rex_launcher.RexError as exc:
+            # Something else holds the tab: stop it, so nothing runs that no row tracks.
+            await asyncio.to_thread(self._launch.close_rex_tab, session_id, block_id)
+            return await self._fail_rex_launch(instance, name, str(exc))
+        if pid is None:
+            # Exited before it was ever the bridge (a bad flag, a missing node): the tab stays
+            # open with the program's own output, and the row carries the end of it.
+            reason = await asyncio.to_thread(client.exit_reason, session_id, block_id)
+            return await self._fail_rex_launch(
+                instance, name, reason or "The bridge exited in its Rex tab before it started."
+            )
+        # ONE `proc_start_pair` read for both halves (#1399), as for a keeper-launched bridge.
+        start, ticks = await asyncio.to_thread(procutil.proc_start_pair, pid)
+        instance.bridge_pid = pid
+        instance.bridge_proc_start = start
+        instance.bridge_start_ticks = ticks
+        instance.bridge_boot_id = boot_id
+        base.update(bridge_pid=pid, bridge_proc_start=start, bridge_start_ticks=ticks)
+        await asyncio.to_thread(pty_keeper._write_sidecar, sidecar, base)
+        grace_deadline = launched_at + _READY_TIMEOUT + self._config.claude.startup_grace_seconds
+        # As for a keeper bridge: past the URL timeout a live bridge with no URL is ready with
+        # no link, and a grace that ends first leaves it unregistered, an ERROR.
+        url_deadline = launched_at + pty_keeper._URL_TIMEOUT
+        seen = await asyncio.to_thread(
+            rex_launcher.await_ready,
+            client,
+            session_id,
+            block_id,
+            bridge_alive=self._rex_bridge_alive(instance),
+            debug_log=debug_path,
+            url_deadline=url_deadline,
+            until=launched_at + _READY_TIMEOUT,
+        )
+        if seen.state == "exited":
+            # Died before it was ready: a failed start, ERROR, as a dead keeper reads at the
+            # readiness wait, unless a person closed the tab (then STOPPED).
+            await self._end_rex_startup(instance, client, sidecar, base, in_watch=False)
+        else:
+            await self._apply_rex_readiness(instance, seen, client, sidecar, base)
+        await asyncio.to_thread(self._flush_redacted_mirror, instance)
+        await self._registry._persist()
+        if instance.status is InstanceStatus.STARTING:
+            self._start_startup_watch(
+                instance.instance_id,
+                watch=self._watch_rex_startup(
+                    instance,
+                    client,
+                    sidecar,
+                    base,
+                    debug_path,
+                    url_deadline=url_deadline,
+                    grace_deadline=grace_deadline,
+                ),
+            )
+        return instance
+
+    @staticmethod
+    def _rex_bridge_alive(instance: RemoteControlInstance) -> Callable[[], bool]:
+        """Return a check that the bridge pid recorded on ``instance`` NOW is still that bridge."""
+        pid = instance.bridge_pid
+        start = instance.bridge_proc_start
+        ticks = instance.bridge_start_ticks
+        boot = instance.bridge_boot_id
+        if pid is None:
+            return lambda: False
+        return lambda: procutil.is_live_bridge(pid, start, start_ticks=ticks, boot_id=boot)
+
+    async def _apply_rex_readiness(
+        self,
+        instance: RemoteControlInstance,
+        seen: rex_launcher.Readiness,
+        client: rex_launcher.RexClient,
+        sidecar: Path,
+        base: dict[str, object],
+    ) -> None:
+        """Fold what the Rex tab showed into the row and the sidecar (ready, error, starting).
+
+        The Rex analogue of :meth:`_apply_pty_info`, kept separate from it. A screen that
+        holds the bridge (the login or Settings Error screen) is an ERROR with the keeper's
+        own text, and the tab is closed to stop the bridge, as the keeper stops it.
+        """
+        if seen.state == "ready":
+            base.update(state="ready", connect_url=seen.connect_url, session_id=seen.session_id)
+            await asyncio.to_thread(pty_keeper._write_sidecar, sidecar, base)
+            if seen.session_id:
+                instance.starter_session_id = seen.session_id
+            if seen.connect_url:
+                instance.url = seen.connect_url
+            if instance.status is not InstanceStatus.RUNNING:
+                instance.status = InstanceStatus.RUNNING
+                self._record._emit_lifecycle("ready", instance)
+        elif seen.state == "error":
+            base.update(state="error", error=seen.error)
+            await asyncio.to_thread(pty_keeper._write_sidecar, sidecar, base)
+            # The reason first, then the status, with no await between them (TASK-544).
+            instance.error_detail = redact.redact_for_disk(seen.error or "")[-2000:] or None
+            instance.status = InstanceStatus.ERROR
+            if instance.rex_session_id and instance.rex_block_id:
+                await asyncio.to_thread(
+                    self._launch.close_rex_tab, instance.rex_session_id, instance.rex_block_id
+                )
+
+    async def _end_rex_startup(
+        self,
+        instance: RemoteControlInstance,
+        client: rex_launcher.RexClient,
+        sidecar: Path,
+        base: dict[str, object],
+        *,
+        in_watch: bool,
+    ) -> None:
+        """End a Rex-launched bridge that died while STARTING.
+
+        A tab a person closed is a stop (STOPPED, TASK-636). Otherwise the reason is the
+        program's exit and the end of its screen, read BEFORE the status changes (TASK-542):
+        at the readiness wait the row is ERROR, a failed start, and in the startup watch the
+        poll loop's own rule decides CRASHED or STOPPED (:meth:`_reconcile_startup_death`),
+        as for a keeper bridge that died during startup.
+        """
+        session_id = instance.rex_session_id or ""
+        block_id = instance.rex_block_id or ""
+        base.update(state="exited")
+        await asyncio.to_thread(pty_keeper._write_sidecar, sidecar, base)
+        if await asyncio.to_thread(client.tab_closed, session_id, block_id):
+            instance.intentional_stop = True
+            instance.status = InstanceStatus.STOPPED
+            return
+        detail = await asyncio.to_thread(client.exit_reason, session_id, block_id)
+        if in_watch:
+            await self._reconcile_startup_death(instance)
+            instance.error_detail = detail
+            return
+        instance.error_detail = detail or "The bridge exited in its Rex tab before it was ready."
+        instance.status = InstanceStatus.ERROR
+
+    async def _watch_rex_startup(
+        self,
+        instance: RemoteControlInstance,
+        client: rex_launcher.RexClient,
+        sidecar: Path,
+        base: dict[str, object],
+        debug_path: Path,
+        *,
+        url_deadline: float,
+        grace_deadline: float,
+    ) -> None:
+        """Resolve a Rex-launched bridge that was still STARTING after the readiness wait.
+
+        Reads the tab until the URL timeout, as the keeper does, then a live bridge with no
+        URL is ready with no link. When ``claude.startup_grace_seconds`` ends first, a bridge
+        that is still unregistered is an ERROR, as in :meth:`_watch_startup`. Leaves the row
+        alone when a stop or a resume replaced it meanwhile.
+        """
+        final = min(url_deadline, grace_deadline)
+        bridge_alive = self._rex_bridge_alive(instance)
+        while True:
+            # Short looks, each in a thread, so a cancel (a shutdown) or a stop that replaced
+            # the row ends the watch within one interval rather than at the URL timeout.
+            seen = await asyncio.to_thread(
+                rex_launcher.await_ready,
+                client,
+                instance.rex_session_id or "",
+                instance.rex_block_id or "",
+                bridge_alive=bridge_alive,
+                debug_log=debug_path,
+                url_deadline=url_deadline,
+                until=min(final, time.monotonic() + _STARTUP_WATCH_INTERVAL),
+            )
+            if (
+                self._registry._instances.get(instance.instance_id) is not instance
+                or instance.status is not InstanceStatus.STARTING
+            ):
+                return
+            if seen.state != "starting" or time.monotonic() >= final:
+                break
+        if seen.state == "exited":
+            await self._end_rex_startup(instance, client, sidecar, base, in_watch=True)
+        elif seen.state == "starting":
+            # The grace ended before the URL timeout: alive but never registered (TASK-544).
+            grace = self._config.claude.startup_grace_seconds
+            instance.error_detail = _unregistered_detail(grace)
+            instance.status = InstanceStatus.ERROR
+        else:
+            await self._apply_rex_readiness(instance, seen, client, sidecar, base)
+        await asyncio.to_thread(self._flush_redacted_mirror, instance)
+        await self._registry._persist()
 
     # ----- standard-mode readiness ----------------------------------------
 
@@ -1530,13 +1831,20 @@ class SpawnCoordinator:
 
     # ----- startup watch --------------------------------------------------
 
-    def _start_startup_watch(self, instance_id: str) -> None:
-        """Launch (or replace) the background watch for a STARTING bridge."""
+    def _start_startup_watch(
+        self, instance_id: str, *, watch: Coroutine[object, object, None] | None = None
+    ) -> None:
+        """Launch (or replace) the background watch for a STARTING bridge.
+
+        ``watch`` replaces the default :meth:`_watch_startup`, for a Rex-launched bridge
+        (:meth:`_watch_rex_startup`); it is registered and cancelled the same way.
+        """
         old = self._registry._startup_watches.pop(instance_id, None)
         if old is not None and not old.done():
             old.cancel()
         task = asyncio.create_task(
-            self._watch_startup(instance_id), name=f"startup-watch:{instance_id}"
+            watch if watch is not None else self._watch_startup(instance_id),
+            name=f"startup-watch:{instance_id}",
         )
         self._registry._startup_watches[instance_id] = task
 

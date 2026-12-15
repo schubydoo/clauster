@@ -73,6 +73,10 @@ class Project(Base, TimestampMixin):
     __tablename__ = "projects"
 
     name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    # The id of the Rex session that holds this project's bridges when
+    # `claude.pty_launcher` is `rex` (TASK-636). Looked up by this id first, then by its
+    # label `clauster:<project>`. NULL until the first Rex launch.
+    rex_session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     instances: Mapped[list[Instance]] = relationship(
         back_populates="project", cascade="all, delete-orphan"

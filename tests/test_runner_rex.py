@@ -1,0 +1,545 @@
+"""Pty bridges in Rex tabs through the runner (`claude.pty_launcher: rex`, TASK-636).
+
+No real Rex runs: `rex` resolves to the fixture stub `tests/fixtures/fake_rex/rex`, and
+`RexClient.call` is answered by :class:`_FakeRex`, an in-process stand-in for the Rex
+server. It starts each tab's program as a child of this test run, with the cwd and the
+environment the launch asked for, so the real fake `claude` flag form runs as the bridge and
+the conftest reap still covers it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from clauster import procutil, rex_launcher, spawn_coordinator
+from clauster.bridge_launch import BridgeLaunch
+from clauster.config import ClausterConfig
+from clauster.models import InstanceStatus
+from clauster.rex_launcher import RexClient, RexError
+from clauster.runner import SessionRunner
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="pty mode is POSIX-only")
+
+FAKE_REX_DIR = Path(__file__).parent / "fixtures" / "fake_rex"
+FAKE_REX = FAKE_REX_DIR / "rex"
+
+
+class _Tab:
+    def __init__(self, proc: subprocess.Popen, screen: Path, options: dict) -> None:
+        self.proc = proc
+        self.screen = screen
+        self.options = options
+
+
+class _FakeRex:
+    """The Rex server, in process: sessions, tabs, and the programs that run in them."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.sessions: dict[str, dict] = {}
+        self.tabs: dict[str, _Tab] = {}
+        self.calls: list[tuple[str, dict]] = []
+        self.down = False
+        self._n = 0
+
+    def _id(self, kind: str) -> str:
+        self._n += 1
+        return f"{kind}:{self._n:04d}"
+
+    def call(self, client: RexClient, method: str, params: dict) -> dict:
+        # Never the real tool: only the fixture stub may have been resolved.
+        assert Path(client._binary) == FAKE_REX
+        self.calls.append((method, params))
+        if self.down:
+            raise RexError(f"rex api call {method} failed (exit 1): could not connect")
+        if method == "server.whoami":
+            return {"user": "test"}
+        if method == "session.list":
+            return {
+                "sessions": [
+                    {"session_id": sid, "label": s["label"]} for sid, s in self.sessions.items()
+                ]
+            }
+        if method == "session.create":
+            sid = self._id("session")
+            self.sessions[sid] = {"label": params["label"], "blocks": []}
+            return {"session_id": sid}
+        if method == "session.list_blocks":
+            blocks = self.sessions[params["session_id"]]["blocks"]
+            return {"blocks": [{"block_id": b} for b in blocks]}
+        if method == "session.new_window":
+            spec = params["layout"]["block"]
+            options = spec["options"]
+            assert options["shell"] == "none"
+            block = self._id("block")
+            screen = self.root / f"{block.replace(':', '-')}.screen"
+            with screen.open("wb") as out:
+                proc = subprocess.Popen(
+                    options["command"],
+                    cwd=options["cwd"],
+                    env=options["env"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                )
+            self.tabs[block] = _Tab(proc, screen, options)
+            self.sessions[params["session_id"]]["blocks"].append(block)
+            return {"window_id": self._id("window"), "block_ids": [block], "revision": 1}
+        if method == "block.close":
+            self.close(params["session_id"], params["block_id"])
+            return {}
+        tab = self.tabs[params["block_id"]]
+        if method == "com.superlogical.terminal.process":
+            code = tab.proc.poll()
+            if code is None:
+                return {"child": {"pid": tab.proc.pid}, "last_exit": None}
+            return {"child": None, "last_exit": {"exit_code": code, "error": None}}
+        if method == "com.superlogical.terminal.format":
+            return {"content": tab.screen.read_text(encoding="utf-8", errors="replace")}
+        raise AssertionError(f"unexpected rex call {method}")
+
+    def close(self, session_id: str, block_id: str) -> None:
+        """Close a tab as Rex does: SIGHUP to its program, and the tab is gone."""
+        tab = self.tabs[block_id]
+        if tab.proc.poll() is None:
+            tab.proc.send_signal(signal.SIGHUP)
+            tab.proc.wait(timeout=10)
+        self.sessions[session_id]["blocks"].remove(block_id)
+
+    def stop_all(self) -> None:
+        for tab in self.tabs.values():
+            if tab.proc.poll() is None:
+                tab.proc.kill()
+                tab.proc.wait(timeout=10)
+
+    def methods(self) -> list[str]:
+        return [m for m, _ in self.calls]
+
+
+@pytest.fixture
+def fake_rex(tmp_path, monkeypatch):
+    """Route every Rex call to a :class:`_FakeRex`, and put the stub first on PATH."""
+    fake = _FakeRex(tmp_path)
+    monkeypatch.setattr(RexClient, "call", lambda self, m, p: fake.call(self, m, p))
+    monkeypatch.setenv("PATH", f"{FAKE_REX_DIR}{os.pathsep}{os.environ.get('PATH', '')}")
+    # The suite's own environment can hold credential-shaped names (a CI token); the
+    # launcher refuses those by design, so the launch tests start without them.
+    for name in rex_launcher.credential_env_names(os.environ):
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(rex_launcher, "_POLL_INTERVAL", 0.05)
+    try:
+        yield fake
+    finally:
+        fake.stop_all()
+
+
+def _no_keeper(*_a, **_k):
+    raise AssertionError("the Rex launcher must never start a keeper")
+
+
+def _rex_runner(runner_config, monkeypatch, **claude) -> SessionRunner:
+    config, claude_json = runner_config
+    rex_config = ClausterConfig(
+        projects_root=config.projects_root,
+        state_dir=config.state_dir,
+        claude={
+            "binary": config.claude.binary,
+            "launch_mode": "pty",
+            "pty_launcher": "rex",
+            **claude,
+        },
+    )
+    monkeypatch.setattr(BridgeLaunch, "_popen_keeper", _no_keeper)
+    return SessionRunner(rex_config, claude_json=claude_json)
+
+
+def _sidecar(inst) -> dict:
+    path = SessionRunner._sidecar_path_for(Path(inst.bridge_debug_log_path))
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+async def test_spawn_runs_the_bridge_in_a_rex_tab_then_stop_closes_it(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    try:
+        assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+        assert inst.url is not None and "/code/session_" in inst.url
+        assert inst.keeper_pid is None
+        tab = fake_rex.tabs[inst.rex_block_id]
+        assert inst.bridge_pid == tab.proc.pid
+        assert procutil.is_live_bridge(inst.bridge_pid, inst.bridge_proc_start) is True
+        # The project's session is labeled for it, and its id is stored for the next spawn.
+        assert fake_rex.sessions[inst.rex_session_id]["label"] == "clauster:alpha"
+        assert runner._persistence.rex_session_store().get("alpha") == inst.rex_session_id
+        # The tab runs the absolute claude binary with no shell, in the project, with the
+        # whole scrubbed environment of a keeper bridge, and stays open after an exit.
+        options = tab.options
+        assert "--remote-control" in options["command"]
+        assert any(Path(a) == Path(runner_config[0].claude.binary) for a in options["command"])
+        assert options["cwd"] == str((runner_config[0].projects_root / "alpha").resolve())
+        assert options["env"]["HOME"] == os.environ["HOME"]
+        assert options["env"]["PATH"].startswith(str(FAKE_REX_DIR))
+        assert options["exit"] == {"on_completion": False}
+        # The sidecar carries the connect facts and the Rex ids, and no keeper.
+        side = _sidecar(inst)
+        assert side["launcher"] == "rex" and side["state"] == "ready"
+        assert side["connect_url"] == inst.url and side["bridge_pid"] == inst.bridge_pid
+        assert side["rex_block_id"] == inst.rex_block_id
+        assert "keeper_pid" not in side
+    finally:
+        stopped = await runner.stop(inst.instance_id)
+    assert stopped.status is InstanceStatus.STOPPED
+    assert procutil.proc_create_time(inst.bridge_pid) is None
+    # The stop's own double SIGINT ended the bridge, and Clauster then closed the tab.
+    assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
+    assert tab.proc.returncode == 0  # a clean SIGINT exit, not the SIGHUP of a close
+
+
+async def test_a_second_spawn_reuses_the_stored_session(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    runner = _rex_runner(runner_config, monkeypatch)
+    first = await runner.spawn("alpha")
+    await runner.stop(first.instance_id)
+    second = await runner.spawn("alpha")
+    try:
+        assert second.status is InstanceStatus.RUNNING, second.error_detail
+        assert second.rex_session_id == first.rex_session_id
+        assert second.rex_block_id != first.rex_block_id
+        assert fake_rex.methods().count("session.create") == 1
+    finally:
+        await runner.stop(second.instance_id)
+
+
+async def test_spawn_fails_closed_when_rex_is_missing(
+    runner_config, monkeypatch, fake_rex, tmp_path
+) -> None:
+    empty = tmp_path / "empty-bin"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.ERROR
+    assert "rex command was not found" in (inst.error_detail or "")
+    assert fake_rex.calls == [] and fake_rex.tabs == {}
+
+
+async def test_spawn_fails_closed_when_the_rex_server_is_down(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    fake_rex.down = True
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.ERROR
+    assert "Rex server is not reachable" in (inst.error_detail or "")
+    assert fake_rex.methods() == ["server.whoami"]  # nothing created, nothing started
+
+
+async def test_spawn_refuses_a_credential_in_the_environment_before_any_rex_call(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-not-a-real-key")
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.ERROR
+    assert "ANTHROPIC_API_KEY" in (inst.error_detail or "")
+    assert "not-a-real-key" not in (inst.error_detail or "")
+    assert fake_rex.calls == []
+
+
+async def test_spawn_refuses_a_credential_set_through_claude_env(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    runner = _rex_runner(runner_config, monkeypatch, env={"CLAUDE_CODE_OAUTH_TOKEN": "x"})
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.ERROR
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in (inst.error_detail or "")
+    assert fake_rex.calls == []
+
+
+async def test_a_bridge_that_exits_at_once_is_an_error_with_its_exit(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "crash")
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.ERROR
+    assert "exit code 1" in (inst.error_detail or "")
+    # The tab stays, with the program's own output, for the person to read.
+    assert inst.rex_block_id in fake_rex.sessions[inst.rex_session_id]["blocks"]
+
+
+async def test_the_login_screen_is_an_error_and_closes_the_tab(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_not_logged_in")
+    # The stub draws the screen as raw bytes; Rex would render it, so render it here too.
+    real_call = RexClient.call
+
+    def _rendered(self, method, params):
+        out = real_call(self, method, params)
+        if method.endswith(".format"):
+            raw = out["content"].encode("utf-8", "replace")
+            out["content"] = rex_launcher.pty_keeper._screen_text(raw).decode()
+        return out
+
+    monkeypatch.setattr(RexClient, "call", _rendered)
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.ERROR
+    assert inst.error_detail == rex_launcher.pty_keeper._LOGIN_SCREEN_ERROR
+    assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
+    assert procutil.proc_create_time(inst.bridge_pid) is None
+
+
+async def test_a_slow_url_is_promoted_by_the_startup_watch(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_slow")
+    monkeypatch.setenv("FAKE_CLAUDE_SLOW", "1.0")
+    monkeypatch.setattr("clauster.spawn_coordinator._READY_TIMEOUT", 0.3)
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    try:
+        assert inst.status is InstanceStatus.STARTING
+        for _ in range(100):
+            if inst.status is not InstanceStatus.STARTING:
+                break
+            await asyncio.sleep(0.05)
+        assert inst.status is InstanceStatus.RUNNING
+        assert inst.url is not None
+        assert _sidecar(inst)["state"] == "ready"
+    finally:
+        await runner.stop(inst.instance_id)
+
+
+async def test_a_tab_a_person_closed_reads_stopped_not_crashed(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    fake_rex.close(inst.rex_session_id, inst.rex_block_id)
+    await runner.poll_once()
+    assert inst.status is InstanceStatus.STOPPED
+    assert inst.intentional_stop is True
+
+
+async def test_a_bridge_that_dies_with_its_tab_open_reads_crashed(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    # The positive control for the test above: the same death, but the tab is still there.
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    tab = fake_rex.tabs[inst.rex_block_id]
+    tab.proc.kill()
+    tab.proc.wait(timeout=10)
+    await runner.poll_once()
+    assert inst.status is InstanceStatus.CRASHED
+
+
+async def test_a_bridge_that_died_with_its_rex_server_reads_crashed(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    fake_rex.stop_all()
+    fake_rex.down = True
+    await runner.poll_once()
+    assert inst.status is InstanceStatus.CRASHED
+    # And a Resume opens a new tab with --continue once the server is back.
+    fake_rex.down = False
+    resumed = await runner.resume(inst.instance_id)
+    try:
+        assert resumed.status is InstanceStatus.RUNNING, resumed.error_detail
+        assert resumed.rex_block_id != inst.rex_block_id
+        assert "--continue" in fake_rex.tabs[resumed.rex_block_id].options["command"]
+    finally:
+        await runner.stop(resumed.instance_id)
+
+
+async def test_a_restart_reattaches_the_running_bridge_and_starts_nothing(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    first = _rex_runner(runner_config, monkeypatch)
+    inst = await first.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    opened = fake_rex.methods().count("session.new_window")
+    second = _rex_runner(runner_config, monkeypatch)
+    await second.rediscover()
+    found = second.get_instance_for_project("alpha")
+    try:
+        assert found is not None
+        assert found.status is InstanceStatus.RUNNING
+        assert found.bridge_pid == inst.bridge_pid
+        assert found.url == inst.url
+        assert (found.rex_session_id, found.rex_block_id) == (
+            inst.rex_session_id,
+            inst.rex_block_id,
+        )
+        assert fake_rex.methods().count("session.new_window") == opened
+    finally:
+        stopped = await second.stop(found.instance_id if found else inst.instance_id)
+    assert stopped.status is InstanceStatus.STOPPED
+    assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
+
+
+async def test_the_native_launcher_never_touches_rex(runner_config, monkeypatch) -> None:
+    def _no_rex(*_a, **_k):
+        raise AssertionError("the native launcher must not call Rex")
+
+    monkeypatch.setattr(RexClient, "call", _no_rex)
+    config, claude_json = runner_config
+    native = ClausterConfig(
+        projects_root=config.projects_root,
+        state_dir=config.state_dir,
+        claude={"binary": config.claude.binary, "launch_mode": "pty"},
+    )
+    assert native.claude.pty_launcher == "native"
+    runner = SessionRunner(native, claude_json=claude_json)
+    inst = await runner.spawn("alpha")
+    try:
+        assert inst.status is InstanceStatus.RUNNING
+        assert isinstance(inst.keeper_pid, int)
+        assert inst.rex_block_id is None
+    finally:
+        await runner.stop(inst.instance_id)
+
+
+def test_close_rex_tab_never_raises_and_skips_a_tab_already_gone(
+    runner_config, monkeypatch, fake_rex, caplog
+) -> None:
+    launch = _rex_runner(runner_config, monkeypatch)._launch
+    sid = fake_rex.call(RexClient(binary=str(FAKE_REX), env={}), "session.create", {"label": "x"})
+    launch.close_rex_tab(sid["session_id"], "block:gone")
+    assert "block.close" not in fake_rex.methods()
+    fake_rex.down = True
+    launch.close_rex_tab(sid["session_id"], "block:gone")  # logged, never raised
+    assert "could not close Rex tab block:gone" in caplog.text
+
+
+def test_rex_tab_closed_is_false_when_rex_cannot_be_found(
+    runner_config, monkeypatch, fake_rex, tmp_path
+) -> None:
+    launch = _rex_runner(runner_config, monkeypatch)._launch
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert launch.rex_tab_closed("session:1", "block:1") is False
+    assert fake_rex.calls == []
+
+
+async def test_a_tab_that_never_runs_this_bridge_is_closed_and_an_error(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    def _never(self, *_a, **_k):
+        raise RexError("the program in the Rex tab did not become this bridge within 10 seconds")
+
+    monkeypatch.setattr(RexClient, "bridge_pid", _never)
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.ERROR
+    assert "did not become this bridge" in (inst.error_detail or "")
+    # Nothing runs that no row tracks: the tab was closed.
+    assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
+
+
+async def test_a_program_that_exits_before_it_is_the_bridge_is_an_error(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setattr(RexClient, "bridge_pid", lambda self, *_a, **_k: None)
+    monkeypatch.setattr(RexClient, "exit_reason", lambda self, *_a: None)
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    try:
+        assert inst.status is InstanceStatus.ERROR
+        assert inst.error_detail == "The bridge exited in its Rex tab before it started."
+    finally:
+        fake_rex.stop_all()
+
+
+async def test_a_tab_closed_during_the_readiness_wait_reads_stopped(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_no_url")
+    real_call = RexClient.call
+
+    def _close_on_first_read(self, method, params):
+        if method.endswith(".format"):
+            fake_rex.close(params["session_id"], params["block_id"])
+        return real_call(self, method, params) if not method.endswith(".format") else {}
+
+    monkeypatch.setattr(RexClient, "call", _close_on_first_read)
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.STOPPED
+    assert inst.intentional_stop is True
+    assert _sidecar(inst)["state"] == "exited"
+
+
+async def _until_not_starting(inst) -> None:
+    for _ in range(200):
+        if inst.status is not InstanceStatus.STARTING:
+            return
+        await asyncio.sleep(0.05)
+
+
+async def test_a_bridge_that_dies_during_the_startup_watch_reads_crashed(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_no_url")
+    monkeypatch.setattr("clauster.spawn_coordinator._READY_TIMEOUT", 0.3)
+    monkeypatch.setattr("clauster.spawn_coordinator._STARTUP_WATCH_INTERVAL", 0.2)
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.STARTING
+    tab = fake_rex.tabs[inst.rex_block_id]
+    tab.proc.kill()
+    tab.proc.wait(timeout=10)
+    await _until_not_starting(inst)
+    assert inst.status is InstanceStatus.CRASHED
+    assert "exit code -9" in (inst.error_detail or "")
+
+
+async def test_a_bridge_still_unregistered_when_the_grace_ends_is_an_error(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_no_url")
+    monkeypatch.setattr("clauster.spawn_coordinator._READY_TIMEOUT", 0.3)
+    monkeypatch.setattr("clauster.spawn_coordinator._STARTUP_WATCH_INTERVAL", 0.2)
+    runner = _rex_runner(runner_config, monkeypatch, startup_grace_seconds=0.5)
+    inst = await runner.spawn("alpha")
+    try:
+        assert inst.status is InstanceStatus.STARTING
+        await _until_not_starting(inst)
+        assert inst.status is InstanceStatus.ERROR
+        assert inst.error_detail == spawn_coordinator._unregistered_detail(0.5)
+    finally:
+        await runner.stop(inst.instance_id)
+
+
+async def test_a_stop_during_the_startup_watch_ends_the_watch(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_no_url")
+    monkeypatch.setattr("clauster.spawn_coordinator._READY_TIMEOUT", 0.3)
+    monkeypatch.setattr("clauster.spawn_coordinator._STARTUP_WATCH_INTERVAL", 0.2)
+    runner = _rex_runner(runner_config, monkeypatch)
+    inst = await runner.spawn("alpha")
+    assert inst.status is InstanceStatus.STARTING
+    watch = runner._registry._startup_watches[inst.instance_id]
+    stopped = await runner.stop(inst.instance_id)
+    # The stop cancels the watch, or the watch sees the row is no longer STARTING.
+    await asyncio.wait_for(asyncio.gather(watch, return_exceptions=True), timeout=5)
+    assert stopped.status is InstanceStatus.STOPPED
+    assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]

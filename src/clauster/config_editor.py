@@ -166,6 +166,10 @@ EXCLUDED_FIELDS: dict[str, str] = {
     "other one are not reattached",
     # list-or-dict — not addressable as a single scalar editor field (some also security).
     "claude.path_append": "list-or-dict: list; also influences tool resolution (supply-chain)",
+    # security — moves the bridge terminal into Rex, which keeps its scrollback unredacted
+    # and lets every process of the same user drive it; a deliberate file edit.
+    "claude.pty_launcher": "security: hands the bridge terminal to Rex (unredacted "
+    "scrollback, same-user socket control); a deliberate file edit",
     "claude.node_from_nvm": "supply-chain: toggles whether an nvm-resolved node/npx bin dir "
     "joins the bridge PATH; same tool-resolution concern as path_append",
     "claude.env": "list-or-dict: dict; injects subprocess env (can leak/alter behavior)",

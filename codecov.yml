@@ -118,6 +118,7 @@ component_management:
         - src/clauster/anchor_check.py # TASK-598 — clear a dead, lone anchor before Restart/Resume
         - src/clauster/pty_keeper.py
         - src/clauster/pty_screen.py # #534 — server-side pyte screen for live pty terminal
+        - src/clauster/rex_launcher.py # TASK-636 — pty bridge in a Rex tab (opt-in launcher)
         - src/clauster/state.py
         - src/clauster/inspector.py
         - src/clauster/supervisor.py
@@ -234,6 +235,7 @@ component_management:
         - src/clauster/db/migrations/versions/0014_instance_sandbox_mode.py # #1101 — bridge sandbox choice
         - src/clauster/db/migrations/versions/0015_hosted_session_parked_requests.py # TASK-537 — parked prompts
         - src/clauster/db/migrations/versions/0016_hosted_session_transport.py # TASK-611.3 — neutral key + transport
+        - src/clauster/db/migrations/versions/0017_project_rex_session_id.py # TASK-636 — each project's Rex session
     - component_id: config_write
       name: config-write (settings.json / .mcp.json)
       # The config_write feature cluster (#687 / #690 / #732 / #738) — capability-gated

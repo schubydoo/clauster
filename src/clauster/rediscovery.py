@@ -1018,6 +1018,8 @@ class Rediscovery:
             # appear-then-vanish across the tick that re-owns the bridge. Absent from the
             # dict clears a stale note, matching `_apply_pty_info`'s unconditional assign.
             current.notice = connect.get("notice")
+            current.rex_session_id = connect.get("rex_session_id")
+            current.rex_block_id = connect.get("rex_block_id")
             # This row now describes a new process, so the old crash reason no longer applies.
             current.task_limit_note = None
             current.bridge_debug_log_path = log_path
@@ -1276,6 +1278,11 @@ class Rediscovery:
                 # readiness, so it promotes on the ready state, never on itself, and `None`
                 # here clears a stale note exactly as the spawn path's assign does.
                 facts["notice"] = _sidecar_notice(info)
+                # A Rex-launched bridge (TASK-636) has no keeper: its sidecar names the Rex
+                # session and tab instead, which the stop and the closed-tab check need.
+                for key in ("rex_session_id", "rex_block_id"):
+                    if isinstance(info.get(key), str) and info[key]:
+                        facts[key] = info[key]
                 return facts
             return {}
         ptr = pointers.pointer_for_project(proj.path)
