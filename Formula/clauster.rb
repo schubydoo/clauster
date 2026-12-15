@@ -8,7 +8,7 @@
 class Clauster < Formula
   desc "Self-hosted web UI for spawning and managing Claude Code remote-control bridges"
   homepage "https://github.com/schubydoo/clauster"
-  version "1.7.0"
+  version "1.7.1"
   license "Apache-2.0"
 
   on_macos do
@@ -17,19 +17,19 @@ class Clauster < Formula
       sha256 "d1877bf47ed97b32cf9422d15479811dbd1252f5b416520fa14453d475758870"
     end
     on_intel do
-      url "https://github.com/schubydoo/clauster/releases/download/v1.7.0/clauster-1.7.0-macos-x86_64"
-      sha256 "d0337092b12383d741158c4269674312005e622387c44b3fb632256fafeddb51"
+      url "https://github.com/schubydoo/clauster/releases/download/v1.7.1/clauster-1.7.1-macos-x86_64"
+      sha256 "c583cf519d163841bae3b2d2e9600109394931b8807041613ae22d9a4ea42f5e"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/schubydoo/clauster/releases/download/v1.7.0/clauster-1.7.0-linux-x86_64"
-      sha256 "fa6080bc4beb43b2b4abfc5ee4f4d1b765c4ac011d77007bb7b0bd0c9308b43b"
+      url "https://github.com/schubydoo/clauster/releases/download/v1.7.1/clauster-1.7.1-linux-x86_64"
+      sha256 "49e70d7d5fbd4ed06151b121712f8628c4cd9fffd828fb9647185c1c034d7887"
     end
     on_arm do
-      url "https://github.com/schubydoo/clauster/releases/download/v1.7.0/clauster-1.7.0-linux-arm64"
-      sha256 "28a154637c0a56f07a96c578722147dc361cbc906a445c581fdb6d2cf836fe35"
+      url "https://github.com/schubydoo/clauster/releases/download/v1.7.1/clauster-1.7.1-linux-arm64"
+      sha256 "ce17f0e7fc5acad6047cf0537574b07ff91e28293b58400f7f90165e6a7bcd73"
     end
   end
 
