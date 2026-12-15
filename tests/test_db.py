@@ -1359,6 +1359,9 @@ def test_project_rex_session_id_migration_adds_and_drops_the_column(tmp_path):
             command.upgrade(cfg, "e4a91c7d2b58")
             columns = {row[1] for row in conn.execute(text("PRAGMA table_info(projects)")).all()}
             assert "rex_session_id" in columns
+            # And the tab of each Rex-launched bridge, on its instance row.
+            inst_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(instances)")).all()}
+            assert {"rex_session_id", "rex_block_id"} <= inst_cols
             store = RexSessionStore(sessionmaker(bind=conn))
             assert store.get("alpha") is None
             store.set("alpha", "session:1")
@@ -1368,6 +1371,8 @@ def test_project_rex_session_id_migration_adds_and_drops_the_column(tmp_path):
             command.downgrade(cfg, "7b3d5e9a2c41")  # pinned by id, not "-1"
             columns = {row[1] for row in conn.execute(text("PRAGMA table_info(projects)")).all()}
             assert "rex_session_id" not in columns
+            inst_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(instances)")).all()}
+            assert not {"rex_session_id", "rex_block_id"} & inst_cols
             assert conn.execute(text("SELECT name FROM projects ORDER BY 1")).all() == [
                 ("alpha",),
                 ("beta",),
