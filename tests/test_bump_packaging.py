@@ -192,6 +192,20 @@ def test_fail_closed_when_flake_arch_missing_from_sums(tmp_path):
     assert (tmp_path / "flake.nix").read_text() == before
 
 
+def test_fail_closed_when_formula_url_matches_no_asset(tmp_path):
+    # Renovate's homebrew manager once rewrote the macOS arm64 block to the source
+    # tarball of the target version (PR 2104). No arch regex matches that URL and it
+    # has no `clauster-<x.y.z>-` token, so the block used to survive the bump silently.
+    formula = FORMULA.replace(
+        "v0.10.0/clauster-0.10.0-macos-arm64", "v0.11.0/clauster-0.11.0.tar.gz"
+    )
+    _seed(tmp_path, formula=formula)
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "clauster-0.11.0.tar.gz" in result.stderr
+    assert (tmp_path / "Formula" / "clauster.rb").read_text() == formula
+
+
 def test_rejects_malformed_version(tmp_path):
     _seed(tmp_path)
     result = _run(tmp_path, version="0.11")

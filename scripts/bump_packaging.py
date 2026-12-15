@@ -77,10 +77,17 @@ def bump_scoop(text: str, version: str, repo: str, sums: dict[str, str]) -> str:
 
 
 def bump_formula(text: str, version: str, repo: str, sums: dict[str, str]) -> str:
-    """Rewrite the Homebrew formula's version and each present arch's URL + sha256."""
+    """Rewrite the Homebrew formula's version and each present arch's URL + sha256.
+
+    Each block is found by the arch suffix of its URL, so a URL in any other shape
+    (for example a source tarball) matches no arch and would keep its old sha256.
+    Fail closed if any ``url`` is not a target-version asset after the rewrite.
+    """
     text = re.sub(r'version "[^"]+"', f'version "{version}"', text, count=1)
+    expected: set[str] = set()
     for arch, digest in arch_assets(version, sums).items():
         url = asset_url(repo, version, f"clauster-{version}-{arch}")
+        expected.add(url)
         block = re.compile(
             r'(?P<head>url ")[^"]*-'
             + re.escape(arch)
@@ -90,6 +97,9 @@ def bump_formula(text: str, version: str, repo: str, sums: dict[str, str]) -> st
             lambda m, url=url, digest=digest: f"{m['head']}{url}{m['mid']}{digest}{m['tail']}",
             text,
         )
+    unmatched = sorted(set(re.findall(r'url "([^"]+)"', text)) - expected)
+    if unmatched:
+        raise ValueError(f"Formula: url(s) {unmatched} match no asset in SHA256SUMS")
     return text
 
 
