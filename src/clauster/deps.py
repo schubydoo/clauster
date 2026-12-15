@@ -526,7 +526,7 @@ _SHAWL_VERSION = "v1.9.0"
 # are the release's checksums.txt asset digests (refreshed by scripts/check_binary_dep_pins.py and
 # fail-closed at install, exactly like Shawl above). Same `# renovate:` customManager pattern.
 # renovate: datasource=github-releases depName=schubydoo/claustrum
-_CLAUSTRUM_VERSION = "v1.23.1"
+_CLAUSTRUM_VERSION = "v1.23.2"
 _CLAUSTRUM_VER_BARE = _CLAUSTRUM_VERSION.removeprefix("v")  # tag "v1.7.1" -> asset infix "1.7.1"
 
 # (platform_marker, GoReleaser OS token, arch_marker, archive ext, sha256 of the archive)
@@ -536,42 +536,42 @@ _CLAUSTRUM_VARIANTS: tuple[tuple[str, str, str, str, str], ...] = (
         "Linux",
         "x86_64",
         "tar.gz",
-        "659831f0b8fd9871227173d4b719bfb1c3bedfe3277cb8d76469b6ccd34431a2",
+        "bee9b9c2c1d0fc664ec22029ff245ddc263ced48f6aaa8af6267315863c67504",
     ),
     (
         "linux",
         "Linux",
         "arm64",
         "tar.gz",
-        "40fc448235254dc6f1961e57f35bf7e23457be702908b378b06c1b8aaa120dcf",
+        "75fb7a0334ff3fc8c80da5fad03690b137d586f255318f4661b5449c27ecdafd",
     ),
     (
         "darwin",
         "Darwin",
         "x86_64",
         "tar.gz",
-        "c1484ff7d06d4f4b3c1b276805fe02d550b31a4e68bf0ab45fbe6f1187e33285",
+        "6460252903efd68539c017fbf9920e688f24b45814aed4b63d1d5ad445763f9e",
     ),
     (
         "darwin",
         "Darwin",
         "arm64",
         "tar.gz",
-        "7facf4fd3a709cbbba187a8c37a8377b07da0d5473b5307f6c22be7f64d8606b",
+        "c0775a86c31d490430bcf480ba5f3f9d18aaf93a0ec6a1254ec4f9f220a026f9",
     ),
     (
         "win32",
         "Windows",
         "x86_64",
         "zip",
-        "b4696cdc0b8dafff1d9353262fca408b5c3433b84ccd37ddd01b3081d76796b3",
+        "a21946f320c994ac1a74ba3406b741a0f171c44c4b9366b2610581b1365537b1",
     ),
     (
         "win32",
         "Windows",
         "arm64",
         "zip",
-        "350738b6e843a3099c80932a29809aa60178c66f3f3933adf569a9a2ea9dfd98",
+        "d4f0aa996c2f8c80d15dbf9e7d997a02697d4f337db70bf300d74a1a74f94a03",
     ),
 )
 
