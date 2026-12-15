@@ -256,11 +256,12 @@ class ClaudeConfig(BaseModel):
         "terminal, so Clauster refuses the launch when a variable name in the bridge's "
         "environment looks like a credential (for example `ANTHROPIC_API_KEY`); every process "
         "of the same user can drive the tabs through the Rex socket; a variable that only the Rex "
-        "server's environment has also reaches the bridge. Clauster never starts a Rex server "
-        "(`REX_AUTOSTART=0`): start it yourself, and when Clauster runs as a system service, set "
-        "`REX_SERVER` or `XDG_RUNTIME_DIR` in `claude.env` so `rex` finds it. A Rex server "
-        "that stops takes its bridges down with it, so run `loginctl enable-linger` for that "
-        "user on Linux. Standard bridges are not affected.",
+        "server's environment has also reaches the bridge, such as `SSH_AUTH_SOCK`, which lets "
+        "the agent use the user's SSH agent (a native bridge does not get it). Clauster never "
+        "starts a Rex server (`REX_AUTOSTART=0`): start it yourself, and when Clauster runs as a "
+        "system service, set `REX_SERVER` or `XDG_RUNTIME_DIR` in `claude.env` so `rex` finds it. "
+        "A Rex server that stops takes its bridges down with it, so run `loginctl enable-linger` "
+        "for that user on Linux. Standard bridges are not affected.",
     )
     path_append: list[str] = Field(
         default_factory=list,

@@ -179,7 +179,9 @@ while Clauster still starts, stops and resumes it. Standard bridges are not affe
   top. Rex applies that environment on top of the Rex server's own environment, so a
   variable that only the Rex server has still reaches the bridge. For example, an
   `ANTHROPIC_API_KEY` in the Rex server's environment can change how the bridge bills,
-  and Clauster cannot see it. Clauster sends the parameters of each `rex` call on stdin,
+  and Clauster cannot see it. The bridge also gets the session variables of the Rex
+  server, such as `SSH_AUTH_SOCK`. So the agent can use the user's SSH agent, which a
+  native bridge cannot. Clauster sends the parameters of each `rex` call on stdin,
   never in an argv that other local users can read.
 - Clauster never starts a Rex server: each `rex` call runs with `REX_AUTOSTART=0`. Start
   the server yourself. `rex` finds the server from Clauster's environment. A Clauster that
