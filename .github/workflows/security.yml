@@ -137,7 +137,7 @@ jobs:
           permission-contents: read
           permission-security-events: write
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           # Route every CodeQL API call (bundle lookup, feature flags, analysis key,
@@ -148,9 +148,9 @@ jobs:
           # 403/404 to `core.warning`).
           token: ${{ steps.sarif-token.outputs.token || github.token }}
       - name: Autobuild
-        uses: github/codeql-action/autobuild@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           # `upload: never` + `output`: write the SARIF to disk instead of uploading via
           # the action (GITHUB_TOKEN-only; codeql-action#2719). The step below posts it
