@@ -161,8 +161,13 @@ jobs:
             [ -f "$f" ] && git add "$f"
           done
           git commit -m "chore(packaging): bump manifests to ${VERSION}"
-          git push --force-with-lease \
-            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${branch}"
+          # Lease against the branch's live tip (empty = must not exist yet). A bare
+          # --force-with-lease has no tracking ref for this branch, so it rejects every
+          # re-run onto an existing branch as "stale info".
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          current="$(git ls-remote "$remote" "refs/heads/${branch}" | cut -f1)"
+          git push --force-with-lease="refs/heads/${branch}:${current}" \
+            "$remote" "HEAD:refs/heads/${branch}"
 
           # Open the PR only if one isn't already open for this branch (re-run safe).
           existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$branch" --json number --jq 'length')"
