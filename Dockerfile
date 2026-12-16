@@ -21,7 +21,7 @@
 # repology repo — this is one reason a minor base bump stays a manual, reviewed PR.
 
 # ----- builder: resolve the locked deps into a self-contained venv -----------
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS builder
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS builder
 
 # renovate: datasource=repology depName=alpine_3_25/uv versioning=loose
 ARG UV_VERSION=0.13.10-r0
@@ -47,7 +47,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --python python3
 
 # ----- runtime ---------------------------------------------------------------
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 
 # openssl - for CVE mitigation
 # zlib - for CVE mitigation (CVE-2026-85091). apk keeps an installed package that
