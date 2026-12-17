@@ -73,7 +73,7 @@ ARG SHADOW_VERSION=4.20.4-r1
 # renovate: datasource=repology depName=alpine_3_25/su-exec versioning=loose
 ARG SU_EXEC_VERSION=0.3
 # renovate: datasource=repology depName=alpine_3_25/busybox versioning=loose
-ARG BUSYBOX_VERSION=1.38.0-r9
+ARG BUSYBOX_VERSION=1.38.0-r10
 RUN apk add --no-cache \
         openssl=">=${OPENSSL_VERSION}" \
         zlib=">=${ZLIB_VERSION}" \
