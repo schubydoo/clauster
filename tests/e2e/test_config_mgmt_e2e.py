@@ -3807,11 +3807,13 @@ def test_config_mgmt_settings_save_reveals_saved(
 
 
 # Records the `behavior` of every scrollIntoView call, then scrolls as asked.
+# agent-browser (0.45 and later) scrolls each click target into view with behavior
+# "instant" before it clicks. The page never asks for "instant", so skip those calls.
 _RECORD_SCROLL_BEHAVIOR = """(() => {
   window.__scrolls508 = [];
   const real = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = function (opts) {
-    window.__scrolls508.push(opts && opts.behavior);
+    if (!(opts && opts.behavior === "instant")) window.__scrolls508.push(opts && opts.behavior);
     return real.apply(this, arguments);
   };
   return true;
