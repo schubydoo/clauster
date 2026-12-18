@@ -26,14 +26,23 @@
 # ----- builder: resolve the locked deps into a self-contained venv -----------
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS builder
 
-# renovate: datasource=repology depName=alpine_3_25/uv versioning=loose
-ARG UV_VERSION=0.13.10-r0
+# uv has one floor per arch (see "Per-arch pins" in the runtime stage).
+ARG TARGETARCH
+# renovate: datasource=apk depName=uv arch=x86_64
+ARG UV_VERSION_AMD64=0.13.17-r0
+# renovate: datasource=apk depName=uv arch=aarch64
+ARG UV_VERSION_ARM64=0.13.10-r0
 # renovate: datasource=repology depName=alpine_3_25/python3 versioning=loose
 ARG PYTHON3_VERSION=3.14.11-r0
 # System python3 is the interpreter uv builds the venv against; it must exist at
 # the same path in runtime (the copied venv points back at /usr/bin/python3). All
 # native deps ship musllinux wheels, so uv installs binaries — no compiler needed.
-RUN apk add --no-cache --upgrade uv=">=${UV_VERSION}" python3=">=${PYTHON3_VERSION}"
+RUN case "${TARGETARCH}" in \
+        amd64) UV_VERSION="${UV_VERSION_AMD64}" ;; \
+        arm64) UV_VERSION="${UV_VERSION_ARM64}" ;; \
+        *) echo "no uv pin for TARGETARCH '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac \
+    && apk add --no-cache --upgrade uv=">=${UV_VERSION}" python3=">=${PYTHON3_VERSION}"
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -62,16 +71,22 @@ FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c
 # busybox, busybox-binsh, ssl_client - for CVE mitigation (CVE-2026-140044). All three come
 #   from the busybox source package at one version. The fix landed in 1.37.0-r32 on
 #   Alpine 3.24, and alpine:3.25.0 ships 1.38.0-r9.
-# Each floor below must be a version that BOTH amd64 and arm64 publish. Alpine
-#   builds each arch on its own, and aarch64 can lag x86_64 by days: in December
-#   2026 x86_64 had busybox 1.38.0-r13 while aarch64 still had r9, so a floor
-#   above r9 (first r10, then r13) broke the multi-arch nightly and release
-#   builds. Renovate reads versions from Repology, which does not show that
-#   per-arch lag. The `docker arm64 build` job in ci.yml builds this stage on
-#   arm64, so a floor that arm64 cannot meet fails its PR instead of the nightly.
+# Per-arch pins: busybox, shadow and uv (builder stage) have one floor per arch.
+#   Alpine builds each arch on its own, and aarch64 can lag x86_64 by days: in
+#   December 2026 x86_64 had busybox 1.38.0-r13 while aarch64 still had r9, so one
+#   shared floor above r9 broke the multi-arch nightly and release builds. A
+#   `datasource=apk ... arch=` annotation makes Renovate read that arch's own
+#   APKINDEX (the regex is in the renovate-config preset), so each floor moves
+#   only to a version its arch publishes. Keep the annotation format exact: the
+#   tokens in that order, Alpine arch names (x86_64, aarch64, not amd64/arm64), and
+#   the ARG on the next line with an unquoted value. The `case` on TARGETARCH
+#   picks the pin and fails the build for any other arch.
+# The other packages are the same on both arches and keep one Repology pin, so
+#   that floor must exist on both. The `docker arm64 build` job in ci.yml builds
+#   this stage on arm64, so a floor that arm64 cannot meet fails its PR.
 # `--upgrade` makes apk install the newest version each arch has, not only the
 #   floor. Without it, apk keeps a base-image package that already meets the
-#   floor (busybox r9 here), and amd64 would miss later CVE fixes. Alpine's
+#   floor, and an image could miss later CVE fixes. Alpine's
 #   busybox secfixes list CVE-2026-38753 (r10), CVE-2025-60876 (r11),
 #   CVE-2026-124747 (r12) and CVE-2026-38755 (r13), and shadow 4.20.5-r0 fixes
 #   CVE-2026-150246.
@@ -83,13 +98,23 @@ ARG ZLIB_VERSION=1.4-r0
 ARG PYTHON3_VERSION=3.14.11-r0
 # renovate: datasource=repology depName=alpine_3_25/git versioning=loose
 ARG GIT_VERSION=2.56.1-r0
-# renovate: datasource=repology depName=alpine_3_25/shadow versioning=loose
-ARG SHADOW_VERSION=4.20.4-r1
 # renovate: datasource=repology depName=alpine_3_25/su-exec versioning=loose
 ARG SU_EXEC_VERSION=0.3
-# renovate: datasource=repology depName=alpine_3_25/busybox versioning=loose
-ARG BUSYBOX_VERSION=1.38.0-r9
-RUN apk add --no-cache --upgrade \
+ARG TARGETARCH
+# renovate: datasource=apk depName=shadow arch=x86_64
+ARG SHADOW_VERSION_AMD64=4.20.5-r0
+# renovate: datasource=apk depName=shadow arch=aarch64
+ARG SHADOW_VERSION_ARM64=4.20.4-r1
+# renovate: datasource=apk depName=busybox arch=x86_64
+ARG BUSYBOX_VERSION_AMD64=1.38.0-r13
+# renovate: datasource=apk depName=busybox arch=aarch64
+ARG BUSYBOX_VERSION_ARM64=1.38.0-r9
+RUN case "${TARGETARCH}" in \
+        amd64) SHADOW_VERSION="${SHADOW_VERSION_AMD64}"; BUSYBOX_VERSION="${BUSYBOX_VERSION_AMD64}" ;; \
+        arm64) SHADOW_VERSION="${SHADOW_VERSION_ARM64}"; BUSYBOX_VERSION="${BUSYBOX_VERSION_ARM64}" ;; \
+        *) echo "no shadow/busybox pin for TARGETARCH '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac \
+    && apk add --no-cache --upgrade \
         openssl=">=${OPENSSL_VERSION}" \
         zlib=">=${ZLIB_VERSION}" \
         python3=">=${PYTHON3_VERSION}" \
