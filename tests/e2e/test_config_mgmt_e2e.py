@@ -3074,7 +3074,10 @@ def test_config_mgmt_plugins_marketplace_lists_what_it_offers(
     browser.click('[data-test="cm-plugin-disable-hello@market"]')
     _wait_for_plugin_calls(server, "disable", 1)
     browser.expect_text('[data-test="cm-plugin-confirm-spent"]', "Type", timeout_ms=_SAVE_TIMEOUT)
-    assert len(_plugin_calls(server, "list")) == 2 + available_reads  # + the plugin list
+    # The Disable reads the plugin list again. That read can land after the confirm
+    # text changes, so wait for it, then check that no marketplace list was read too.
+    _wait_for_plugin_calls(server, "list", 2 + available_reads)
+    assert len(_plugin_calls(server, "list")) == 2 + available_reads
     # Install from the list: the scope confirm typed again, no id retype.
     install = '[data-test="cm-offered-install-newbie@market"]'
     browser.expect_disabled(install)
