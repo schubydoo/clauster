@@ -3074,7 +3074,10 @@ def test_config_mgmt_plugins_marketplace_lists_what_it_offers(
     browser.click('[data-test="cm-plugin-disable-hello@market"]')
     _wait_for_plugin_calls(server, "disable", 1)
     browser.expect_text('[data-test="cm-plugin-confirm-spent"]', "Type", timeout_ms=_SAVE_TIMEOUT)
-    assert len(_plugin_calls(server, "list")) == 2 + available_reads  # + the plugin list
+    # The Disable reads the plugin list again. That read can land after the confirm
+    # text changes, so wait for it, then check that no marketplace list was read too.
+    _wait_for_plugin_calls(server, "list", 2 + available_reads)
+    assert len(_plugin_calls(server, "list")) == 2 + available_reads
     # Install from the list: the scope confirm typed again, no id retype.
     install = '[data-test="cm-offered-install-newbie@market"]'
     browser.expect_disabled(install)
@@ -3807,11 +3810,13 @@ def test_config_mgmt_settings_save_reveals_saved(
 
 
 # Records the `behavior` of every scrollIntoView call, then scrolls as asked.
+# agent-browser (0.45 and later) scrolls each click target into view with behavior
+# "instant" before it clicks. The page never asks for "instant", so skip those calls.
 _RECORD_SCROLL_BEHAVIOR = """(() => {
   window.__scrolls508 = [];
   const real = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = function (opts) {
-    window.__scrolls508.push(opts && opts.behavior);
+    if (!(opts && opts.behavior === "instant")) window.__scrolls508.push(opts && opts.behavior);
     return real.apply(this, arguments);
   };
   return true;
