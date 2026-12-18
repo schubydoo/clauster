@@ -24,7 +24,7 @@
 FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS builder
 
 # renovate: datasource=repology depName=alpine_3_25/uv versioning=loose
-ARG UV_VERSION=0.13.10-r0
+ARG UV_VERSION=0.13.17-r0
 # renovate: datasource=repology depName=alpine_3_25/python3 versioning=loose
 ARG PYTHON3_VERSION=3.14.11-r0
 # System python3 is the interpreter uv builds the venv against; it must exist at
