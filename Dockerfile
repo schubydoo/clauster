@@ -69,11 +69,11 @@ ARG PYTHON3_VERSION=3.14.11-r0
 # renovate: datasource=repology depName=alpine_3_25/git versioning=loose
 ARG GIT_VERSION=2.56.1-r0
 # renovate: datasource=repology depName=alpine_3_25/shadow versioning=loose
-ARG SHADOW_VERSION=4.20.4-r1
+ARG SHADOW_VERSION=4.20.5-r0
 # renovate: datasource=repology depName=alpine_3_25/su-exec versioning=loose
 ARG SU_EXEC_VERSION=0.3
 # renovate: datasource=repology depName=alpine_3_25/busybox versioning=loose
-ARG BUSYBOX_VERSION=1.38.0-r10
+ARG BUSYBOX_VERSION=1.38.0-r13
 RUN apk add --no-cache \
         openssl=">=${OPENSSL_VERSION}" \
         zlib=">=${ZLIB_VERSION}" \
