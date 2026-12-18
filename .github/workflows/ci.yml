@@ -457,6 +457,33 @@ jobs:
           # before its inline `docker rm`, leaving it bound to port 7621.
           docker rm -f clauster-smoke || true
 
+  # The nightly and release images are multi-arch (amd64 + arm64), but the smoke
+  # test above builds amd64 only. Alpine builds each arch on its own and aarch64
+  # can lag x86_64 by days, so a Dockerfile `apk` floor that only amd64 can meet
+  # passed every PR check and then broke the nightly (December 2026, busybox
+  # floors above 1.38.0-r9). This job builds the image natively on arm64, so such a floor fails
+  # its own PR. No push and no cache: the point is a fresh `apk add` against
+  # today's aarch64 index.
+  docker-arm64:
+    name: docker arm64 build
+    needs: setup
+    if: needs.setup.outputs.code == 'true' && github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image (arm64, not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          push: false
+          no-cache: true
+
   # --------------------------------------------------------------------
   # musl portability canary. The `tests` matrix is all glibc/native; the
   # published Docker image runs on Alpine/musl, so run the unit suite once on
@@ -520,6 +547,7 @@ jobs:
       - tests
       - build
       - docker
+      - docker-arm64
       - musl-tests
     runs-on: ubuntu-latest
     timeout-minutes: 2
