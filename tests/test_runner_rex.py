@@ -751,7 +751,7 @@ def test_rex_calls_find_the_server_through_claude_env(
     assert client._env["REX_AUTOSTART"] == "0"
 
 
-def _forget_the_pids(runner, inst) -> None:
+async def _forget_the_pids(runner, inst) -> None:
     """Make the row and the sidecar look as they did before the bridge pid was known."""
     (sidecar,) = [
         p
@@ -765,6 +765,15 @@ def _forget_the_pids(runner, inst) -> None:
     sidecar.write_text(json.dumps(facts), encoding="utf-8")
     inst.bridge_pid = inst.bridge_proc_start = inst.bridge_start_ticks = None
     inst.status = InstanceStatus.STARTING
+    await runner._registry._persist()
+    # A persist carries a row's saved pair forward when the card has none, so write the
+    # row as the spawn saved it, before the pid was known, straight to the store.
+    store = runner._persistence.state_store()
+    rows = store.load()
+    for key in ("bridge_pid", "bridge_proc_start", "bridge_start_ticks", "bridge_boot_id"):
+        rows[inst.instance_id][key] = None
+    store.save(rows)
+    assert store.load()[inst.instance_id].get("bridge_pid") is None
 
 
 async def test_a_restart_before_the_bridge_pid_adopts_the_live_bridge_with_its_tab(
@@ -775,13 +784,17 @@ async def test_a_restart_before_the_bridge_pid_adopts_the_live_bridge_with_its_t
     first = _rex_runner(runner_config, monkeypatch)
     inst = await first.spawn("alpha")
     assert inst.status is InstanceStatus.RUNNING, inst.error_detail
-    _forget_the_pids(first, inst)
-    await first._registry._persist()
+    await _forget_the_pids(first, inst)
     second = _rex_runner(runner_config, monkeypatch)
     await second.rediscover()
     found = second.get_instance_for_project("alpha")
+    # Rex named the tab's program, and it is this spawn's bridge: adopted under its own row.
     assert found is not None and found.bridge_pid == fake_rex.tabs[inst.rex_block_id].proc.pid
+    assert found.instance_id == inst.instance_id
+    assert found.status is InstanceStatus.STARTING
     assert (found.rex_session_id, found.rex_block_id) == (inst.rex_session_id, inst.rex_block_id)
+    # Recorded in the sidecar as the spawn would have, so the poll loop's tab read finds it.
+    assert _sidecar(inst)["bridge_pid"] == found.bridge_pid
     await second.stop(found.instance_id)
     assert inst.rex_block_id not in fake_rex.sessions[inst.rex_session_id]["blocks"]
 
@@ -798,8 +811,7 @@ async def test_a_dead_bridge_saved_before_its_pid_keeps_the_tab_on_the_card(
     tab = fake_rex.tabs[old_block]
     tab.proc.kill()
     tab.proc.wait(timeout=10)
-    _forget_the_pids(first, inst)
-    await first._registry._persist()
+    await _forget_the_pids(first, inst)
     second = _rex_runner(runner_config, monkeypatch)
     await second.rediscover()
     card = second.get_instance_for_project("alpha")
@@ -840,6 +852,90 @@ async def test_the_row_is_saved_with_its_tab_before_the_bridge_pid_lookup(
         await runner.stop(inst.instance_id)
 
 
+async def test_a_hard_kill_during_the_readiness_wait_reattaches_the_live_bridge(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    # Clauster dies in the readiness wait: its row names the tab but holds no pid (saved so
+    # on purpose), and the sidecar holds the bridge pid. The restart must find the bridge
+    # through the tab, not show a STOPPED card whose Resume or Forget closes a live tab.
+    import threading
+
+    waiting, release = threading.Event(), threading.Event()
+
+    def _hang(*_a, **_k):
+        waiting.set()
+        release.wait(30)
+        return rex_launcher.Readiness(state="starting")
+
+    monkeypatch.setattr(rex_launcher, "await_ready", _hang)
+    first = _rex_runner(runner_config, monkeypatch)
+    task = asyncio.ensure_future(first.spawn("alpha"))
+    try:
+        assert await asyncio.to_thread(waiting.wait, 30)
+        # A hard kill runs none of the spawn's own cleanup: its cancel must not close the
+        # tab here. The cancel only lets go of the locks that a dead process would release.
+        monkeypatch.setattr(first._spawner._launch, "close_rex_tab", lambda *_a: None)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    (block,) = fake_rex.tabs
+    assert fake_rex.tabs[block].proc.poll() is None
+    rows = first._persistence.state_store().load()
+    (iid,) = [i for i, r in rows.items() if r.get("rex_block_id") == block]
+    assert rows[iid].get("bridge_pid") is None  # the shape a hard kill leaves
+    second = _rex_runner(runner_config, monkeypatch)
+    asked = fake_rex.methods().count("com.superlogical.terminal.process")
+    await second.rediscover()
+    # The pid the spawn wrote to the sidecar was judged by its own saved pair: Rex was not
+    # asked which program the tab runs.
+    assert fake_rex.methods().count("com.superlogical.terminal.process") == asked
+    found = second.get_instance_for_project("alpha")
+    assert found is not None, "the live bridge got no card"
+    try:
+        assert found.instance_id == iid
+        assert found.status is InstanceStatus.STARTING
+        assert found.bridge_pid == fake_rex.tabs[block].proc.pid
+        assert found.rex_block_id == block
+        for _ in range(100):
+            await second.poll_once()
+            if found.status is not InstanceStatus.STARTING:
+                break
+            await asyncio.sleep(0.1)
+        assert found.status is InstanceStatus.RUNNING
+        assert found.url is not None and "/code/session_" in found.url
+    finally:
+        await second.stop(found.instance_id)
+    assert block not in fake_rex.sessions[found.rex_session_id]["blocks"]
+
+
+async def test_a_rex_that_cannot_answer_at_a_restart_is_an_error_card_not_a_stopped_one(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    # Before the pid was known, only Rex can say what the tab runs. A Rex that does not
+    # answer is said plainly on the card, and the tab is left alone.
+    first = _rex_runner(runner_config, monkeypatch)
+    inst = await first.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    await _forget_the_pids(first, inst)
+    fake_rex.down = True
+    second = _rex_runner(runner_config, monkeypatch)
+    await second.rediscover()
+    card = second.get_instance_for_project("alpha")
+    assert card is not None and card.instance_id == inst.instance_id
+    assert card.status is InstanceStatus.ERROR
+    assert "could not ask Rex" in (card.error_detail or "")
+    assert card.bridge_pid is None
+    assert (card.rex_session_id, card.rex_block_id) == (inst.rex_session_id, inst.rex_block_id)
+    assert inst.rex_block_id in fake_rex.sessions[inst.rex_session_id]["blocks"]
+    assert fake_rex.tabs[inst.rex_block_id].proc.poll() is None
+    # The poll loop leaves the card as it is: nothing there reads it as gone either.
+    await second.poll_once()
+    assert card.status is InstanceStatus.ERROR
+    assert fake_rex.tabs[inst.rex_block_id].proc.poll() is None
+
+
 async def test_the_poll_loop_tab_read_waits_out_a_url_split_across_two_reads(
     runner_config, monkeypatch, fake_rex
 ) -> None:
@@ -873,3 +969,76 @@ async def test_the_poll_loop_tab_read_waits_out_a_url_split_across_two_reads(
         assert side["connect_url"] == f"https://claude.ai/code/{full}"
     finally:
         await second.stop(found.instance_id)
+
+
+async def test_a_rex_row_saved_before_its_pid_is_stopped_when_its_tab_is_provably_gone(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    first = _rex_runner(runner_config, monkeypatch)
+    inst = await first.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    await _forget_the_pids(first, inst)
+    # A person closed the tab while Clauster was down: Rex no longer knows the block.
+    fake_rex.close(inst.rex_session_id, inst.rex_block_id)
+
+    def _gone(self, *_a, **_k):
+        raise RexError("rex api call com.superlogical.terminal.process failed: no such block")
+
+    monkeypatch.setattr(RexClient, "bridge_pid", _gone)
+    second = _rex_runner(runner_config, monkeypatch)
+    await second.rediscover()
+    card = second.get_instance_for_project("alpha")
+    assert card is not None and card.status is InstanceStatus.STOPPED
+
+
+async def test_a_rex_row_saved_before_its_pid_needs_its_sidecar_and_a_rex_to_ask(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    first = _rex_runner(runner_config, monkeypatch)
+    inst = await first.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    await _forget_the_pids(first, inst)
+    second = _rex_runner(runner_config, monkeypatch)
+
+    def _no_rex():
+        raise RexError("the rex command was not found")
+
+    monkeypatch.setattr(second._rediscovery, "_rex_client", _no_rex)
+    await second.rediscover()
+    card = second.get_instance_for_project("alpha")
+    assert card is not None and card.status is InstanceStatus.ERROR
+    assert "the rex command was not found" in (card.error_detail or "")
+    # With no sidecar that names the tab (the spawn writes it before the row, so only a
+    # pruned log set has none) there is no debug log to prove a pid against, and no
+    # question for Rex: the row keeps the STOPPED card it had before.
+    SessionRunner._sidecar_path_for(Path(inst.bridge_debug_log_path)).unlink()
+    third = _rex_runner(runner_config, monkeypatch)
+    monkeypatch.setattr(third._rediscovery, "_rex_client", _no_rex)
+    await third.rediscover()
+    card = third.get_instance_for_project("alpha")
+    assert card is not None and card.status is InstanceStatus.STOPPED
+
+
+async def test_only_a_startup_that_saves_asks_rex_about_a_row_saved_before_its_pid(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    first = _rex_runner(runner_config, monkeypatch)
+    inst = await first.spawn("alpha")
+    assert inst.status is InstanceStatus.RUNNING, inst.error_detail
+    await _forget_the_pids(first, inst)
+    pid = fake_rex.tabs[inst.rex_block_id].proc.pid
+    # The poll-time adoption of rows another process saved never asks Rex: this row's
+    # missing pid keeps it out on purpose.
+    second = _rex_runner(runner_config, monkeypatch)
+    asked = len(fake_rex.calls)
+    await second._reattach_rows_with_pids(
+        second._discovered(), live_only=True, write_sidecars=False
+    )
+    assert len(fake_rex.calls) == asked
+    assert inst.instance_id not in second._registry._instances
+    # A headless run (`clauster status`) finds the bridge, but leaves the sidecar to the
+    # service, which may still be writing it for its own spawn.
+    await second.rediscover(persist=False)
+    found = second._registry._instances[inst.instance_id]
+    assert found.bridge_pid == pid
+    assert "bridge_pid" not in _sidecar(inst)

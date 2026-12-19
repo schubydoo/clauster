@@ -43,6 +43,7 @@ from . import (
     record_facade,
     redact,
     rediscovery,
+    rex_launcher,
     runner_state,
     session_ends,
     spawn_coordinator,
@@ -513,6 +514,7 @@ class SessionRunner:
             discovered=self._discovered,
             log_set_key=self._log_set_key,
             get_instance_for_project=self.get_instance_for_project,
+            rex_client=lambda: self._launch.rex_client(timeout=rex_launcher.PROBE_TIMEOUT),
         )
         # Notify / webhook / session-event surface (#1157): owns the fire-and-forget
         # lifecycle sinks — the run-history append, the outbound webhook, and the outbound
@@ -3340,10 +3342,11 @@ class SessionRunner:
         *,
         live_only: bool = False,
         liveness: dict[str, bool] | None = None,
+        write_sidecars: bool,
     ) -> tuple[set[str], set[str]]:
         """Reattach persisted rows carrying their own pids (delegates to :class:`Rediscovery`)."""
         return await self._rediscovery._reattach_rows_with_pids(
-            discovered, live_only=live_only, liveness=liveness
+            discovered, live_only=live_only, liveness=liveness, write_sidecars=write_sidecars
         )
 
     def _connect_facts_for(

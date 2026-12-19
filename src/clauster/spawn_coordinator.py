@@ -1603,11 +1603,6 @@ class SpawnCoordinator:
         """Find the bridge in its new Rex tab and wait for it to be ready (TASK-636)."""
         session_id = instance.rex_session_id or ""
         block_id = instance.rex_block_id or ""
-        # Saved at once, so a Clauster restart from here on still knows the tab: a Resume or
-        # a forget of the card then closes it. Saved without the bridge's pids on purpose,
-        # until the readiness wait ends: a row with live pids could be adopted by another
-        # Clauster process while this spawn still owns it (as for a keeper launch).
-        await self._registry._persist()
         boot_id = await asyncio.to_thread(procutil.proc_boot_id)
         base: dict[str, object] = {
             "launcher": "rex",
@@ -1617,7 +1612,14 @@ class SpawnCoordinator:
             "boot_id": boot_id,
             "worktree_name": self._pty_worktree_name(instance),
         }
+        # The sidecar first: a restart finds the bridge of a row with these tab ids and no
+        # pid through it, so a row must never name a tab that no sidecar names.
         await asyncio.to_thread(pty_keeper._write_sidecar, sidecar, base)
+        # Saved at once, so a Clauster restart from here on still knows the tab: a Resume or
+        # a forget of the card then closes it. Saved without the bridge's pids on purpose,
+        # until the readiness wait ends: a row with live pids could be adopted by another
+        # Clauster process while this spawn still owns it (as for a keeper launch).
+        await self._registry._persist()
         try:
             pid = await asyncio.to_thread(client.bridge_pid, session_id, block_id, debug_path)
         except rex_launcher.RexError as exc:

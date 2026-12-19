@@ -202,6 +202,12 @@ while Clauster still starts, stops and resumes it. Standard bridges are not affe
   that shuts down cleanly while its spawn request still waits for the bridge cancels
   that spawn, and the cancelled spawn closes its tab. So no bridge runs that no row
   tracks, and the card reads `STOPPED`.
+- A Clauster that is killed while the bridge starts can leave a row with no bridge pid.
+  The restart then finds the bridge through its tab: the pid that the spawn wrote beside
+  the bridge log, or else the program that Rex says runs in the tab, which counts only
+  when it is this spawn's bridge. If Rex does not answer then, the card reads `ERROR`
+  with the reason, and the tab stays open. Look at the tab in the Rex app first, because
+  Resume and Forget both close it.
 - A Rex server that comes back with none of its saved sessions (its state lost, or a
   different runtime directory) looks the same as a session that a person closed, so a
   bridge that died with that server reads `STOPPED`, not `CRASHED`.
