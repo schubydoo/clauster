@@ -231,3 +231,16 @@ Deliver what was asked. If you believe the request is mistaken or a better appro
 exists, say so rather than silently widening scope. Stop short of irreversible or
 destructive actions — and never commit to `main`, publish a release, or push to a
 remote environment without explicit instruction.
+
+<!-- Backlog.md writes the block below as HTML. Do not change it, because Backlog.md rewrites it. -->
+<!-- markdownlint-disable MD033 -->
+<!-- BACKLOG.MD GUIDELINES START -->
+<!-- backlog.md-instructions-version: 2.0.0 -->
+<h2>Backlog.md</h2>
+<p>This project uses Backlog.md for tasks (plans, acceptance criteria, Q&amp;A), drafts, milestones, docs and project decisions.</p>
+<ul>
+<li><code>backlog agent-instructions</code> — Start here for Backlog work.</li>
+<li><code>backlog &lt;command&gt; --help</code> — Commands and options (record changes via CLI only).</li>
+</ul>
+<!-- BACKLOG.MD GUIDELINES END -->
+<!-- markdownlint-enable MD033 -->
