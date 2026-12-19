@@ -141,17 +141,25 @@ def _check_boot(binary: Path) -> None:
         # ~/.claude.json on the runner.
         home = tmp / "home"
         home.mkdir()
-        proc = subprocess.Popen(
-            [str(binary), "run", "-c", str(cfg)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)},
-            start_new_session=(os.name != "nt"),
-        )
+        # A log file, not a pipe: nothing reads a pipe while the boot waits, and a full pipe
+        # blocks the server's next write. A Windows pipe holds only about 4 KB, so a server
+        # that logs more than that at startup froze before it served /healthz.
+        log_path = tmp / "server.log"
+        with log_path.open("wb") as log:
+            proc = subprocess.Popen(
+                [str(binary), "run", "-c", str(cfg)],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)},
+                start_new_session=(os.name != "nt"),
+            )
         try:
             _wait_healthy(port, proc)
             print(f"healthz OK on :{port}")
+        except BaseException:
+            print(f"--- server log ({log_path.name}, last 4000 chars) ---")
+            print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:])
+            raise
         finally:
             _stop_server(proc)
 
