@@ -158,6 +158,81 @@ The mode is recorded on a bridge's instance **at launch** — `claude.launch_mod
 seeds new bridges only and never re-modes a running or stopped one. Stop and
 resume always honour the recorded mode.
 
+#### Running the bridge in a Rex tab (`claude.pty_launcher: rex`)
+
+`claude.pty_launcher` chooses what holds the terminal of a new Interactive Session
+bridge. The default, `native`, is the PTY keeper above. With `rex`, Clauster runs the
+same `claude --remote-control` argv in a tab of [Rex](https://superlogical.com), a
+terminal multiplexer, so you can watch the bridge and type into it from the Rex app
+while Clauster still starts, stops and resumes it. Standard bridges are not affected.
+`rex_launcher.py` holds the Rex side.
+
+- Each project gets one Rex session, labeled `clauster:<project>`. Clauster stores its
+  id and looks the session up by that id first, then by the label, and creates it only
+  when neither finds one. Each bridge gets its own tab, labeled with the bridge's name.
+- Clauster resolves `rex` on the PATH of the bridge (`claude.path_append` applies) and
+  calls it with a list argv. The trust and remote-control gates run first, as for any
+  spawn. The bridge starts with no shell, so claude writes no resume record and Rex never
+  restarts the bridge on its own. Clauster alone restarts bridges.
+- The bridge gets the same environment as a keeper bridge: Clauster's own, with its
+  secrets removed and `claude.path_append`, `claude.node_from_nvm` and `claude.env` on
+  top. Rex applies that environment on top of the Rex server's own environment, so a
+  variable that only the Rex server has still reaches the bridge. For example, an
+  `ANTHROPIC_API_KEY` in the Rex server's environment can change how the bridge bills,
+  and Clauster cannot see it. The bridge also gets the session variables of the Rex
+  server, such as `SSH_AUTH_SOCK`. So the agent can use the user's SSH agent, which a
+  native bridge cannot. Clauster sends the parameters of each `rex` call on stdin,
+  never in an argv that other local users can read.
+- Clauster never starts a Rex server: each `rex` call runs with `REX_AUTOSTART=0`. Start
+  the server yourself. `rex` finds the server from Clauster's environment. A Clauster that
+  runs as a system service often has no `XDG_RUNTIME_DIR` of its own, so set
+  `REX_SERVER` (the server's socket) or `XDG_RUNTIME_DIR` in `claude.env`. Without them,
+  the launch fails with an `ERROR` row that says the Rex server is not reachable.
+- Clauster reads the connect URL from the tab's screen, and the row reaches the same
+  ready state as a keeper bridge. The login screen and the Settings Error screen are an
+  `ERROR`, as with the keeper.
+- Stop sends the usual double SIGINT, and Clauster then closes the tab.
+- A tab that a person closes ends the bridge, and the row reads `STOPPED`, not an
+  error. The same holds when Rex closes the whole `clauster:<project>` session with its
+  last tab. A bridge that dies with its tab still open, or with the Rex server, reads
+  `CRASHED`. Resume closes the old tab and opens a new tab with `--continue`. Forget also
+  closes the old tab.
+- After a Clauster restart, a bridge that still runs in its tab is reattached, not
+  started twice. This also holds for a bridge that was still starting. But a Clauster
+  that shuts down cleanly while its spawn request still waits for the bridge cancels
+  that spawn, and the cancelled spawn closes its tab. So no bridge runs that no row
+  tracks, and the card reads `STOPPED`.
+- A Clauster that is killed while the bridge starts can leave a row with no bridge pid.
+  The restart then finds the bridge through its tab: the pid that the spawn wrote beside
+  the bridge log, or else the program that Rex says runs in the tab, which counts only
+  when it is this spawn's bridge. If Rex does not answer then, the card reads `ERROR`
+  with the reason, and the tab stays open. Look at the tab in the Rex app first, because
+  Resume and Forget both close it.
+- A Rex server that comes back with none of its saved sessions (its state lost, or a
+  different runtime directory) looks the same as a session that a person closed, so a
+  bridge that died with that server reads `STOPPED`, not `CRASHED`.
+- A missing `rex` or a Rex server that does not answer gives an `ERROR` row that names
+  the reason. Clauster never falls back to the keeper. Windows is not supported: there
+  the row is an `ERROR` too.
+
+!!! warning "Rex keeps what the keeper does not"
+    Read these before you turn the Rex launcher on.
+
+    - Rex keeps the full scrollback of each tab on its server, **unredacted**. What
+      Clauster streams to the dashboard is redacted, but the Rex copy is not.
+    - Rex saves the environment of each terminal on its server. So Clauster refuses the
+      launch, with an `ERROR` row that names the variable (never its value), when a
+      variable name in the bridge's environment looks like a credential, for example
+      `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or `GH_TOKEN`. The test reads names
+      only: a credential under an ordinary name is not caught. Remove such a variable
+      from the Clauster service environment and from `claude.env`, or keep `native`.
+    - Rex trusts every process of the same user on its socket. Any such process can read
+      a bridge's tab and type into it.
+    - A Rex server that stops takes its bridges down with it. On Linux, systemd stops a
+      user's processes when the user's last login session ends, unless lingering is on.
+      Run `loginctl enable-linger <user>` for the user that runs the Rex server, so the
+      server, and with it every bridge, survives a logout.
+
 !!! note "pty readiness"
     Newer `claude` flag-form builds stopped printing the
     `claude.ai/code/session_…` connect URL, so pty readiness/ownership is gated

@@ -43,6 +43,7 @@ from . import (
     record_facade,
     redact,
     rediscovery,
+    rex_launcher,
     runner_state,
     session_ends,
     spawn_coordinator,
@@ -513,6 +514,7 @@ class SessionRunner:
             discovered=self._discovered,
             log_set_key=self._log_set_key,
             get_instance_for_project=self.get_instance_for_project,
+            rex_client=lambda: self._launch.rex_client(timeout=rex_launcher.PROBE_TIMEOUT),
         )
         # Notify / webhook / session-event surface (#1157): owns the fire-and-forget
         # lifecycle sinks — the run-history append, the outbound webhook, and the outbound
@@ -580,6 +582,10 @@ class SessionRunner:
             rediscover=lambda: self.rediscover(),
             prune_stale_pointers=lambda: self._prune_stale_pointers(),
             retire_ended_starters=lambda: self._retire_ended_starters(),
+            rex_tab_closed=lambda inst: self._launch.rex_tab_closed(
+                inst.rex_session_id or "", inst.rex_block_id or ""
+            ),
+            rex_refresh=lambda inst: self._spawner.refresh_rex_sidecar(inst),
         )
         # Spawn / resume path (#1157): the security-critical collaborator that owns the fail-closed
         # gate sequence, both bridge launches (standard + pty), the readiness waits, and the
@@ -637,6 +643,7 @@ class SessionRunner:
             crash_note=lambda inst, pid: self._poll_loop.crash_note(inst, pid),
             announce_crash=lambda inst, note: self._poll_loop.announce_crash(inst, note),
             reports_crashes=lambda: self._poll_loop.reports_crashes,
+            rex_sessions=self._persistence.rex_session_store(),
         )
 
     # ----- read API -------------------------------------------------------
@@ -2861,6 +2868,7 @@ class SessionRunner:
                         keeper_proc_start=keeper_proc_start,
                         keeper_start_ticks=keeper_start_ticks,
                     )
+                await self._close_rex_tab(instance)
                 instance.status = InstanceStatus.STOPPED
                 await asyncio.to_thread(self._unlock_pty_worktree, instance)  # #1089
                 await self._release_launch(instance_id, keeper_pid)  # resume re-adds it
@@ -2916,11 +2924,25 @@ class SessionRunner:
                     keeper_proc_start=keeper_proc_start,
                     keeper_start_ticks=keeper_start_ticks,
                 )
+            await self._close_rex_tab(instance)
             instance.status = InstanceStatus.STOPPED
             await asyncio.to_thread(self._unlock_pty_worktree, instance)  # #1089
             await self._release_launch(instance_id, keeper_pid)  # resume re-adds it
             self._emit_lifecycle("stop", instance)
             return instance
+
+    async def _close_rex_tab(self, instance: RemoteControlInstance) -> None:
+        """Close a Rex-launched bridge's tab once its stop ended the bridge (TASK-636).
+
+        The tab stays open after its program exits (so a crash stays visible), so Clauster
+        closes it after its own stop. A no-op for a keeper-launched bridge. Best-effort: a
+        failure is logged by :meth:`BridgeLaunch.close_rex_tab` and never fails the stop.
+        """
+        if instance.rex_session_id is None or instance.rex_block_id is None:
+            return
+        await asyncio.to_thread(
+            self._launch.close_rex_tab, instance.rex_session_id, instance.rex_block_id
+        )
 
     async def _release_launch(self, instance_id: str, keeper_pid: int | None) -> None:
         """Drop the instance's ``Popen`` handle, reaping a frozen keeper's bootloader first.
@@ -3073,6 +3095,7 @@ class SessionRunner:
                     )
                 self._instances.pop(instance_id, None)
                 self._procs.pop(instance_id, None)
+                rex_tab = (instance.rex_session_id, instance.rex_block_id)
             else:
                 # Same fail-closed gate for a row that exists ONLY in _persisted. There is no
                 # status to consult, so the row's own pids are the whole check — and this is
@@ -3101,6 +3124,11 @@ class SessionRunner:
                     raise InstanceStillLive(
                         f"{instance_id!r} still has a live keeper — Stop it first"
                     )
+                rex_tab = (_row_str(row.get("rex_session_id")), _row_str(row.get("rex_block_id")))
+            if rex_tab[0] is not None and rex_tab[1] is not None:
+                # A forgotten Rex-launched bridge's tab still holds its unredacted scrollback
+                # (TASK-636). Best-effort: a failure is logged and never fails the forget.
+                await asyncio.to_thread(self._launch.close_rex_tab, rex_tab[0], rex_tab[1])
             # Rebuild as a NEW dict rather than .pop() in place: _persist aliases _persisted
             # and _last_saved to the same object, so mutating _persisted would also mutate the
             # dedup baseline and _persist would skip the write (leaving the row on disk).
@@ -3314,10 +3342,11 @@ class SessionRunner:
         *,
         live_only: bool = False,
         liveness: dict[str, bool] | None = None,
+        write_sidecars: bool,
     ) -> tuple[set[str], set[str]]:
         """Reattach persisted rows carrying their own pids (delegates to :class:`Rediscovery`)."""
         return await self._rediscovery._reattach_rows_with_pids(
-            discovered, live_only=live_only, liveness=liveness
+            discovered, live_only=live_only, liveness=liveness, write_sidecars=write_sidecars
         )
 
     def _connect_facts_for(

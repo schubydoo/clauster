@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Fake `rex` command-line tool for the Rex launcher tests (TASK-636).
+
+Only `rex api call <method> <json>` is understood. Behaviour is selected via env vars:
+  FAKE_REX_MODE = ok | fail | not_json | not_object | slow      (default ok)
+  - ok:         print FAKE_REX_RESULT (default {}) as the call's JSON result
+  - fail:       write FAKE_REX_STDERR to stderr and exit 3
+  - not_json:   print text that is not JSON
+  - not_object: print a JSON list
+  - slow:       sleep FAKE_REX_SLOW seconds (default 5) before the ok result
+  FAKE_REX_LOG = a path; every call appends {"argv", "params", "env_home", "autostart"}
+                 as one line (params read from stdin when the ARGS argument is "-")
+
+It never starts a program: the runner-level tests stand in for the Rex server in process,
+so every bridge they start stays a child of the test run and is reaped with it.
+"""
+import json
+import os
+import sys
+import time
+
+
+def main():
+    args = sys.argv[1:]
+    log = os.environ.get("FAKE_REX_LOG")
+    if args[:2] != ["api", "call"] or len(args) != 4:
+        sys.stderr.write("usage: rex api call <method> <json|->\n")
+        return 2
+    params = json.loads(sys.stdin.read() if args[3] == "-" else args[3])  # must be JSON
+    if log:
+        record = {
+            "argv": args,
+            "params": params,
+            "env_home": os.environ.get("HOME"),
+            "autostart": os.environ.get("REX_AUTOSTART"),
+        }
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+    mode = os.environ.get("FAKE_REX_MODE", "ok")
+    if mode == "fail":
+        sys.stderr.write(os.environ.get("FAKE_REX_STDERR", "error: no server") + "\n")
+        return 3
+    if mode == "not_json":
+        sys.stdout.write("this is not json\n")
+        return 0
+    if mode == "not_object":
+        sys.stdout.write("[1, 2]\n")
+        return 0
+    if mode == "slow":
+        time.sleep(float(os.environ.get("FAKE_REX_SLOW", "5")))
+    sys.stdout.write(os.environ.get("FAKE_REX_RESULT", "{}") + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

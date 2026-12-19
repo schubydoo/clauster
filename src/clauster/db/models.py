@@ -73,6 +73,10 @@ class Project(Base, TimestampMixin):
     __tablename__ = "projects"
 
     name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    # The id of the Rex session that holds this project's bridges when
+    # `claude.pty_launcher` is `rex` (TASK-636). Looked up by this id first, then by its
+    # label `clauster:<project>`. NULL until the first Rex launch.
+    rex_session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     instances: Mapped[list[Instance]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
@@ -167,6 +171,10 @@ class Instance(Base, TimestampMixin):
     worktree_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     keeper_proc_start: Mapped[float | None] = mapped_column(Float, nullable=True)
     keeper_start_ticks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The Rex session and tab of a pty bridge launched with `claude.pty_launcher: rex`
+    # (TASK-636). NULL for every keeper or standard bridge.
+    rex_session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    rex_block_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     project: Mapped[Project] = relationship(back_populates="instances")
 

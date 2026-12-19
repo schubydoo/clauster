@@ -142,6 +142,12 @@ class RemoteControlInstance(BaseModel):
     # bridge the keeper spawned and `keeper_pid` is the keeper holding its terminal.
     resume_mode: ResumeMode = "standard"
     keeper_pid: int | None = None  # PTY keeper holding the bridge's terminal ("pty" mode only)
+    # The Rex session and tab that hold the terminal of a pty bridge started with
+    # `claude.pty_launcher: rex` (TASK-636). Such a bridge has no keeper. Persisted in the
+    # instance row as soon as the tab exists, so a stop, the closed-tab check and a Resume
+    # still find the tab after a Clauster restart, even one during the bridge's startup.
+    rex_session_id: str | None = None
+    rex_block_id: str | None = None
     # The `--worktree <name>` a spawn_mode="worktree" pty session actually runs under, when
     # it is known EXPLICITLY rather than derived from the instance_id (#1241). Recovered
     # from the keeper sidecar on a reattach that had to mint a fresh id, and persisted so

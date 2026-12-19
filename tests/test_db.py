@@ -1333,3 +1333,106 @@ def test_migration_packages_import():
 
     assert migrations_pkg.__doc__
     assert versions_pkg.__doc__
+
+
+def test_project_rex_session_id_migration_adds_and_drops_the_column(tmp_path):
+    # 0017 adds a nullable rex_session_id to projects (TASK-636). A project row written
+    # before it keeps its name and reads back with no stored id; the downgrade drops it.
+    from alembic import command
+    from sqlalchemy.orm import sessionmaker
+
+    from clauster.db.stores import RexSessionStore
+
+    engine = create_db_engine(tmp_path)
+    try:
+        with engine.connect() as conn:
+            cfg = Config(str(bootstrap._ALEMBIC_INI))
+            cfg.set_main_option("script_location", str(bootstrap._MIGRATIONS_DIR))
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "7b3d5e9a2c41")  # 0016, the schema before the Rex launcher
+            conn.execute(
+                text(
+                    "INSERT INTO projects (name, created_at, updated_at) "
+                    "VALUES ('alpha', '2026-01-01', '2026-01-01')"
+                )
+            )
+            command.upgrade(cfg, "e4a91c7d2b58")
+            columns = {row[1] for row in conn.execute(text("PRAGMA table_info(projects)")).all()}
+            assert "rex_session_id" in columns
+            # And the tab of each Rex-launched bridge, on its instance row.
+            inst_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(instances)")).all()}
+            assert {"rex_session_id", "rex_block_id"} <= inst_cols
+            store = RexSessionStore(sessionmaker(bind=conn))
+            assert store.get("alpha") is None
+            store.set("alpha", "session:1")
+            store.set("beta", "session:2")  # a project with no row yet gets one
+            assert (store.get("alpha"), store.get("beta")) == ("session:1", "session:2")
+
+            command.downgrade(cfg, "7b3d5e9a2c41")  # pinned by id, not "-1"
+            columns = {row[1] for row in conn.execute(text("PRAGMA table_info(projects)")).all()}
+            assert "rex_session_id" not in columns
+            inst_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(instances)")).all()}
+            assert not {"rex_session_id", "rex_block_id"} & inst_cols
+            assert conn.execute(text("SELECT name FROM projects ORDER BY 1")).all() == [
+                ("alpha",),
+                ("beta",),
+            ]
+    finally:
+        engine.dispose()
+
+
+def test_rex_session_store_reads_none_and_drops_a_write_on_a_db_error(tmp_path, caplog):
+    persistence = Persistence(tmp_path)
+    try:
+        store = persistence.rex_session_store()
+        with mock.patch.object(store, "_sessions", side_effect=SQLAlchemyError("boom")):
+            assert store.get("alpha") is None
+            store.set("alpha", "session:1")  # logged, never raised
+        assert "rex session read failed" in caplog.text
+        assert "rex session write failed" in caplog.text
+        assert store.get("alpha") is None
+    finally:
+        persistence.dispose()
+
+
+def test_rex_session_store_set_updates_a_project_row_another_writer_made_first(tmp_path, caplog):
+    # The instance save creates a project row on demand, so it can insert the row between
+    # this store's read and its insert. The insert then fails on the unique name: the write
+    # must update the row that now exists, not drop the session id.
+    from sqlalchemy.orm import Session
+
+    persistence = Persistence(tmp_path)
+    try:
+        store = persistence.rex_session_store()
+        store.set("alpha", "session:0")  # the row the other writer made
+        real_get = Session.get
+        calls = {"n": 0}
+
+        def _get(self, entity, ident, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None  # read before the other writer's insert landed
+            return real_get(self, entity, ident, **kw)
+
+        with mock.patch.object(Session, "get", _get):
+            store.set("alpha", "session:1")
+        assert calls["n"] == 2  # the lost insert was retried as an update
+        assert store.get("alpha") == "session:1"
+        assert "rex session write failed" not in caplog.text
+    finally:
+        persistence.dispose()
+
+
+def test_rex_session_store_set_logs_when_the_retry_loses_the_race_too(tmp_path, caplog):
+    from sqlalchemy.orm import Session
+
+    persistence = Persistence(tmp_path)
+    try:
+        store = persistence.rex_session_store()
+        store.set("alpha", "session:0")
+        with mock.patch.object(Session, "get", lambda self, entity, ident, **kw: None):
+            store.set("alpha", "session:1")  # both inserts fail: logged, never raised
+        assert caplog.text.count("rex session write failed") == 1
+        assert store.get("alpha") == "session:0"
+    finally:
+        persistence.dispose()

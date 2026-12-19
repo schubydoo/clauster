@@ -32,13 +32,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from . import pointers, procutil
+from . import pointers, procutil, pty_keeper, redact, rex_launcher
 from .config import (
     PERMISSION_MODES,
     RESUME_MODES,
@@ -83,6 +84,16 @@ _PROC_START_TOLERANCE = 2.0
 _WORKTREE_NAME_RE = re.compile(r"clauster-[0-9a-f]{8}\Z")
 
 
+def _saved_rex_ids(saved: dict) -> tuple[str | None, str | None]:
+    """Return a persisted row's Rex session and tab ids (TASK-636), each a str or None."""
+
+    def _one(value: object) -> str | None:
+        """Return the value when it is a non-empty string, else None."""
+        return value if isinstance(value, str) and value else None
+
+    return _one(saved.get("rex_session_id")), _one(saved.get("rex_block_id"))
+
+
 def _pointer_instance_id(project: str, ptr: BridgePointer) -> str:
     """Derive a pointer-found bridge's instance id from the pointer's own identity (#1302).
 
@@ -117,6 +128,7 @@ class Rediscovery:
         discovered: Callable[[], dict[str, Project]],
         log_set_key: Callable[[str], str],
         get_instance_for_project: Callable[[str], RemoteControlInstance | None],
+        rex_client: Callable[[], rex_launcher.RexClient],
     ) -> None:
         """Bind to the shared registry, config, log dir, and the injected runner helpers.
 
@@ -125,6 +137,8 @@ class Rediscovery:
         helpers this collaborator calls but does not own (the sidecar reader, log-path
         resolvers, discovery snapshot, log-set key, and project-instance lookup), stored under
         the names the moved method bodies already use so those bodies are unchanged.
+        ``rex_client`` returns a short-timeout Rex client, or raises
+        :class:`~clauster.rex_launcher.RexError`: it asks a Rex tab which bridge it runs.
         """
         self._config = config
         self._log_dir = log_dir
@@ -135,6 +149,7 @@ class Rediscovery:
         self._discovered = discovered
         self._log_set_key = log_set_key
         self._get_instance_for_project = get_instance_for_project
+        self._rex_client = rex_client
 
     def _keeper_sidecars_for(self, name: str) -> list[Path]:
         """Keeper sidecars belonging to *name* exactly — the anchored form of the bare glob.
@@ -461,6 +476,11 @@ class Rediscovery:
             keeper_pid=None,
             keeper_proc_start=None,
             keeper_start_ticks=None,
+            # Kept, unlike the pids: a Resume or a forget closes the dead bridge's Rex tab. A
+            # Rex row saved before its bridge pid was known reaches here only once the row pass
+            # found no live bridge in that tab (`_rex_bridge_for_row`).
+            rex_session_id=_saved_rex_ids(saved)[0],
+            rex_block_id=_saved_rex_ids(saved)[1],
         )
 
     def _modes_with_an_unclaimed_live_bridge(
@@ -885,7 +905,10 @@ class Rediscovery:
                     inst.intentional_stop = True
             elif pair is not None and live["row"].get(iid) and not live["ours"].get(iid):
                 await self._resync_pids_from_row(iid, inst, saved, pair, gen.get(iid), discovered)
-        await self._reattach_rows_with_pids(discovered, live_only=True, liveness=live["row"])
+        # `write_sidecars` is moot here: the Rex leg that writes one runs at startup only.
+        await self._reattach_rows_with_pids(
+            discovered, live_only=True, liveness=live["row"], write_sidecars=False
+        )
 
     async def _resync_pids_from_row(
         self,
@@ -1018,6 +1041,8 @@ class Rediscovery:
             # appear-then-vanish across the tick that re-owns the bridge. Absent from the
             # dict clears a stale note, matching `_apply_pty_info`'s unconditional assign.
             current.notice = connect.get("notice")
+            # The Rex tab of a Rex-launched bridge (TASK-636), from the row like the pids.
+            current.rex_session_id, current.rex_block_id = _saved_rex_ids(saved)
             # This row now describes a new process, so the old crash reason no longer applies.
             current.task_limit_note = None
             current.bridge_debug_log_path = log_path
@@ -1044,12 +1069,74 @@ class Rediscovery:
             ticks = _ticks_on_exact_match(pid, proc_start)
         return ticks, alive
 
+    def _rex_bridge_for_row(
+        self, name: str, session_id: str, block_id: str, *, write_sidecar: bool
+    ) -> tuple[int, float | None, int | None, str | None] | str | None:
+        """Find the live bridge of a Rex row saved before its pid; return its pair, or why not.
+
+        The tab ids are unique to one spawn, so the Rex sidecar that carries them is this
+        row's. Its bridge pid is used when the spawn recorded one, and the row pass then judges
+        it like any other pair. Before that, Rex is asked which program the tab runs, and the
+        pid counts only when that program is a bridge launched with this spawn's own debug
+        log (:func:`~clauster.rex_launcher.is_bridge_with_debug_log`). With ``write_sidecar``,
+        the pair is then written to the sidecar, as the spawn would have, so the poll loop's
+        tab read and the connect facts find the bridge by its pid.
+
+        Returns the pid, its start time, ticks and boot id. Returns None when no sidecar names
+        the tab or the bridge is gone: its program exited, or Rex answers that the tab is
+        closed. Returns the reason, a str, when Rex cannot say. Synchronous: run it in a thread.
+        """
+        hit: tuple[Path, dict] | None = None
+        for path in self._keeper_sidecars_for(name):
+            facts = self._read_sidecar(path)
+            if (
+                facts
+                and facts.get("launcher") == "rex"
+                and facts.get("rex_session_id") == session_id
+                and facts.get("rex_block_id") == block_id
+            ):
+                hit = (path, facts)
+                break
+        if hit is None:
+            return None
+        sidecar, info = hit
+        pid = _row_int(info.get("bridge_pid"))
+        if pid is not None:
+            return (
+                pid,
+                _row_float(info.get("bridge_proc_start")),
+                _row_int(info.get("bridge_start_ticks")),
+                _row_str(info.get("boot_id")),
+            )
+        log_path = sidecar.with_name(f"{self._log_set_key(sidecar.name)}.log")
+        debug_log = Path(os.path.abspath(self._raw_log_path_for(log_path)))
+        client: rex_launcher.RexClient | None = None
+        try:
+            client = self._rex_client()
+            # One look (`timeout=0`): a restart does not wait for a tab to become the bridge.
+            pid = client.bridge_pid(session_id, block_id, debug_log, timeout=0)
+        except rex_launcher.RexError as exc:
+            if client is not None and client.tab_closed(session_id, block_id):
+                return None
+            return str(exc)
+        if pid is None:
+            return None
+        start, ticks = procutil.proc_start_pair(pid)
+        if write_sidecar:
+            info.update(bridge_pid=pid, bridge_proc_start=start, bridge_start_ticks=ticks)
+            pty_keeper._write_sidecar(sidecar, info)
+        return pid, start, ticks, procutil.proc_boot_id()
+
     async def _reattach_rows_with_pids(
         self,
         discovered: dict[str, Project],
         *,
         live_only: bool = False,
         liveness: dict[str, bool] | None = None,
+        # Keyword-REQUIRED, no default: whether this pass may write a Rex sidecar it
+        # recovered a pid for. A headless `rediscover(persist=False)` must not, because the
+        # live service can still be writing that sidecar for its own spawn.
+        write_sidecars: bool,
     ) -> tuple[set[str], set[str]]:
         """Reattach every persisted row that carries its own pids; return their projects.
 
@@ -1064,7 +1151,9 @@ class Rediscovery:
         ``clauster stop <id>`` fail for every id but the oldest.
 
         Liveness is the (pid, proc_start) PAIR — never a bare pid, which is reusable — so a
-        recycled pid cannot resurrect an unrelated process as somebody's bridge. A pty row's
+        recycled pid cannot resurrect an unrelated process as somebody's bridge. A pid-less
+        Rex row gets its pair from its tab first (:meth:`_rex_bridge_for_row`), at startup
+        only, and is then judged the same way. A pty row's
         keeper is re-derived from the keeper sidecar (:meth:`_recover_keeper_pid`, correlated
         to this bridge's pid + proc-start) and never taken from the row, whose keeper pid may
         be stale — reusing it would let ``stop()`` reap a stranger's process tree.
@@ -1083,13 +1172,54 @@ class Rediscovery:
             name = saved.get("project_name")
             proj = discovered.get(name) if isinstance(name, str) else None
             pid = _row_int(saved.get("bridge_pid"))
+            proc_start = _row_float(saved.get("bridge_proc_start"))
+            start_ticks = _row_int(saved.get("bridge_start_ticks"))
+            boot_id = _row_str(saved.get("bridge_boot_id"))
+            rex_session, rex_block = _saved_rex_ids(saved)
+            if (
+                pid is None
+                and proj is not None
+                and not live_only
+                and rex_session is not None
+                and rex_block is not None
+                and iid not in self._registry._instances
+                and self._saved_modes(saved)[2] == "pty"
+            ):
+                # A Rex row is saved with its tab but without the bridge's pids until the
+                # readiness wait ends (TASK-636), so a hard kill in that wait leaves this
+                # pid-less row while the bridge runs on in its tab. Recover the pair from the
+                # tab, or card the row as an ERROR that says Rex could not tell: a STOPPED
+                # card would offer a Resume or a Forget, and both close a live tab. Startup
+                # only: `live_only` is the poll-time adoption of rows another process saved,
+                # which this row's missing pid keeps out on purpose.
+                found = await asyncio.to_thread(
+                    self._rex_bridge_for_row,
+                    proj.name,
+                    rex_session,
+                    rex_block,
+                    write_sidecar=write_sidecars,
+                )
+                if iid in self._registry._instances or iid not in self._registry._persisted:
+                    continue  # a spawn or a forget ran during the await: see the recheck below
+                if isinstance(found, str):
+                    unknown = self._stopped_from_row(iid, saved)
+                    unknown.status = InstanceStatus.ERROR
+                    unknown.error_detail = redact.redact_for_disk(
+                        "Clauster could not ask Rex whether this bridge still runs in its Rex "
+                        f"tab: {found}. Look at the tab in the Rex app before you resume or "
+                        "forget this card: both close the tab."
+                    )[-2000:]
+                    self._registry._instances[iid] = unknown
+                    # As for a dead row: the walk's project-level fallback must not replace
+                    # this card with a STOPPED one built from the same row.
+                    stopped_projects.add(proj.name)
+                    continue
+                if found is not None:
+                    pid, proc_start, start_ticks, boot_id = found
             if proj is None or pid is None:
                 continue  # unknown project, or a pre-#1088 row -> legacy pointer walk
             if iid in self._registry._instances:
                 continue  # already tracked in this process (a spawn we own)
-            proc_start = _row_float(saved.get("bridge_proc_start"))
-            start_ticks = _row_int(saved.get("bridge_start_ticks"))
-            boot_id = _row_str(saved.get("bridge_boot_id"))
             # Startup judges each row itself and may stamp a pre-#1399 row's ticks on the
             # spot (`_judge_row`); the instance built below must then carry the SAME ticks
             # the verdict used, or its very next poll re-judges the bridge on the epoch
@@ -1205,6 +1335,11 @@ class Rediscovery:
                 bridge_raw_log_path=(
                     self._raw_log_path_for(log_path) if log_path is not None else None
                 ),
+                # The Rex tab of a Rex-launched bridge (TASK-636): the row has it from the
+                # moment the tab opened, so a stop, the closed-tab check and a Resume find it
+                # even when the restart came before the bridge was ready.
+                rex_session_id=_saved_rex_ids(saved)[0],
+                rex_block_id=_saved_rex_ids(saved)[1],
                 **connect,
             )
         return claimed, stopped_projects
@@ -1363,6 +1498,10 @@ class Rediscovery:
             keeper_pid=None,
             keeper_proc_start=None,
             keeper_start_ticks=None,
+            # Kept, unlike the pids: a Resume or a forget closes the dead bridge's Rex tab, which
+            # still holds its unredacted scrollback (TASK-636).
+            rex_session_id=_saved_rex_ids(saved)[0],
+            rex_block_id=_saved_rex_ids(saved)[1],
         )
 
     async def rediscover(self, *, persist: bool = True) -> None:
@@ -1403,7 +1542,9 @@ class Rediscovery:
         # construction-time snapshot may already lag the live service's store.
         await self._registry._refresh_persisted()
         discovered = self._discovered()
-        row_claimed, row_stopped = await self._reattach_rows_with_pids(discovered)
+        row_claimed, row_stopped = await self._reattach_rows_with_pids(
+            discovered, write_sidecars=persist
+        )
         # Projects whose live keepers the sidecar leg re-managed, each under a FRESH id because
         # no row could be correlated to it (#1108). Consumed by the pid-less pass below.
         uncorrelated_keepers: set[str] = set()
