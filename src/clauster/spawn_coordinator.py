@@ -1550,6 +1550,10 @@ class SpawnCoordinator:
             with lock:
                 abandoned.set()
                 ready = list(opened)
+            # Recorded as for a cancel after the tab opened (below), so a later save does not
+            # leave a STARTING row with no pid that the next start reads as a crash.
+            instance.intentional_stop = True
+            instance.status = InstanceStatus.STOPPED
             for sid, bid in ready:  # the thread finished first: close its tab here
                 self._close_rex_tab_detached(sid, bid)
             raise

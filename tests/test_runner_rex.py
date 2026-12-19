@@ -731,6 +731,10 @@ async def test_a_spawn_cancelled_while_its_tab_opens_still_closes_that_tab(
     (block,) = fake_rex.tabs
     assert all(block not in s["blocks"] for s in fake_rex.sessions.values())
     assert fake_rex.tabs[block].proc.poll() is not None
+    # The row says how it ended, as after a cancel once the tab ids are known, so a later
+    # save does not leave a STARTING row with no pid behind.
+    (inst,) = runner._registry._instances.values()
+    assert inst.status is InstanceStatus.STOPPED and inst.intentional_stop is True
 
 
 def test_rex_calls_find_the_server_through_claude_env(
