@@ -232,6 +232,11 @@ exists, say so rather than silently widening scope. Stop short of irreversible o
 destructive actions — and never commit to `main`, publish a release, or push to a
 remote environment without explicit instruction.
 
+The Backlog.md backlog below is the maintainer's local plan of record. It is not committed,
+so a fresh clone has no backlog. Contributors report work as GitHub issues. In a fresh
+clone, `backlog agent-instructions` tells you to run `backlog init`. Do not run it, because
+it rewrites `AGENTS.md` and `CLAUDE.md`.
+
 <!-- Backlog.md writes the block below as HTML. Do not change it, because Backlog.md rewrites it. -->
 <!-- markdownlint-disable MD033 -->
 <!-- BACKLOG.MD GUIDELINES START -->
