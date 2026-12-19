@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.8.0 (2026-12-19)
+
+[Compare with 1.7.1](https://github.com/schubydoo/clauster/compare/v1.7.1...v1.8.0)
+
+### Features
+
+- New opt-in `claude.pty_launcher: rex` runs each Interactive Session bridge in a tab of a [Rex](https://superlogical.com) session instead of Clauster's own PTY keeper, so you can watch the live terminal and type into it from the Rex app while Clauster still starts, stops, resumes and reattaches the bridge and claude.ai still reaches it. Clauster keeps one Rex session per project, labeled `clauster:<project>`, with one tab per bridge. It works on Linux and macOS with a Rex server that you start yourself, and the default stays `native`. Rex keeps each tab's scrollback unredacted and saves its environment. So if a variable name in that environment looks like a credential, Clauster refuses the launch. Read [Running the bridge in a Rex tab](https://schubydoo.github.io/clauster/latest/architecture/#running-the-bridge-in-a-rex-tab-claudepty_launcher-rex) for the setup and the caveats before you turn it on. ([#2113](https://github.com/schubydoo/clauster/pull/2113))
+
+### Fixes
+
+- If Alpine publishes a package update for amd64 before arm64, the arm64 Docker image now still builds. ([#2137](https://github.com/schubydoo/clauster/pull/2137))
+- The Docker image now pins busybox, shadow and uv separately for amd64 and arm64, so the amd64 image keeps its newer security fixes while the arm64 packages catch up. ([#2139](https://github.com/schubydoo/clauster/pull/2139))
+- Update the vendored Tabler UI to 1.8.4. ([#2141](https://github.com/schubydoo/clauster/pull/2141))
+
 ## 1.7.1 (2026-12-14)
 
 [Compare with 1.7.0](https://github.com/schubydoo/clauster/compare/v1.7.0...v1.7.1)
