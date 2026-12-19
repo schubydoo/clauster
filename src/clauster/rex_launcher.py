@@ -137,7 +137,11 @@ def credential_refusal(names: list[str]) -> str:
 
 @dataclass(frozen=True)
 class Readiness:
-    """What the tab of a starting bridge shows. ``state`` is a keeper sidecar state."""
+    """What the tab of a starting bridge shows. ``state`` is a keeper sidecar state.
+
+    A ``starting`` result can carry the ``session_id`` its read showed: the id that the next
+    read must show again before it counts (:func:`scan_screen`).
+    """
 
     state: str  # "starting" | "ready" | "error" | "exited"
     connect_url: str | None = None
@@ -145,20 +149,32 @@ class Readiness:
     error: str | None = None
 
 
-def scan_screen(text: str, *, debug_log: Path | None, url_due: bool) -> Readiness:
+def scan_screen(
+    text: str, *, debug_log: Path | None, url_due: bool, seen_id: str | None
+) -> Readiness:
     """Read the screen text of a starting bridge the way the keeper reads its PTY bytes.
 
-    The connect URL makes it ready. claude's first-run login screen or its Settings Error
-    screen, drawn first, holds the bridge at a keypress nobody sends, so either is an error
-    with the keeper's own text. Once ``url_due`` (the keeper's URL timeout passed), a
-    bridge with no URL is ready with no link, unless claude says it is not logged in and its
-    debug log says it dropped Remote Control for that (TASK-567), which is an error.
+    The connect URL makes it ready, but only when its id is ``seen_id``, the id that the
+    previous read showed. Rex's ``format`` returns text with no cursor position, so the
+    keeper's checks for an id that is still being drawn (TASK-469) cannot run here. A read
+    that lands while claude draws the id ends in a part of it, or in blank cells after that
+    part, and the part looks complete. So a new id is returned as ``starting`` with that id,
+    which the caller passes back on its next read, and only a second read that shows the
+    same id makes the bridge ready.
+
+    claude's first-run login screen or its Settings Error screen, drawn first, holds the
+    bridge at a keypress nobody sends, so either is an error with the keeper's own text.
+    Once ``url_due`` (the keeper's URL timeout passed), a bridge with no URL is ready with
+    no link, unless claude says it is not logged in and its debug log says it dropped Remote
+    Control for that (TASK-567), which is an error.
     """
     raw = text.encode("utf-8", "replace")
     # The keeper's pattern wants a byte after the id, so an id at the very end still matches.
     match = pty_keeper._RE_CONNECT_URL.search(raw + b"\n")
     if match is not None:
         session_id = match.group(1).decode("ascii")
+        if session_id != seen_id:
+            return Readiness(state="starting", session_id=session_id)
         return Readiness(
             state="ready",
             connect_url=f"https://claude.ai/code/{session_id}",
@@ -466,8 +482,10 @@ def await_ready(
 
     ``url_deadline`` is the keeper's URL timeout as a ``time.monotonic`` instant: after it
     a live bridge with no URL is ready with no link. A Rex call that fails is retried on the
-    next look; the bridge's own liveness decides whether it is gone.
+    next look; the bridge's own liveness decides whether it is gone. An id counts once two
+    reads show it (:func:`scan_screen`).
     """
+    seen_id: str | None = None
     while True:
         if not bridge_alive():
             return Readiness(state="exited")
@@ -476,9 +494,15 @@ def await_ready(
         except RexError as exc:
             _log.info("could not read Rex tab %s: %s", block_id, exc)
         else:
-            seen = scan_screen(text, debug_log=debug_log, url_due=time.monotonic() >= url_deadline)
+            seen = scan_screen(
+                text,
+                debug_log=debug_log,
+                url_due=time.monotonic() >= url_deadline,
+                seen_id=seen_id,
+            )
             if seen.state != "starting":
                 return seen
+            seen_id = seen.session_id
         if time.monotonic() >= until:
             return Readiness(state="starting")
         time.sleep(_POLL_INTERVAL)

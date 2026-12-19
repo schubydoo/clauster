@@ -261,6 +261,9 @@ class SpawnCoordinator:
         self._reports_crashes = reports_crashes
         # Each project's Rex session id, for `claude.pty_launcher: rex` (TASK-636).
         self._rex_sessions = rex_sessions
+        # The id each STARTING Rex row's last tab read showed, by instance id: the poll loop's
+        # next read must show it again before it counts (`refresh_rex_sidecar`).
+        self._rex_seen_ids: dict[str, str] = {}
         # Mark remote control as acknowledged once, before the first spawn.
         self._rc_setting_ensured = False
         # Install the resume-recap SessionStart hook once, before the first spawn.
@@ -1688,7 +1691,8 @@ class SpawnCoordinator:
         the sidecar as for any other bridge. Only a ready screen is written, so a failure
         here leaves the row as it was. A login or Settings Error screen is not written either,
         so such a row stays STARTING until it is stopped: no grace timer runs for a row that
-        a restart reattached. A no-op for every other row.
+        a restart reattached. A no-op for every other row. A connect URL counts once two
+        reads, on two calls, show the same id (:func:`~clauster.rex_launcher.scan_screen`).
         """
         pid = instance.bridge_pid
         session_id, block_id = instance.rex_session_id, instance.rex_block_id
@@ -1714,9 +1718,15 @@ class SpawnCoordinator:
             url_due = started is not None and time.time() >= started + pty_keeper._URL_TIMEOUT
             cmdline = rex_launcher._process_cmdline(pid) or []
             seen = rex_launcher.scan_screen(
-                text, debug_log=pty_keeper._debug_log_from_argv(cmdline), url_due=url_due
+                text,
+                debug_log=pty_keeper._debug_log_from_argv(cmdline),
+                url_due=url_due,
+                seen_id=self._rex_seen_ids.get(instance.instance_id),
             )
-            if seen.state == "ready":
+            if seen.state == "starting" and seen.session_id is not None:
+                self._rex_seen_ids[instance.instance_id] = seen.session_id
+            elif seen.state == "ready":
+                self._rex_seen_ids.pop(instance.instance_id, None)
                 info.update(
                     state="ready", connect_url=seen.connect_url, session_id=seen.session_id
                 )

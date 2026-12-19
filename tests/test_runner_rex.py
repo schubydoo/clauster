@@ -838,3 +838,38 @@ async def test_the_row_is_saved_with_its_tab_before_the_bridge_pid_lookup(
         assert rows[0].get("bridge_pid") is None
     finally:
         await runner.stop(inst.instance_id)
+
+
+async def test_the_poll_loop_tab_read_waits_out_a_url_split_across_two_reads(
+    runner_config, monkeypatch, fake_rex
+) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "pty_no_url")
+    monkeypatch.setattr("clauster.spawn_coordinator._READY_TIMEOUT", 0.3)
+    first = _rex_runner(runner_config, monkeypatch)
+    inst = await first.spawn("alpha")
+    assert inst.status is InstanceStatus.STARTING
+    first._registry._startup_watches[inst.instance_id].cancel()
+    second = _rex_runner(runner_config, monkeypatch)
+    await second.rediscover()
+    found = second.get_instance_for_project("alpha")
+    assert found is not None and found.status is InstanceStatus.STARTING
+    full = "session_01TESTPTYSESSIONAAAAA"
+    screens = iter([f"https://claude.ai/code/{full[:14]}", f"https://claude.ai/code/{full}"])
+    last = [""]
+
+    def _screen(self, session_id, block_id):
+        last[0] = next(screens, last[0])
+        return last[0]
+
+    monkeypatch.setattr(RexClient, "screen_text", _screen)
+    try:
+        second._spawner.refresh_rex_sidecar(found)
+        assert _sidecar(inst)["state"] == "starting"  # part of an id is not a link
+        second._spawner.refresh_rex_sidecar(found)
+        assert _sidecar(inst)["state"] == "starting"  # a new id: read it once more
+        second._spawner.refresh_rex_sidecar(found)
+        side = _sidecar(inst)
+        assert side["state"] == "ready"
+        assert side["connect_url"] == f"https://claude.ai/code/{full}"
+    finally:
+        await second.stop(found.instance_id)

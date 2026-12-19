@@ -109,17 +109,59 @@ def test_scan_screen_reads_the_connect_url_even_at_the_very_end() -> None:
         f"/remote-control is active - Continue at https://claude.ai/code/{_SESSION}",
         debug_log=None,
         url_due=False,
+        seen_id=_SESSION,
     )
     assert seen == Readiness(
         state="ready", connect_url=f"https://claude.ai/code/{_SESSION}", session_id=_SESSION
     )
 
 
-def test_scan_screen_is_starting_until_the_url_is_due_then_ready_without_a_link() -> None:
-    assert rex_launcher.scan_screen("booting", debug_log=None, url_due=False).state == ("starting")
-    assert rex_launcher.scan_screen("booting", debug_log=None, url_due=True) == Readiness(
-        state="ready"
+@pytest.mark.parametrize("after", ["", "   ", "\n"])
+def test_scan_screen_holds_an_id_until_the_next_read_shows_it_again(after: str) -> None:
+    # A read can land while claude still draws the id: the screen then ends in a part of it,
+    # or in blank cells after that part, and either looks complete.
+    part = _SESSION[:14]
+    seen = rex_launcher.scan_screen(
+        f"Continue at https://claude.ai/code/{part}{after}",
+        debug_log=None,
+        url_due=True,
+        seen_id=None,
     )
+    assert seen == Readiness(state="starting", session_id=part)
+    # The next read shows more of the id: a new candidate, still not ready.
+    seen = rex_launcher.scan_screen(
+        f"Continue at https://claude.ai/code/{_SESSION}",
+        debug_log=None,
+        url_due=True,
+        seen_id=seen.session_id,
+    )
+    assert seen == Readiness(state="starting", session_id=_SESSION)
+
+
+def test_await_ready_waits_out_a_url_split_across_two_reads(monkeypatch) -> None:
+    monkeypatch.setattr(rex_launcher, "_POLL_INTERVAL", 0.0)
+    reads = iter(
+        [
+            {"content": f"Continue at https://claude.ai/code/{_SESSION[:14]}"},
+            {"content": f"Continue at https://claude.ai/code/{_SESSION}"},
+            {"content": f"Continue at https://claude.ai/code/{_SESSION}\n"},
+        ]
+    )
+    client, _ = _client(monkeypatch, {"com.superlogical.terminal.format": lambda _p: next(reads)})
+    far = time.monotonic() + 60
+    seen = rex_launcher.await_ready(
+        client, "s", "b", bridge_alive=lambda: True, debug_log=None, url_deadline=far, until=far
+    )
+    assert seen.state == "ready" and seen.session_id == _SESSION
+
+
+def test_scan_screen_is_starting_until_the_url_is_due_then_ready_without_a_link() -> None:
+    assert rex_launcher.scan_screen(
+        "booting", debug_log=None, url_due=False, seen_id=None
+    ).state == ("starting")
+    assert rex_launcher.scan_screen(
+        "booting", debug_log=None, url_due=True, seen_id=None
+    ) == Readiness(state="ready")
 
 
 def test_scan_screen_reads_the_login_screen_as_an_error() -> None:
@@ -127,7 +169,7 @@ def test_scan_screen_reads_the_login_screen_as_an_error() -> None:
         "Welcome to Claude Code\n\nLet's get started.\n\n"
         "Choose the text style that looks best with your terminal\n"
     )
-    seen = rex_launcher.scan_screen(text, debug_log=None, url_due=False)
+    seen = rex_launcher.scan_screen(text, debug_log=None, url_due=False, seen_id=None)
     assert seen.state == "error"
     assert seen.error == rex_launcher.pty_keeper._LOGIN_SCREEN_ERROR
 
@@ -140,7 +182,7 @@ def test_scan_screen_reads_the_settings_error_screen_as_an_error() -> None:
         "  1. Fix with Claude\n  2. Exit and fix manually\n"
         "  3. Continue without these settings\n"
     )
-    seen = rex_launcher.scan_screen(text, debug_log=None, url_due=False)
+    seen = rex_launcher.scan_screen(text, debug_log=None, url_due=False, seen_id=None)
     assert seen.state == "error"
     assert "permissions.defaultMode: Invalid value." in (seen.error or "")
 
@@ -153,17 +195,22 @@ def test_scan_screen_reads_not_logged_in_as_an_error_only_with_the_debug_log_lin
     text = f"{_RULE * 80}\n{_PROMPT} \n{_RULE * 80}\n  Not logged in {_DOT} run /login\n"
     log = tmp_path / "debug.log"
     log.write_text("nothing here\n", encoding="utf-8")
-    assert rex_launcher.scan_screen(text, debug_log=log, url_due=True).state == "ready"
+    assert (
+        rex_launcher.scan_screen(text, debug_log=log, url_due=True, seen_id=None).state == "ready"
+    )
     log.write_text(
         "2026-01-01T00:00:00.000Z [WARN] Remote Control requires a claude.ai subscription. "
         "--remote-control ignored.\n",
         encoding="utf-8",
     )
-    seen = rex_launcher.scan_screen(text, debug_log=log, url_due=True)
+    seen = rex_launcher.scan_screen(text, debug_log=log, url_due=True, seen_id=None)
     assert seen.state == "error"
     assert seen.error == rex_launcher.pty_keeper._NOT_LOGGED_IN_ERROR
     # Before the URL timeout the same screen is still a starting bridge.
-    assert rex_launcher.scan_screen(text, debug_log=log, url_due=False).state == "starting"
+    assert (
+        rex_launcher.scan_screen(text, debug_log=log, url_due=False, seen_id=None).state
+        == "starting"
+    )
 
 
 # ----- the bridge pid -----------------------------------------------------------------
@@ -442,6 +489,8 @@ def test_await_ready_retries_a_failed_read_then_returns_the_url(monkeypatch) -> 
         [
             RexError("busy"),
             {"content": "loading"},
+            {"content": f"https://claude.ai/code/{_SESSION} "},
+            RexError("busy"),  # a failed read between two that show the id keeps it
             {"content": f"https://claude.ai/code/{_SESSION} "},
         ]
     )
