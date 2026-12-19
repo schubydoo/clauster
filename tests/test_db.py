@@ -1393,3 +1393,46 @@ def test_rex_session_store_reads_none_and_drops_a_write_on_a_db_error(tmp_path, 
         assert store.get("alpha") is None
     finally:
         persistence.dispose()
+
+
+def test_rex_session_store_set_updates_a_project_row_another_writer_made_first(tmp_path, caplog):
+    # The instance save creates a project row on demand, so it can insert the row between
+    # this store's read and its insert. The insert then fails on the unique name: the write
+    # must update the row that now exists, not drop the session id.
+    from sqlalchemy.orm import Session
+
+    persistence = Persistence(tmp_path)
+    try:
+        store = persistence.rex_session_store()
+        store.set("alpha", "session:0")  # the row the other writer made
+        real_get = Session.get
+        calls = {"n": 0}
+
+        def _get(self, entity, ident, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None  # read before the other writer's insert landed
+            return real_get(self, entity, ident, **kw)
+
+        with mock.patch.object(Session, "get", _get):
+            store.set("alpha", "session:1")
+        assert calls["n"] == 2  # the lost insert was retried as an update
+        assert store.get("alpha") == "session:1"
+        assert "rex session write failed" not in caplog.text
+    finally:
+        persistence.dispose()
+
+
+def test_rex_session_store_set_logs_when_the_retry_loses_the_race_too(tmp_path, caplog):
+    from sqlalchemy.orm import Session
+
+    persistence = Persistence(tmp_path)
+    try:
+        store = persistence.rex_session_store()
+        store.set("alpha", "session:0")
+        with mock.patch.object(Session, "get", lambda self, entity, ident, **kw: None):
+            store.set("alpha", "session:1")  # both inserts fail: logged, never raised
+        assert caplog.text.count("rex session write failed") == 1
+        assert store.get("alpha") == "session:0"
+    finally:
+        persistence.dispose()

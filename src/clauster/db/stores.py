@@ -39,7 +39,7 @@ from datetime import UTC, datetime
 from typing import cast
 
 from sqlalchemy import CursorResult, delete, func, select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..auth import mint_token
@@ -260,17 +260,28 @@ class RexSessionStore:
             return None
 
     def set(self, project_name: str, rex_session_id: str) -> None:
-        """Record ``rex_session_id`` for ``project_name``, creating the project row if needed."""
-        try:
-            with self._sessions() as session:
-                with session.begin():
-                    row = session.get(Project, project_name)
-                    if row is None:
-                        session.add(Project(name=project_name, rex_session_id=rex_session_id))
-                    else:
-                        row.rex_session_id = rex_session_id
-        except SQLAlchemyError as exc:
-            _log.warning("rex session write failed for %s: %s", project_name, exc)
+        """Record ``rex_session_id`` for ``project_name``, creating the project row if needed.
+
+        The instance save also creates a project row on demand, so it can insert the row
+        between this read and this insert. The insert then fails on the unique name, and one
+        more attempt updates the row that now exists.
+        """
+        for attempt in range(2):
+            try:
+                with self._sessions() as session:
+                    with session.begin():
+                        row = session.get(Project, project_name)
+                        if row is None:
+                            session.add(Project(name=project_name, rex_session_id=rex_session_id))
+                        else:
+                            row.rex_session_id = rex_session_id
+                return
+            except IntegrityError as exc:
+                if attempt:
+                    _log.warning("rex session write failed for %s: %s", project_name, exc)
+            except SQLAlchemyError as exc:
+                _log.warning("rex session write failed for %s: %s", project_name, exc)
+                return
 
 
 class HostedStateStore:
