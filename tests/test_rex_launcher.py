@@ -532,6 +532,7 @@ def test_resolve_fails_closed_on_windows(monkeypatch) -> None:
         RexClient.resolve(path=str(FAKE_REX_DIR), env={})
 
 
+@_POSIX_ONLY  # Windows refuses before the lookup (the win32 test above)
 def test_resolve_fails_closed_when_rex_is_missing(tmp_path) -> None:
     with pytest.raises(RexError, match="rex command was not found"):
         RexClient.resolve(path=str(tmp_path), env={})
