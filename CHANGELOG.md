@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.1 (2026-12-20)
+
+[Compare with 1.8.0](https://github.com/schubydoo/clauster/compare/v1.8.0...v1.8.1)
+
+### Fixes
+
+- A bridge, keeper or agent that Clauster checks while it is still starting (for example a `claude` that starts through `/usr/bin/env` in a Rex tab) is no longer read as dead, which marked a running bridge's card as an error. ([#2153](https://github.com/schubydoo/clauster/pull/2153))
+
 ## 1.8.0 (2026-12-19)
 
 [Compare with 1.7.1](https://github.com/schubydoo/clauster/compare/v1.7.1...v1.8.0)
