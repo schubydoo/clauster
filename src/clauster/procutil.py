@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -233,6 +234,40 @@ def lstart_to_epoch(text: str) -> int | None:
     if _LSTART_DAYS[started.weekday()] != weekday:
         return None
     return int(started.timestamp())
+
+
+# A live process shows an empty command line for a moment while it runs `execve`: Linux
+# installs the new memory map before it records where the new arguments are. A check made
+# in that moment read a bridge, keeper or agent that had just started as "not that
+# process" (TASK-640). The moment is well under a millisecond on an idle host, so a
+# short, bounded re-read covers it, also on a loaded CI runner.
+_EXEC_CMDLINE_WAIT = 0.1
+_EXEC_CMDLINE_PAUSE = 0.002
+
+
+def read_cmdline(proc: psutil.Process) -> list[str]:
+    """Return ``proc.cmdline()``, read again for a short time while it is empty.
+
+    An empty command line from a Linux user process usually means that the process is in
+    ``execve``, so the read is repeated for up to ``_EXEC_CMDLINE_WAIT`` seconds. A kernel
+    thread always has an empty command line, and other platforms do not show this
+    moment, so those answer at once. The result is still the process's own command line:
+    every gate must still match it, so a re-read can never make a process pass a gate
+    that its real command line fails. psutil errors propagate, as from ``cmdline()``.
+    """
+    cmdline = proc.cmdline()
+    if cmdline or not sys.platform.startswith("linux") or _is_kernel_thread(proc):
+        return cmdline
+    deadline = time.monotonic() + _EXEC_CMDLINE_WAIT
+    while not cmdline and time.monotonic() < deadline:
+        time.sleep(_EXEC_CMDLINE_PAUSE)
+        cmdline = proc.cmdline()
+    return cmdline
+
+
+def _is_kernel_thread(proc: psutil.Process) -> bool:
+    """Whether ``proc`` is a Linux kernel thread: ``kthreadd`` (pid 2) or one of its children."""
+    return proc.pid == 2 or proc.ppid() == 2
 
 
 def is_bridge_cmdline(cmdline: list[str]) -> bool:
@@ -533,7 +568,7 @@ def is_live_process(
         proc = psutil.Process(pid)
         if proc.status() == psutil.STATUS_ZOMBIE:
             return False
-        cmdline = proc.cmdline()
+        cmdline = read_cmdline(proc)
     except (
         psutil.NoSuchProcess,
         psutil.AccessDenied,
@@ -795,7 +830,7 @@ def is_keeper_process(pid: int) -> bool:
         proc = psutil.Process(pid)
         if proc.status() == psutil.STATUS_ZOMBIE:
             return False
-        return is_keeper_cmdline(proc.cmdline())
+        return is_keeper_cmdline(read_cmdline(proc))
     except (
         psutil.NoSuchProcess,
         psutil.AccessDenied,
@@ -843,7 +878,7 @@ def _is_child_with_cmdline(
         proc = psutil.Process(pid)
         if proc.status() == psutil.STATUS_ZOMBIE or proc.ppid() != parent_pid:
             return False
-        return matches(proc.cmdline())
+        return matches(read_cmdline(proc))
     except (
         psutil.NoSuchProcess,
         psutil.AccessDenied,
@@ -919,7 +954,7 @@ def is_bridge_process(pid: int) -> bool:
         proc = psutil.Process(pid)
         if proc.status() == psutil.STATUS_ZOMBIE:
             return False
-        return is_bridge_cmdline(proc.cmdline())
+        return is_bridge_cmdline(read_cmdline(proc))
     except (
         psutil.NoSuchProcess,
         psutil.AccessDenied,
@@ -963,7 +998,7 @@ def session_child_debug_file(pid: int) -> tuple[str, Path] | None:
     is still running.
     """
     try:
-        argv = psutil.Process(pid).cmdline()
+        argv = read_cmdline(psutil.Process(pid))
     except (
         psutil.NoSuchProcess,
         psutil.AccessDenied,
@@ -1009,7 +1044,7 @@ def bridge_ancestor(pid: int, *, max_depth: int = _MAX_BRIDGE_ANCESTRY) -> int |
         return None
     for _ in range(max_depth + 1):
         try:
-            cmdline = proc.cmdline()
+            cmdline = read_cmdline(proc)
             # A PTY keeper matches `is_bridge_cmdline` — it carries the bridge argv after
             # `--`, and that test is a substring match over the joined cmdline. The keeper
             # is the bridge's PARENT, so without this a pty bridge that died with its
@@ -1107,7 +1142,7 @@ def _proc_claude_version(proc: psutil.Process) -> str | None:
     if version:
         return version
     try:
-        cmdline = proc.cmdline()
+        cmdline = read_cmdline(proc)
     except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, SystemError, OSError):
         return None
     return parse_claude_version(cmdline[0]) if cmdline else None

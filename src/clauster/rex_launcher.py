@@ -45,7 +45,7 @@ from pathlib import Path
 
 import psutil
 
-from . import pty_keeper, redact
+from . import procutil, pty_keeper, redact
 
 _log = logging.getLogger("clauster.rex_launcher")
 
@@ -201,7 +201,7 @@ def _process_cmdline(pid: int) -> list[str] | None:
         proc = psutil.Process(pid)
         if proc.status() == psutil.STATUS_ZOMBIE:
             return None
-        return proc.cmdline()
+        return procutil.read_cmdline(proc)
     except (psutil.Error, ValueError):
         return None
 
