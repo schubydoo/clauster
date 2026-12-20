@@ -8,28 +8,28 @@
 class Clauster < Formula
   desc "Self-hosted web UI for spawning and managing Claude Code remote-control bridges"
   homepage "https://github.com/schubydoo/clauster"
-  version "1.8.0"
+  version "1.8.1"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/schubydoo/clauster/releases/download/v1.8.0/clauster-1.8.0-macos-arm64"
-      sha256 "5da5f19ce583b281ef018118c947a5c5937a690fe037cf9a3a8b7f5d9ed79f6f"
+      url "https://github.com/schubydoo/clauster/releases/download/v1.8.1/clauster-1.8.1-macos-arm64"
+      sha256 "667f7a8e8455aef389b01af1696b2d70657ae55af0a0169db7c966daa6c0518c"
     end
     on_intel do
-      url "https://github.com/schubydoo/clauster/releases/download/v1.8.0/clauster-1.8.0-macos-x86_64"
-      sha256 "89224cb03f1819480949317e92ea29fa8b85fe7edd0b05499456ab38395dfbdc"
+      url "https://github.com/schubydoo/clauster/releases/download/v1.8.1/clauster-1.8.1-macos-x86_64"
+      sha256 "dd8d3bc64c50f8dc9e6d66996370ef79a357a5c8cc5dff0dd51d7d7339c4779a"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/schubydoo/clauster/releases/download/v1.8.0/clauster-1.8.0-linux-x86_64"
-      sha256 "4032c1be7922f85df2d74675d21354e1198e49ee17234cac33f5067410b42811"
+      url "https://github.com/schubydoo/clauster/releases/download/v1.8.1/clauster-1.8.1-linux-x86_64"
+      sha256 "9ffae0c51acb0aa54929dc7c68ba376a5473581e2785a086d00e9fd213a28a99"
     end
     on_arm do
-      url "https://github.com/schubydoo/clauster/releases/download/v1.8.0/clauster-1.8.0-linux-arm64"
-      sha256 "a3da491034cc2bb15c7fb2c676cf24eae3c057a113e73fa10367f959f4823c2b"
+      url "https://github.com/schubydoo/clauster/releases/download/v1.8.1/clauster-1.8.1-linux-arm64"
+      sha256 "12704748ea57f9ff0d5d62e61c6c16a8dbc9ea9a40fede5c80d21806da8e3f37"
     end
   end
 
