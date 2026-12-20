@@ -551,6 +551,9 @@ def test_keeper_caps_stderr_and_rotates_stdout(agent_dir, agent_argv, monkeypatc
         # The agent handles lines in order, so all of stderr is written once "sync" is out.
         _wait_for(lambda: b'"sync"' in _stream(agent_dir))
         _wait_for(lambda: b"[clauster] This log reached its" in stderr_path.read_bytes())
+        # Output written after the latest cut stays until the file passes the cap again, so
+        # wait for the trim that follows the last write (TASK-640).
+        _wait_for(lambda: stderr_path.stat().st_size <= 4096)
         _send(agent_dir, "exit 0")
 
     assert _run_in_process(agent_dir, agent_argv, drive, max_log_bytes=4096) == 0
@@ -565,8 +568,10 @@ def test_keeper_caps_stderr_and_rotates_stdout(agent_dir, agent_argv, monkeypatc
     # The older kept segment ended at the first line end at or past 2048 bytes, half the cap.
     older = segments[0][1].stat().st_size
     assert stream_keeper.segment_bytes(4096) <= older < stream_keeper.segment_bytes(4096) + 1008
-    # Cut back to its head plus the note: far below the 20 x 501 bytes that were written.
-    assert stderr_path.stat().st_size < 2048
+    # Cut back within the cap: far below the 20 x 505 bytes that were written.
+    stderr = stderr_path.read_bytes()
+    assert len(stderr) <= 4096
+    assert stderr.count(b"[clauster] This log reached its") == 1  # the notes do not stack
 
 
 @pytest.mark.usefixtures("keep_signals")

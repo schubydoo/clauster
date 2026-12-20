@@ -2244,3 +2244,81 @@ class _ArgvErrorProc:
 def test_an_argv_read_that_raises_system_error_reads_as_not_ours(monkeypatch, call, answer):
     monkeypatch.setattr(procutil.psutil, "Process", _ArgvErrorProc)
     assert call() is answer
+
+
+# -- an empty command line during execve (TASK-640) ------------------------------------
+
+
+class _ExecingProc:
+    """A process that shows an empty command line for its first ``empty_reads`` reads."""
+
+    def __init__(self, *, empty_reads: int, ppid: int = 1, pid: int = 4242) -> None:
+        self.pid = pid
+        self._ppid = ppid
+        self._left = empty_reads
+        self.reads = 0
+
+    def ppid(self) -> int:
+        return self._ppid
+
+    def cmdline(self) -> list[str]:
+        self.reads += 1
+        if self._left > 0:
+            self._left -= 1
+            return []
+        return ["claude", "--remote-control"]
+
+
+def test_read_cmdline_reads_again_while_a_process_is_in_execve(monkeypatch):
+    monkeypatch.setattr(procutil.sys, "platform", "linux")
+    proc = _ExecingProc(empty_reads=3)
+    assert procutil.read_cmdline(proc) == ["claude", "--remote-control"]  # type: ignore[arg-type]
+    assert proc.reads == 4
+
+
+def test_read_cmdline_gives_up_on_a_command_line_that_stays_empty(monkeypatch):
+    monkeypatch.setattr(procutil.sys, "platform", "linux")
+    monkeypatch.setattr(procutil, "_EXEC_CMDLINE_WAIT", 0.02)
+    proc = _ExecingProc(empty_reads=10**9)
+    assert procutil.read_cmdline(proc) == []  # type: ignore[arg-type]
+    assert proc.reads > 1
+
+
+@pytest.mark.parametrize(
+    ("platform", "pid", "ppid"), [("linux", 2, 0), ("linux", 77, 2), ("darwin", 77, 1)]
+)
+def test_read_cmdline_answers_at_once_for_a_kernel_thread_or_off_linux(
+    monkeypatch, platform, pid, ppid
+):
+    monkeypatch.setattr(procutil.sys, "platform", platform)
+    proc = _ExecingProc(empty_reads=1, pid=pid, ppid=ppid)
+    assert procutil.read_cmdline(proc) == []  # type: ignore[arg-type]
+    assert proc.reads == 1
+
+
+def test_a_live_bridge_in_execve_is_still_live(monkeypatch):
+    monkeypatch.setattr(procutil.sys, "platform", "linux")
+    proc = _ExecingProc(empty_reads=2)
+    proc.status = lambda: psutil.STATUS_RUNNING  # type: ignore[attr-defined]
+    proc.create_time = lambda: 1000.0  # type: ignore[attr-defined]
+    monkeypatch.setattr(procutil.psutil, "Process", lambda _pid: proc)
+    assert procutil.is_live_bridge(proc.pid, None) is True
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the execve moment is Linux-only")
+def test_a_bridge_started_through_env_is_a_bridge_from_its_first_moment():
+    # `/usr/bin/env` runs first and then starts Python: two execve calls, and a read in
+    # either moment saw an empty command line. A check made at once after the start, as
+    # the Rex launcher's readiness wait does, must still see the bridge.
+    env = "/usr/bin/env"
+    if not os.path.exists(env):
+        pytest.skip("no /usr/bin/env")
+    argv = [env, sys.executable, "-c", "import time; time.sleep(30)", "claude", "remote-control"]
+    for _ in range(20):
+        proc = subprocess.Popen(argv)
+        try:
+            assert procutil.is_bridge_process(proc.pid)
+            assert procutil.is_bridge_process(proc.pid)
+        finally:
+            proc.kill()
+            proc.wait()
