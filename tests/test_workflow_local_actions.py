@@ -7,7 +7,7 @@
 # of them and a typo'd input would lint clean and fail only at run time. This module
 # re-asserts the same validation over every local `uses:` form, `$/` and `./` alike.
 #
-# jactionlint, which replaced actionlint, understands `$/` and runs those checks itself
+# arbitre, which replaced actionlint, understands `$/` and runs those checks itself
 # (a bad input to `$/.github/actions/setup` is reported as unknown-action-input). This
 # module stays as defense in depth: it also runs in the `lint` job's `pytest -m
 # repo_meta`, with no dependency on the linter's version.
@@ -46,7 +46,7 @@ def _action_calls_param():
 def test_local_action_call_matches_its_declared_inputs(workflow, job, uses, supplied):
     """Every local `uses:` resolves, and its `with:` matches the action's inputs.
 
-    What actionlint checked for `./` refs only (jactionlint checks `$/` too): the action
+    What actionlint checked for `./` refs only (arbitre checks `$/` too): the action
     directory must exist with an action.yml, every supplied `with:` key must be a
     declared input, and every `required: true` input without a `default:` must be
     supplied. A failure here is what a typo'd or missing input looks like BEFORE it

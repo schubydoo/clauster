@@ -88,18 +88,18 @@ repos:
         # SKIP the hook for it — the commit would pass because nothing ran.
         files: '^(\.changeset/.*|knope\.toml|scripts/lint_changesets\.py)$'
 
-      - id: jactionlint
-        name: jactionlint (workflow lint + audit)
-        # Lints the workflows and composite actions with .github/jactionlint.yaml: the
-        # actionlint checks plus the zizmor audits. The CI `jactionlint` job is the
+      - id: arbitre
+        name: arbitre (workflow lint + audit)
+        # Lints the workflows and composite actions with .github/arbitre.yaml: the
+        # actionlint checks plus the zizmor audits. The CI `arbitre` job is the
         # enforcing gate; this catches the same locally BEFORE push. uvx fetches the pinned
-        # jactionlint from PyPI once and then runs it from its cache, so nothing needs a
-        # manual install. Keep the pin in step with .github/workflows/jactionlint.yml.
+        # arbitre from PyPI once and then runs it from its cache, so nothing needs a
+        # manual install. Keep the pin in step with .github/workflows/arbitre.yml.
         # --no-online keeps the hook offline and fast: the checks that query the GitHub API
         # run in CI only. Install shellcheck on PATH for the `run:` shell linting; without
-        # it jactionlint prints a note and skips only that part. Runs over the whole tree
+        # it arbitre prints a note and skips only that part. Runs over the whole tree
         # when any input changes.
-        entry: uvx --from jactionlint==2.7.2 jactionlint --strict-exit --no-online
+        entry: uvx --from arbitre==3.1.0 arbitre --strict-exit --no-online
         language: system
         pass_filenames: false
-        files: '^\.github/(workflows/.+\.ya?ml|actions/.+/action\.ya?ml|jactionlint\.yaml)$'
+        files: '^\.github/(workflows/.+\.ya?ml|actions/.+/action\.ya?ml|arbitre\.yaml)$'

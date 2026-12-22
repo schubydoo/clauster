@@ -36,7 +36,7 @@
           { "context": "security required checks passed", "integration_id": 15368 },
           { "context": "conventional PR title", "integration_id": 15368 },
           { "context": "lint", "integration_id": 15368 },
-          { "context": "jactionlint", "integration_id": 15368 }
+          { "context": "arbitre", "integration_id": 15368 }
         ]
       }
     },

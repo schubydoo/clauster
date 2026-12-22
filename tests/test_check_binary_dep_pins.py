@@ -243,7 +243,7 @@ def test_main_fix_refuses_partial_write_on_other_pin_failure(
     assert "SKIP" in capsys.readouterr().out
 
 
-# --- workflow pins: the second source (osv-scanner.yml / jactionlint.yml) ----------------------
+# --- workflow pins: the second source (osv-scanner.yml / arbitre.yml) ----------------------
 
 
 def _osv_pin(script, filename: str = "osv-scanner.yml"):
@@ -274,23 +274,23 @@ def _install_workflow_pins(script, monkeypatch, pins, root):
 
 def test_workflow_pin_derivations_cover_both_shapes(script):
     # The two real pins derive their tag + asset differently — lock both so a future edit to one
-    # can't silently regress the other (osv: v-prefixed version, constant asset; jactionlint: bare
+    # can't silently regress the other (osv: v-prefixed version, constant asset; arbitre: bare
     # version -> v-prefixed tag, version-embedded tarball).
     by_repo = {pin.repo: pin for pin in script._WORKFLOW_PINS}
     osv = by_repo["osv-scanner"]
     assert osv.tag("v2.5.1") == "v2.5.1"
     assert osv.asset("v2.5.1") == "osv-scanner_linux_amd64"
-    jactionlint = by_repo["jactionlint"]
-    assert jactionlint.owner == "jdx"
-    assert jactionlint.tag("2.6.0") == "v2.6.0"
-    assert jactionlint.asset("2.6.0") == "jactionlint_2.6.0_linux_amd64.tar.gz"
+    arbitre = by_repo["arbitre"]
+    assert arbitre.owner == "jdx"
+    assert arbitre.tag("3.1.0") == "v3.1.0"
+    assert arbitre.asset("3.1.0") == "arbitre_3.1.0_linux_amd64.tar.gz"
 
 
 def test_real_workflow_pins_are_parseable_in_the_committed_files(script):
     # Guard the regexes against a workflow reformat: every real pin must still locate its VERSION +
     # 64-hex SHA256 in its committed file, and derive a well-formed tag/asset. No network.
     pins, root = script._WORKFLOW_PINS, script._repo_root()
-    assert {pin.repo for pin in pins} == {"osv-scanner", "jactionlint"}
+    assert {pin.repo for pin in pins} == {"osv-scanner", "arbitre"}
     for pin in pins:
         text = (root / pin.path).read_text(encoding="utf-8")
         vmatch = pin.version_re.search(text)
@@ -304,9 +304,9 @@ def test_real_workflow_pins_are_parseable_in_the_committed_files(script):
         if pin.repo == "osv-scanner":
             assert tag == version  # OSV_VERSION already carries the leading "v"
             assert asset == "osv-scanner_linux_amd64"  # a constant asset name
-        else:  # jactionlint: a bare version -> "v"+version tag + a version-stamped tarball
+        else:  # arbitre: a bare version -> "v"+version tag + a version-stamped tarball
             assert tag == f"v{version}"
-            assert asset == f"jactionlint_{version}_linux_amd64.tar.gz"
+            assert asset == f"arbitre_{version}_linux_amd64.tar.gz"
 
 
 def test_every_workflow_pin_is_in_the_binary_dep_pins_paths_filter(script):
