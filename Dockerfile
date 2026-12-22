@@ -104,7 +104,7 @@ ARG TARGETARCH
 # renovate: datasource=apk depName=shadow arch=x86_64
 ARG SHADOW_VERSION_AMD64=4.20.5-r0
 # renovate: datasource=apk depName=shadow arch=aarch64
-ARG SHADOW_VERSION_ARM64=4.20.4-r1
+ARG SHADOW_VERSION_ARM64=4.20.5-r0
 # renovate: datasource=apk depName=busybox arch=x86_64
 ARG BUSYBOX_VERSION_AMD64=1.38.0-r13
 # renovate: datasource=apk depName=busybox arch=aarch64
