@@ -18,7 +18,7 @@
 
 services:
   clauster:
-    image: ghcr.io/schubydoo/clauster:latest@sha256:398da68d2eb2654a23caee16bf2143d7e5e5fdbc66e378a014bbe263561be867
+    image: ghcr.io/schubydoo/clauster:latest@sha256:f85b7bbfc24550c45941c8f60bed02e928d92025c258b14679e0e21cb993acc6
     container_name: clauster
     restart: unless-stopped
     ports:
