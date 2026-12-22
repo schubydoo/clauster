@@ -31,7 +31,7 @@ ARG TARGETARCH
 # renovate: datasource=apk depName=uv arch=x86_64
 ARG UV_VERSION_AMD64=0.13.17-r0
 # renovate: datasource=apk depName=uv arch=aarch64
-ARG UV_VERSION_ARM64=0.13.10-r0
+ARG UV_VERSION_ARM64=0.13.17-r0
 # renovate: datasource=repology depName=alpine_3_25/python3 versioning=loose
 ARG PYTHON3_VERSION=3.14.11-r0
 # System python3 is the interpreter uv builds the venv against; it must exist at
