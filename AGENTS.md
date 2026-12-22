@@ -237,15 +237,13 @@ so a fresh clone has no backlog. Contributors report work as GitHub issues. In a
 clone, `backlog agent-instructions` tells you to run `backlog init`. Do not run it, because
 it rewrites `AGENTS.md` and `CLAUDE.md`.
 
-<!-- Backlog.md writes the block below as HTML. Do not change it, because Backlog.md rewrites it. -->
-<!-- markdownlint-disable MD033 -->
+<!-- Backlog.md writes the block below. Do not change it, because Backlog.md rewrites it. -->
 <!-- BACKLOG.MD GUIDELINES START -->
 <!-- backlog.md-instructions-version: 2.0.0 -->
-<h2>Backlog.md</h2>
-<p>This project uses Backlog.md for tasks (plans, acceptance criteria, Q&amp;A), drafts, milestones, docs and project decisions.</p>
-<ul>
-<li><code>backlog agent-instructions</code> — Start here for Backlog work.</li>
-<li><code>backlog &lt;command&gt; --help</code> — Commands and options (record changes via CLI only).</li>
-</ul>
+## Backlog.md
+
+This project uses Backlog.md for tasks (plans, acceptance criteria, Q&A), drafts, milestones, docs and project decisions.
+
+- `backlog agent-instructions` — Start here for Backlog work.
+- `backlog <command> --help` — Commands and options (record changes via CLI only).
 <!-- BACKLOG.MD GUIDELINES END -->
-<!-- markdownlint-enable MD033 -->
