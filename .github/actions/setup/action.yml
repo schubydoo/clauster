@@ -18,7 +18,7 @@ inputs:
     description: >-
       "true" restores and saves the uv cache (the default). A job that publishes on a
       release tag passes "false", so that a poisoned cache entry cannot reach what it
-      publishes (jactionlint cache-poisoning).
+      publishes (arbitre cache-poisoning).
     required: false
     default: "true"
 runs:

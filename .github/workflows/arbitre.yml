@@ -1,8 +1,8 @@
-name: jactionlint
+name: arbitre
 
-# Lints every workflow and composite action with jactionlint (https://jactionlint.jdx.dev/),
+# Lints every workflow and composite action with arbitre (https://arbitre.jdx.dev/),
 # a fork of actionlint that also runs the zizmor audits. One tool does two jobs, with the
-# default profile and the rules in .github/jactionlint.yaml:
+# default profile and the rules in .github/arbitre.yaml:
 #   - the actionlint checks: YAML schema, `${{ }}` expression types, and (through
 #     shellcheck) the shell in every `run:` block;
 #   - the zizmor audits: the Actions security checks. This replaces the former zizmor
@@ -15,8 +15,8 @@ name: jactionlint
 # Runs on EVERY pull request (no `paths:` filter), on push to main, and weekly. Deliberately
 # NOT paths-filtered: the run takes seconds, and a paths-filtered check that is ALSO a
 # required status hangs a non-workflow PR at "Expected — waiting for status" (#196; see the
-# same reasoning in osv-scanner.yml). The `jactionlint` job is meant to be a required check,
-# and the unreachable-required-check rule in .github/jactionlint.yaml keeps a filter off it.
+# same reasoning in osv-scanner.yml). The `arbitre` job is meant to be a required check,
+# and the unreachable-required-check rule in .github/arbitre.yaml keeps a filter off it.
 # The weekly run keeps the online checks current for a main that does not change, as the
 # zizmor job's weekly run did.
 
@@ -36,12 +36,12 @@ permissions:
 
 concurrency:
   # event_name keeps the weekly run and a main push out of each other's way.
-  group: jactionlint-${{ github.ref }}-${{ github.event_name }}
+  group: arbitre-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
-  jactionlint:
-    name: jactionlint
+  arbitre:
+    name: arbitre
     # Runs on drafts too: it is a cheap required check. Only its SARIF upload skips drafts
     # (see tests/test_workflow_draft_guard.py and the upload steps below).
     runs-on: ubuntu-latest
@@ -58,8 +58,8 @@ jobs:
       # Mint a clauster-ci App token (≥5,000 REST req/hr) for the online checks, so they do
       # not exhaust the 1,000/hr github-actions[bot] pool under bursts (the zizmor job saw
       # /advisories 403s there). This token carries `contents: read` only and goes to the
-      # jactionlint runs below. The SARIF upload uses a SECOND token with
-      # `security-events: write`, so the `jactionlint` binary never holds a scope that could
+      # arbitre runs below. The SARIF upload uses a SECOND token with
+      # `security-events: write`, so the `arbitre` binary never holds a scope that could
       # rewrite the Security tab (#1437). Same-repo runs only: a fork PR lacks the App
       # secrets, so this step is skipped and the online checks fall back to GITHUB_TOKEN.
       - name: Mint GitHub App token
@@ -73,7 +73,7 @@ jobs:
           private-key: ${{ secrets.CLAUSTER_CI_APP_PRIVATE_KEY }}
           permission-contents: read
       # A SECOND App token, `security-events: write` only, for the code-scanning/sarifs POST
-      # below. Minted here, before the lint runs: `Run jactionlint` exits nonzero on
+      # below. Minted here, before the lint runs: `Run arbitre` exits nonzero on
       # findings, and a mint placed after it with a bare `if:` (implicit `success()`) would
       # then be skipped, leaving the upload (which runs after a failed gate) with no token.
       # Minted only when the upload runs: same-repo, and not on a draft PR.
@@ -89,41 +89,43 @@ jobs:
           private-key: ${{ secrets.CLAUSTER_CI_APP_PRIVATE_KEY }}
           permission-security-events: write
       # Install the release binary, pinned three ways: the version, the sha256 of the archive,
-      # and GitHub's build attestation, which proves that jdx/jactionlint's own release
+      # and GitHub's build attestation, which proves that jdx/arbitre's own release
       # workflow built the archive. So a moved release asset or a binary built elsewhere
       # fails here, before anything runs under the App token. The archive is unpacked in
-      # RUNNER_TEMP, outside the checkout that jactionlint lints.
-      - name: Install jactionlint (version, sha256 and attestation pinned)
+      # RUNNER_TEMP, outside the checkout that arbitre lints.
+      - name: Install arbitre (version, sha256 and attestation pinned)
         env:
           # Keep the annotation directly above the VERSION line and the SHA256 line right
           # after it: the clauster preset in schubydoo/renovate-config reads them as a group.
           # Renovate cannot compute the SHA256 itself. The preset's postUpgradeTask runs
           # scripts/check_binary_dep_pins.py --fix, which writes the digest that GitHub
           # publishes for the release asset; `sha256sum -c` fails a stale pin. Keep the
-          # `jactionlint==` pin in .pre-commit-config.yaml equal to this version.
-          # renovate: datasource=github-releases depName=jdx/jactionlint
-          JACTIONLINT_VERSION: "2.7.2"
-          JACTIONLINT_SHA256: "6b5a37621126f35ff232f1f05fe1967e737e54365f1e76dd57a6016df1dd55fa"
+          # `arbitre==` pin in .pre-commit-config.yaml equal to this version.
+          # renovate: datasource=github-releases depName=jdx/arbitre
+          ARBITRE_VERSION: "3.1.0"
+          ARBITRE_SHA256: "158fc62366da34cf3461e2b606ca64026c62bbc1c85b2e4b97d31a64ed9a13e9"
           # The job token is enough for the release download and the attestation lookup:
           # both read a public repository. Not the App token: this step needs no rate bucket.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          archive="jactionlint_${JACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          dir="$RUNNER_TEMP/jactionlint"
+          archive="arbitre_${ARBITRE_VERSION}_linux_amd64.tar.gz"
+          dir="$RUNNER_TEMP/arbitre"
           mkdir -p "$dir"
           cd "$dir"
-          gh release download "v${JACTIONLINT_VERSION}" --repo jdx/jactionlint --pattern "$archive"
-          echo "${JACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
-          # Not only "some workflow of jdx/jactionlint": the release workflow, on this tag,
-          # on a GitHub-hosted runner.
-          gh attestation verify "$archive" --repo jdx/jactionlint \
-            --signer-workflow jdx/jactionlint/.github/workflows/release.yaml \
-            --source-ref "refs/tags/v${JACTIONLINT_VERSION}" --deny-self-hosted-runners
-          tar -xzf "$archive" jactionlint
-          ./jactionlint --version
+          gh release download "v${ARBITRE_VERSION}" --repo jdx/arbitre --pattern "$archive"
+          echo "${ARBITRE_SHA256}  ${archive}" | sha256sum -c -
+          # Not only "some workflow of jdx/arbitre": the release workflow, on the commit of
+          # this tag, on a GitHub-hosted runner. The v3 release runs on a push to main, not on
+          # the tag, so the attestation names refs/heads/main; the digest ties it to the tag.
+          tag_sha="$(gh api "repos/jdx/arbitre/commits/v${ARBITRE_VERSION}" --jq .sha)"
+          gh attestation verify "$archive" --repo jdx/arbitre \
+            --signer-workflow jdx/arbitre/.github/workflows/release-v3.yaml \
+            --source-ref refs/heads/main --source-digest "$tag_sha" --deny-self-hosted-runners
+          tar -xzf "$archive" arbitre
+          ./arbitre --version
           echo "$dir" >> "$GITHUB_PATH"
-      # jactionlint writes one output format per run, so it runs twice: SARIF for code
+      # arbitre writes one output format per run, so it runs twice: SARIF for code
       # scanning here, then the `github` format (annotations on the PR diff) as the gate. The
       # second run answers its online lookups from the cache of the first one (default TTL
       # 1h), so it costs no extra API calls. An explicit --shellcheck makes a missing
@@ -142,20 +144,20 @@ jobs:
           # The default shell is `bash -e`, so a bare exit 1 (findings) would end the step
           # here, skip the gate and the upload. `|| rc=$?` keeps the exit code instead.
           rc=0
-          jactionlint --format sarif --online=strict --online-token-env GH_TOKEN \
-            --shellcheck shellcheck > jactionlint.sarif || rc=$?
+          arbitre --format sarif --online=strict --online-token-env GH_TOKEN \
+            --shellcheck shellcheck > arbitre.sarif || rc=$?
           # Exit 1 = findings: the SARIF is complete, and the gate below fails the job.
           # Exit 2 or 3 = the run itself failed (3 also when an online lookup was skipped),
           # so the SARIF cannot be trusted.
           if [ "$rc" -gt 1 ]; then
-            echo "::error title=jactionlint SARIF::jactionlint exited $rc"
+            echo "::error title=arbitre SARIF::arbitre exited $rc"
             exit "$rc"
           fi
-      - name: Run jactionlint
+      - name: Run arbitre
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
         run: >-
-          jactionlint --format github --strict-exit --online=strict --online-token-env GH_TOKEN
+          arbitre --format github --strict-exit --online=strict --online-token-env GH_TOKEN
           --shellcheck shellcheck
       - name: Upload SARIF
         # `!cancelled()`: the gate exits nonzero when it has findings, which is exactly when
@@ -187,20 +189,20 @@ jobs:
         run: |
           set -euo pipefail
           # `automationDetails.id` is the analysis category; the sarifs endpoint takes no
-          # category field, so set it here so these uploads supersede the `jactionlint`
+          # category field, so set it here so these uploads supersede the `arbitre`
           # series instead of duplicating it. The trailing slash is load-bearing: GitHub
           # parses the id as `category/run-id`, so an id without one records an EMPTY
           # category and starts a new alert series.
-          sarif_b64="$(jq '.runs[].automationDetails.id = "jactionlint/"' jactionlint.sarif \
+          sarif_b64="$(jq '.runs[].automationDetails.id = "arbitre/"' arbitre.sarif \
             | gzip -c | base64 -w0)"
           sarif_id="$(gh api "repos/$REPO/code-scanning/sarifs" \
             -f "commit_sha=$COMMIT_SHA" \
             -f "ref=$REF" \
             -f "checkout_uri=$CHECKOUT_URI" \
-            -f "tool_name=jactionlint" \
+            -f "tool_name=arbitre" \
             -f "sarif=$sarif_b64" \
             --jq .id)"
-          echo "Uploaded jactionlint SARIF (id=$sarif_id); waiting for processing."
+          echo "Uploaded arbitre SARIF (id=$sarif_id); waiting for processing."
           last_err=""
           for _ in $(seq 1 30); do
             # A transient GET error must not red an upload that already succeeded, so
@@ -214,16 +216,16 @@ jobs:
             case "$status" in
               complete) exit 0 ;;
               failed)
-                echo "jactionlint SARIF processing failed:" >&2
+                echo "arbitre SARIF processing failed:" >&2
                 gh api "repos/$REPO/code-scanning/sarifs/$sarif_id" --jq '.errors[]?' >&2
                 exit 1 ;;
             esac
             sleep 5
           done
           # A slow-but-not-failed upload must not red this check: the lint verdict is the
-          # `Run jactionlint` step, and the analysis lands a moment later. Warn and pass, but
+          # `Run arbitre` step, and the analysis lands a moment later. Warn and pass, but
           # surface the last GET error so a persistent id or permission problem is not
           # misread as a slow upload.
-          echo "::warning title=jactionlint SARIF::still '$status' after the bounded wait;" \
+          echo "::warning title=arbitre SARIF::still '$status' after the bounded wait;" \
             "not failing the check. last GET error: ${last_err:-none}"
           exit 0

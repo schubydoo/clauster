@@ -1,7 +1,7 @@
-# jactionlint configuration.
+# arbitre configuration.
 #
-# jactionlint (https://jactionlint.jdx.dev/) is a fork of actionlint that also runs the
-# zizmor audits. The jactionlint workflow runs it on every pull request and on push to
+# arbitre (https://arbitre.jdx.dev/) is a fork of actionlint that also runs the
+# zizmor audits. The arbitre workflow runs it on every pull request and on push to
 # main, and uploads its SARIF to code scanning. To run it locally, see the "Changing a
 # workflow?" note in CLAUDE.md.
 #
@@ -19,7 +19,7 @@ self-hosted-runner:
     - mmini-macos
 
 # ⚠️ Keep this list equal to the required status checks of the `main` ruleset
-# (.github/rulesets/main.json; tests/test_jactionlint_workflow.py compares the two). The
+# (.github/rulesets/main.json; tests/test_arbitre_workflow.py compares the two). The
 # rule unreachable-required-check then fails lint when a renamed job, or a `paths:` or
 # `branches:` filter, would leave a required check pending forever.
 required-checks:
@@ -31,7 +31,7 @@ required-checks:
     branches: [main]
   - name: lint
     branches: [main]
-  - name: jactionlint
+  - name: arbitre
     branches: [main]
 
 rules:
