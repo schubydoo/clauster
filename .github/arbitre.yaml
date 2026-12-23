@@ -12,8 +12,9 @@
 profile: default
 
 # The self-hosted runner pool of the maintainer's Mac mini. Only the macOS legs of the
-# `tests` job in ci.yml use it, and only for code from this repository (see the comment
-# there). Declaring the label here lets every workflow name it, so keep new uses rare.
+# `tests` job in ci.yml and the nightly macos-arm64 build in build-binaries.yml use it,
+# and only for code from this repository (see the comments there). Declaring the label here
+# lets every workflow name it, so keep new uses rare.
 self-hosted-runner:
   labels:
     - mmini-macos

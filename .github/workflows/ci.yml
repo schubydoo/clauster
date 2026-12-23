@@ -160,8 +160,9 @@ jobs:
     # null) stay on `macos-latest`. Keep the event list equal to the `on:` triggers. If the Mac is offline, a job waits in the queue and the required
     # checks stay pending: set the repo variable MMINI_MACOS to `false` to send the
     # macOS legs back to `macos-latest`, then re-run. `matrix.os` keeps `macos-latest`,
-    # because it feeds MATRIX_OS and the per-OS upload cells. Release builds and every
-    # other job stay on GitHub-hosted runners.
+    # because it feeds MATRIX_OS and the per-OS upload cells. The nightly macos-arm64 build
+    # in build-binaries.yml also uses the Mac. Release builds and every other job stay on
+    # GitHub-hosted runners.
     runs-on: >-
       ${{ (matrix.os == 'macos-latest' && vars.MMINI_MACOS != 'false'
       && (contains(fromJSON('["push","schedule"]'), github.event_name)
