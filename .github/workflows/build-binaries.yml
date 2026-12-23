@@ -44,7 +44,17 @@ jobs:
     name: build ${{ matrix.target }}
     # Draft PRs skip the 5-target build; ready_for_review re-fires it (#623).
     if: github.event.pull_request.draft != true
-    runs-on: ${{ matrix.os }}
+    # Only the nightly macos-arm64 build runs on the maintainer's self-hosted Mac mini
+    # (label `mmini-macos`, see the `tests` job in ci.yml), because GitHub's hosted macOS
+    # capacity is short and the job was cancelled with no runner. PR and release builds must
+    # stay on GitHub-hosted runners: a release must not show a self-hosted runner in its
+    # provenance. knope-release.yml calls this workflow, and a called workflow sees the
+    # caller's event name, so never add a `schedule` trigger there. Set the repo variable
+    # MMINI_MACOS to `false` to send the nightly build back to `macos-latest`.
+    runs-on: >-
+      ${{ (matrix.target == 'macos-arm64' && github.event_name == 'schedule'
+      && vars.MMINI_MACOS != 'false')
+      && 'mmini-macos' || matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
