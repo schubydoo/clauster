@@ -268,7 +268,7 @@ jobs:
       # on push, so main-branch uploads are unaffected.
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && github.event.pull_request.user.login != 'clauster-ci[bot]' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
@@ -286,7 +286,7 @@ jobs:
           && ((runner.os == 'Linux' && matrix.python == '3.13')
           || (runner.os == 'macOS' && matrix.python == '3.12')
           || (runner.os == 'Windows' && matrix.python == '3.14')) }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: junit.xml
