@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.2 (2026-12-28)
+
+[Compare with 1.8.1](https://github.com/schubydoo/clauster/compare/v1.8.1...v1.8.2)
+
+### Fixes
+
+- Update the vendored Tabler UI to 1.8.5. ([#2172](https://github.com/schubydoo/clauster/pull/2172))
+
 ## 1.8.1 (2026-12-20)
 
 [Compare with 1.8.0](https://github.com/schubydoo/clauster/compare/v1.8.0...v1.8.1)
