@@ -99,7 +99,7 @@ repos:
         # run in CI only. Install shellcheck on PATH for the `run:` shell linting; without
         # it arbitre prints a note and skips only that part. Runs over the whole tree
         # when any input changes.
-        entry: uvx --from arbitre==3.1.0 arbitre --strict-exit --no-online
+        entry: uvx --from arbitre==3.2.0 arbitre --strict-exit --no-online
         language: system
         pass_filenames: false
         files: '^\.github/(workflows/.+\.ya?ml|actions/.+/action\.ya?ml|arbitre\.yaml)$'
