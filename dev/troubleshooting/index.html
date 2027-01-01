@@ -2742,8 +2742,7 @@ hash. Check <code>docker logs</code> for the strings in
 <h2 id="i-cant-get-in">I can't get in<a class="headerlink" href="#i-cant-get-in" title="Permanent link">&para;</a></h2>
 <h3 id="buttons-are-refused-with-origin-check-failed-or-a-live-view-wont-connect">Buttons are refused with <code>origin check failed</code>, or a live view won't connect<a class="headerlink" href="#buttons-are-refused-with-origin-check-failed-or-a-live-view-wont-connect" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> the dashboard loads and reads fine, but any action (start a
-session, trust a folder, restart) returns <code>403 {"detail": "origin check
-failed"}</code>, and/or the live log / terminal view never connects (the WebSocket
+session, trust a folder, restart) returns <code>403 {"detail": "origin check failed"}</code>, and/or the live log / terminal view never connects (the WebSocket
 closes with code <code>1008</code>).</p>
 <p><strong>Most likely cause:</strong> the browser origin you use is not in the <code>Origin</code>
 allowlist. Clauster auto-trusts <code>127.0.0.1</code>/<code>localhost</code>/<code>[::1]</code> <strong>only at
@@ -2840,8 +2839,7 @@ service</a>.</p>
 <h3 id="no-config-found-invalid-config">"no config found" / "invalid config"<a class="headerlink" href="#no-config-found-invalid-config" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> <code>doctor</code> fails the <code>config</code> row with one of four details —
 <code>no config found: ...</code>, <code>config unreadable: ...</code>, <code>invalid config: ...</code>, or
-<code>config is not valid YAML
-...</code> — and most other verbs exit <code>2</code> with a <code>clauster: config error:</code> message.
+<code>config is not valid YAML ...</code> — and most other verbs exit <code>2</code> with a <code>clauster: config error:</code> message.
 That message carries the raw parser or validation error, except for the two
 fixed verdicts in the table below. Three verbs behave differently: <code>doctor</code>
 itself exits <code>1</code> with the table above, <code>clauster run</code> with no config at all
@@ -3004,9 +3002,7 @@ it cannot parse as "nothing is trusted".</p>
 <p><strong>Cause:</strong> the <code>~/.claude.json</code> of the user that runs Clauster exists but does not
 parse. For example, a crash in the middle of a write can truncate it. The text in
 parentheses names the failure. It gives a line and column for invalid JSON, or says
-<code>it is not UTF-8 text</code>, <code>it is nested too deeply to parse</code>, <code>it holds a value that
-cannot be parsed</code> (an integer of more than 4300 digits), <code>it holds Infinity, NaN or a
-number too large for Clauster to write back</code>, or <code>the top level is not a JSON object</code>. A number such as <code>1e400</code> is valid JSON, but Clauster cannot write it back
+<code>it is not UTF-8 text</code>, <code>it is nested too deeply to parse</code>, <code>it holds a value that cannot be parsed</code> (an integer of more than 4300 digits), <code>it holds Infinity, NaN or a number too large for Clauster to write back</code>, or <code>the top level is not a JSON object</code>. A number such as <code>1e400</code> is valid JSON, but Clauster cannot write it back
 unchanged, so it refuses the file. An integer past the same range, such as 1 followed by
 400 zeros, gets the same refusal, because the CLI reads it as <code>Infinity</code>. An empty file also fails. The message never quotes
 the file content.</p>
@@ -3091,8 +3087,7 @@ that answers but always takes more than 1 second stays hidden.</p>
   <code>the folder of '&lt;name&gt;' did not answer (a hung mount?); try again when it answers</code>.
   The first action waits up to 1 second. The next ones fail at once until the folder
   answers. A refused action does not run later, so click it again when the folder
-  answers. <strong>Restart</strong> fails with the same 409, or with a 404 <code>project '&lt;name&gt;' not
-  found</code> when the project already left the list. <code>clauster stop</code> exits with 1 and the
+  answers. <strong>Restart</strong> fails with the same 409, or with a 404 <code>project '&lt;name&gt;' not found</code> when the project already left the list. <code>clauster stop</code> exits with 1 and the
   same message. So Clauster cannot stop a bridge in that folder until the folder
   answers. The dashboard and the other projects keep working. If <code>projects_root</code>
   itself hangs, these actions fail for every project, at once after the first wait.
@@ -3116,8 +3111,7 @@ that answers but always takes more than 1 second stays hidden.</p>
   same hung mount count as two folders. If many folders hang at the same time,
   Clauster can pause for that many seconds once.</li>
 <li>If <code>projects_root</code> hangs, the <code>config</code> row of <code>clauster doctor</code> and of the
-  dashboard checks fails with <code>invalid config:</code> and the message <code>projects_root did
-  not answer within 1.0s (a hung mount?)</code>. A config load and a config write fail
+  dashboard checks fails with <code>invalid config:</code> and the message <code>projects_root did not answer within 1.0s (a hung mount?)</code>. A config load and a config write fail
   with the same message. So if <code>projects_root</code> hangs when Clauster starts, Clauster
   does not start. Under the <code>install-service</code> unit, systemd starts it again after
   5 seconds.</li>
@@ -3188,9 +3182,7 @@ shows its first message), and start the session.</p>
 <h2 id="claude-itself-is-the-problem">Claude itself is the problem<a class="headerlink" href="#claude-itself-is-the-problem" title="Permanent link">&para;</a></h2>
 <h3 id="not-logged-in-access-token-has-expired-re-authenticate-with-claude">"not logged in" / "access token has expired; re-authenticate with <code>claude</code>"<a class="headerlink" href="#not-logged-in-access-token-has-expired-re-authenticate-with-claude" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> <code>doctor</code> warns on the <code>claude-login</code> row —
-<code>not logged in (... missing) — run `claude` to authenticate; bridges inherit
-the operator's login</code> or <code>logged out (no access token in ...) — re-run
-`claude`</code> — or an operation fails with
+<code>not logged in (... missing) — run `claude` to authenticate; bridges inherit the operator's login</code> or <code>logged out (no access token in ...) — re-run `claude`</code> — or an operation fails with
 <code>access token has expired; re-authenticate with `claude`</code> or
 <code>no claudeAiOauth.accessToken in ...</code>.</p>
 <p>A bridge that starts without a login fails. A standard bridge card shows
@@ -3222,8 +3214,7 @@ An <code>ANTHROPIC_API_KEY</code> in the service environment also satisfies the 
 check.</p>
 <h3 id="the-session-stopped-at-claudes-settings-error-screen">"the session stopped at claude's Settings Error screen"<a class="headerlink" href="#the-session-stopped-at-claudes-settings-error-screen" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> an Interactive Session card shows "Session failed to start"
-(the status badge reads "Failed to start") with <code>claude refused a value in a
-settings file: the session stopped at claude's Settings Error screen...</code>. After a
+(the status badge reads "Failed to start") with <code>claude refused a value in a settings file: the session stopped at claude's Settings Error screen...</code>. After a
 short note on what to do, the card shows <code>claude reported:</code> and the text that
 <code>claude</code> printed: the path of each settings file it refused, and each refused key
 with the reason, for example <code>permissions.defaultMode: Invalid value</code>.</p>
@@ -3261,8 +3252,7 @@ load, so it re-opens on the in-progress flow with its authorize link and a
 minutes is also reclaimed automatically by the next sign-in attempt.</p>
 <h3 id="the-claude-version-is-too-old-min_version">The claude version is too old (min_version)<a class="headerlink" href="#the-claude-version-is-too-old-min_version" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> <code>doctor</code> fails the <code>claude</code> row with
-<code>&lt;version&gt; &lt; required &lt;min_version&gt; — run `claude update` (or reinstall via
-the installer) to reach &gt;= &lt;min_version&gt;</code>.</p>
+<code>&lt;version&gt; &lt; required &lt;min_version&gt; — run `claude update` (or reinstall via the installer) to reach &gt;= &lt;min_version&gt;</code>.</p>
 <p><strong>The fix:</strong> <code>claude update</code> (as the same user Clauster runs as), then re-run
 <code>clauster doctor</code>.</p>
 <p>If the row starts with <code>cannot compare:</code> instead, doctor cannot confirm the
@@ -3422,8 +3412,7 @@ absent when Direct Sessions are off, and when the stream keeper is the transport
 reference</a>.</p>
 <h3 id="direct-sessions-refused-on-windows-with-the-stream-keeper">Direct Sessions refused on Windows with the stream keeper<a class="headerlink" href="#direct-sessions-refused-on-windows-with-the-stream-keeper" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> a Direct Session fails, and the API returns
-<code>hosted channel unavailable: the stream keeper transport needs POSIX; Windows keeps
-the claustrum daemon</code>. <code>clauster doctor</code> shows a <code>hosted-transport</code> failure.</p>
+<code>hosted channel unavailable: the stream keeper transport needs POSIX; Windows keeps the claustrum daemon</code>. <code>clauster doctor</code> shows a <code>hosted-transport</code> failure.</p>
 <p><strong>Cause:</strong> <code>hosted.transport</code> is <code>stream-keeper</code>, and the stream keeper runs only
 on Linux and macOS. Clauster does not fall back to claustrum.</p>
 <p><strong>Fix:</strong> on Windows, remove <code>hosted.transport</code> from <code>clauster.yml</code>, so that the
@@ -3432,16 +3421,13 @@ transport needs the claustrum binary (<code>clauster deps install claustrum</cod
 deprecated, and Clauster 2.0 removes it.</p>
 <h3 id="a-direct-session-shows-not-reattached-this-sessions-agent-runs-under">A Direct Session shows "not reattached: this session's agent runs under ..."<a class="headerlink" href="#a-direct-session-shows-not-reattached-this-sessions-agent-runs-under" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> after a restart, a Direct Session card shows the red <code>Error</code>
-badge with <code>not reattached: this session's agent runs under the claustrum daemon,
-which Clauster did not use for this restore</code>, or the same text with <code>the clauster
-stream keeper</code>.</p>
+badge with <code>not reattached: this session's agent runs under the claustrum daemon, which Clauster did not use for this restore</code>, or the same text with <code>the clauster stream keeper</code>.</p>
 <p><strong>Cause:</strong> the session was running or crashed when the transport changed. The transport
 changes when you edit <code>hosted.transport</code>, and when you upgrade to a Clauster that uses
 the stream keeper by default (see <a href="../upgrading/">Upgrading</a>). Clauster
 uses one transport at a time, so it does not reattach a session of the other
 one. Its <code>claude</code> process can still run. So Clauster refuses Stop, Kill, Forget
-and Resume of the card, with text such as <code>cannot forget: the agent may still be
-running, and the claustrum daemon cannot be reached to end it</code>.</p>
+and Resume of the card, with text such as <code>cannot forget: the agent may still be running, and the claustrum daemon cannot be reached to end it</code>.</p>
 <p><strong>Fix:</strong> to end the agent, set <code>hosted.transport</code> to the transport of the session
 (<code>claustrum</code> or <code>stream-keeper</code>) and restart Clauster. Then stop the session, set
 <code>hosted.transport</code> back, and restart Clauster again. A session
@@ -3486,8 +3472,7 @@ conversation in a new agent.</p>
 that the claustrum daemon refused a request for the session, or that Clauster
 lost its connection to the daemon. Clauster handles the session the same way:
 it ends the agent and resolves open prompts. If Clauster cannot confirm the
-kill, the server log shows <code>hosted: could not end agent &lt;id&gt; after pump
-failure</code>. That can mean that the connection was gone and the kill failed, or
+kill, the server log shows <code>hosted: could not end agent &lt;id&gt; after pump failure</code>. That can mean that the connection was gone and the kill failed, or
 that the daemon received the kill but its reply did not arrive. Before you
 resume such a session, make sure that its <code>claude</code> process is not still running
 on the host.</p>
@@ -3509,8 +3494,7 @@ it kept running: see
 <p><strong>What you see:</strong> a Direct Session card shows the red <code>Error</code> badge with one of
 these texts. The server log has a <code>hosted: session &lt;id&gt; marked lost: ...</code> line
 for the session. If the daemon
-closed the connection, an earlier line says <code>claustrum: the daemon closed the
-connection; reconnecting</code>.</p>
+closed the connection, an earlier line says <code>claustrum: the daemon closed the connection; reconnecting</code>.</p>
 <ul>
 <li><code>claustrum connection dropped and the daemon no longer has this session</code></li>
 <li><code>claustrum connection lost; reattach failed: ...</code></li>
@@ -3542,21 +3526,17 @@ still running: kill it first. Resume on an <code>Error</code> card first ends th
 through the daemon. If the daemon refuses or does not answer that kill, Resume
 refuses with <code>cannot resume: the old agent may still be running</code>. Read
 <code>daemon.log</code> for the reason, and try again. Forget on an <code>Error</code> card does the
-same. It refuses with <code>cannot forget: the agent may still be running, and the
-claustrum daemon cannot be reached to end it</code> when Clauster cannot connect, and
-with <code>cannot forget: the old agent may still be running, and the daemon refused
-or did not answer the kill</code> when the daemon does not take the kill. A Stop or
+same. It refuses with <code>cannot forget: the agent may still be running, and the claustrum daemon cannot be reached to end it</code> when Clauster cannot connect, and
+with <code>cannot forget: the old agent may still be running, and the daemon refused or did not answer the kill</code> when the daemon does not take the kill. A Stop or
 Kill of an <code>Error</code> row through the API refuses the same way, with <code>cannot stop</code>
 or <code>cannot kill</code>. With claustrum selected and no daemon connected, the text ends
 <code>cannot be reached to end it (claustrum daemon not connected)</code>. With the stream
-keeper selected, it ends <code>(this session runs under the claustrum transport, but
-hosted.transport is stream-keeper)</code>. After the daemon kill, Resume, Forget, Stop and
+keeper selected, it ends <code>(this session runs under the claustrum transport, but hosted.transport is stream-keeper)</code>. After the daemon kill, Resume, Forget, Stop and
 Kill also end the agent by its process id when Clauster has one, so an agent
 that outlived a daemon restart ends too.</p>
 <h3 id="a-direct-session-names-a-lost-permission-prompt">A Direct Session names a lost permission prompt<a class="headerlink" href="#a-direct-session-names-a-lost-permission-prompt" title="Permanent link">&para;</a></h3>
 <p><strong>What you see:</strong> after a Clauster restart or a dropped daemon connection, a
-Direct Session card shows an error that ends with <code>the agent was waiting on a permission prompt that Clauster could
-not restore, so it cannot be answered here: Bash (request ...)</code>.</p>
+Direct Session card shows an error that ends with <code>the agent was waiting on a permission prompt that Clauster could not restore, so it cannot be answered here: Bash (request ...)</code>.</p>
 <p><strong>Most likely cause:</strong> the agent was waiting on that prompt when Clauster
 stopped, and the reattach did not find the agent running. The daemon no longer
 had the process, it refused the reattach, or the connection dropped. If the card
@@ -3566,8 +3546,7 @@ connection reattaches the session and opens the prompt again. On an <code>Error<
 card whose agent may still run, or an <code>orphan</code> card, the text comes back after
 each restart until you Resume, Kill or Forget the card, or until the agent exits.
 The same text can show after a reconnect, with no restart. On a <code>Crashed</code> card
-with no <code>orphan</code> badge, or a card that reads <code>claustrum connection dropped and
-the daemon no longer has this session</code> with no <code>orphan</code> badge, the agent is gone,
+with no <code>orphan</code> badge, or a card that reads <code>claustrum connection dropped and the daemon no longer has this session</code> with no <code>orphan</code> badge, the agent is gone,
 so the text shows once. An <code>orphan</code> card whose agent exits shows it once too,
 after <code>the agent exited after Clauster could not reattach it; session lost</code>. See
 <a href="../concepts/how-it-works/#a-direct-sessions-view-after-a-restart">A Direct Session's view after a restart</a>.</p>
@@ -3708,8 +3687,7 @@ added, so read the prefix rather than expecting this page to enumerate them:</p>
   the same way the daemon spawns, so a configured
   <a href="../reference/config/#claustrum-hosted-live-view-channel-claustrumconfig"><code>claustrum.binary</code></a>
   path (the minimal-PATH workaround) counts as present rather than warning falsely.
-  For claustrum the row also reports the <strong>detected version</strong> from <code>claustrum
-  --version</code> and warns (advisorily — never a doctor failure) when it can't be
+  For claustrum the row also reports the <strong>detected version</strong> from <code>claustrum --version</code> and warns (advisorily — never a doctor failure) when it can't be
   confirmed at or above the release clauster pins. A <code>go install</code>-built binary
   keeps the unstamped <code>claustrum-dev</code> sentinel, and a local build can report a
   bare commit SHA. Neither is a version, so when <code>--version</code> can't confirm

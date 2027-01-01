@@ -1997,8 +1997,7 @@ the old environment and DLL directory until you restart it. See
 <p class="admonition-title">Unsigned for the OS, on purpose</p>
 <p>The binaries are Sigstore-signed but not yet OS code-signed, so the first run
 needs one extra step. On <strong>macOS</strong>, Gatekeeper quarantines a downloaded
-binary — clear it with <code>xattr -d com.apple.quarantine
-clauster-&lt;version&gt;-macos-arm64</code>, or right-click → <strong>Open</strong> once. On
+binary — clear it with <code>xattr -d com.apple.quarantine clauster-&lt;version&gt;-macos-arm64</code>, or right-click → <strong>Open</strong> once. On
 <strong>Windows</strong>, SmartScreen may warn on first launch; choose <strong>More info → Run
 anyway</strong> (installing via Scoop, below, avoids the browser-download prompt).</p>
 </div>
@@ -2029,8 +2028,7 @@ also adds a managed <code>&lt;state_dir&gt;/deps</code> directory to its import 
 installed there (<code>pip install --target=&lt;state_dir&gt;/deps &lt;dist&gt;</code> from any Python) loads on the
 next start —
 <a href="../reference/cli/#clauster-deps-inspect-and-manage-optional-extras"><code>clauster deps</code></a>
-manages that directory (<code>clauster deps list</code> shows each extra's status; <code>clauster deps install
-&lt;extra&gt;</code> / <code>uninstall &lt;extra&gt;</code> populate or clear it).</p>
+manages that directory (<code>clauster deps list</code> shows each extra's status; <code>clauster deps install &lt;extra&gt;</code> / <code>uninstall &lt;extra&gt;</code> populate or clear it).</p>
 </div>
 <h2 id="scoop-windows">Scoop (Windows)<a class="headerlink" href="#scoop-windows" title="Permanent link">&para;</a></h2>
 <p>On Windows, <a href="https://scoop.sh">Scoop</a> installs the standalone binary and keeps it
@@ -2047,9 +2045,7 @@ and Intel) and Linux (x86_64 and arm64) from the project's tap:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>brew<span class="w"> </span>install<span class="w"> </span>schubydoo/clauster/clauster
 <a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>clauster<span class="w"> </span>run<span class="w"> </span>-c<span class="w"> </span>clauster.yml
 </code></pre></div>
-<p>That auto-taps <code>schubydoo/homebrew-clauster</code>; the two-step form is <code>brew tap
-schubydoo/clauster</code> then <code>brew install clauster</code>. Upgrade with <code>brew update &amp;&amp; brew
-upgrade clauster</code> — the tap mirrors each release automatically and Homebrew verifies
+<p>That auto-taps <code>schubydoo/homebrew-clauster</code>; the two-step form is <code>brew tap schubydoo/clauster</code> then <code>brew install clauster</code>. Upgrade with <code>brew update &amp;&amp; brew upgrade clauster</code> — the tap mirrors each release automatically and Homebrew verifies
 the SHA-256, so the unsigned-binary prompt the manual download warns about doesn't
 apply here. <code>clauster</code> still spawns <code>claude</code>, so keep Claude Code on your <code>PATH</code>.</p>
 <h2 id="nix-flake">Nix (flake)<a class="headerlink" href="#nix-flake" title="Permanent link">&para;</a></h2>

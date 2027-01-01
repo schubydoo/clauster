@@ -1702,8 +1702,7 @@ enforced</em>. "Enforced" means:</p>
 <p>Any one of the three methods satisfies the requirement. <code>password_required</code>
 gates the browser login, <code>reverse_proxy.enabled</code> trusts a proxy-terminated
 identity, and <code>api_token_hash</code> (Bearer-token auth for headless/API clients,
-minted with <code>clauster hash-token</code>) lets a caller present <code>Authorization: Bearer
-&lt;token&gt;</code> instead of a browser session.</p>
+minted with <code>clauster hash-token</code>) lets a caller present <code>Authorization: Bearer &lt;token&gt;</code> instead of a browser session.</p>
 <p>The explicit <code>auth.allow_unauthenticated_network</code> opt-out lets you bypass that
 requirement on a trusted LAN — the config validator permits it, and
 <code>clauster doctor</code> downgrades it to a warning rather than an error.</p>
@@ -1862,8 +1861,7 @@ on your LAN — it does not provide public-CA-level identity assurance.</p>
 <p class="admonition-title">ACME / Let's Encrypt</p>
 <p>Automated certificate renewal via ACME / Let's Encrypt is not planned yet.</p>
 </div>
-<p>With native TLS (either mode) the connection is <code>https</code>, so <code>auth.cookie_secure:
-auto</code> already marks the session cookie <code>Secure</code> — no <code>cookie_secure: always</code>
+<p>With native TLS (either mode) the connection is <code>https</code>, so <code>auth.cookie_secure: auto</code> already marks the session cookie <code>Secure</code> — no <code>cookie_secure: always</code>
 needed, and the plain-http cookie warning is suppressed. The bind/auth rules are
 unchanged: HTTPS does not relax the non-loopback "enforced auth" requirement.</p>
 <div class="admonition warning">
@@ -2057,8 +2055,7 @@ reach it without credentials. Two ways through:</p>
 <li><strong>Scrape over loopback</strong> — Prometheus on the same host scrapes
   <code>http://127.0.0.1:7621/metrics</code>, where no auth is enforced.</li>
 <li><strong>Set a scrape token</strong> — <code>observability.metrics_token_hash</code> (mint with
-  <code>clauster hash-metrics-token</code>) lets a scraper present <code>Authorization: Bearer
-  &lt;token&gt;</code> to reach <code>/metrics</code> (only that route) without a browser session. This
+  <code>clauster hash-metrics-token</code>) lets a scraper present <code>Authorization: Bearer &lt;token&gt;</code> to reach <code>/metrics</code> (only that route) without a browser session. This
   is the path for an off-host Prometheus.</li>
 </ul>
 <p>The token journey, the full metric list, and a <code>prometheus.yml</code> snippet are in
@@ -2069,8 +2066,7 @@ start</strong> — the bundled <code>compose.yaml</code> sets <code>CLAUSTER_AUT
 <code>CLAUSTER_AUTH_PASSWORD_REQUIRED=true</code> and expects a
 <code>CLAUSTER_AUTH_PASSWORD_HASH</code>. See <a href="../installation/#docker">Installation</a>.</p>
 <p>Because that bind is non-loopback, it also needs <code>auth.allowed_origins</code> (see the
-callout above) — otherwise the login POST is refused with <code>403 origin check
-failed</code>. Completing the first-run setup wizard records the origin you reached it
+callout above) — otherwise the login POST is refused with <code>403 origin check failed</code>. Completing the first-run setup wizard records the origin you reached it
 at automatically; a Compose deployment configured purely by environment sets
 <code>CLAUSTER_AUTH_ALLOWED_ORIGINS</code> instead (comma-separated for more than one).</p>
 
