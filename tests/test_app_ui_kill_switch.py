@@ -133,11 +133,11 @@ def test_ui_enabled_default_dashboard_renders(write_config):
 
 def test_ui_enabled_default_head_request_returns_normal_status(write_config):
     # The HEAD normalization only gates when ui.enabled is false. With the UI on,
-    # ui_guard is a no-op and HEAD / falls through to the router unchanged — a
-    # GET-only FastAPI route answers HEAD with 405 (its normal behavior). The
+    # ui_guard is a no-op and HEAD / falls through to the router unchanged — since
+    # FastAPI 0.170 a GET route answers HEAD like its GET (405 before that). The
     # point is that it is NOT the ui_guard's 404: the guard doesn't interfere.
     client = _client(write_config)
-    assert client.head("/").status_code == 405
+    assert client.head("/").status_code == 200
 
 
 def test_ui_enabled_default_fragment_and_widget_routes_render(write_config):
