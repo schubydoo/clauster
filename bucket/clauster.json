@@ -1,12 +1,12 @@
 {
-    "version": "1.8.1",
+    "version": "1.8.3",
     "description": "Self-hosted web UI for spawning and managing Claude Code remote-control bridges on a remote host.",
     "homepage": "https://github.com/schubydoo/clauster",
     "license": "Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/schubydoo/clauster/releases/download/v1.8.1/clauster-1.8.1-windows-x86_64.exe#/clauster.exe",
-            "hash": "8ac1babfbb5f57a383fce02e257f84ba819592410a030d78a96504cf0c9d583b"
+            "url": "https://github.com/schubydoo/clauster/releases/download/v1.8.3/clauster-1.8.3-windows-x86_64.exe#/clauster.exe",
+            "hash": "70ef8c844e3006a53e6bc9abc2a10ab4fd4aa6efaad21057f8a37d2289cdbe2a"
         }
     },
     "bin": "clauster.exe",
