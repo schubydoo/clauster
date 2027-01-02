@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -53,7 +53,7 @@
       
     
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2719,11 +2719,9 @@ like the whole surface being disabled, never a distinct <code>403</code> that wo
 mode exists.</p>
 <p><code>claude setup-token</code> is a full TUI that only renders its authorize link under a
 real terminal (#846), so that mode is driven over a pty and needs the same
-optional <code>pyte</code> dependency as the live pty-screen view — <code>pip install
-'clauster[pty]'</code> on a package install, <code>clauster deps install pty</code> on the
+optional <code>pyte</code> dependency as the live pty-screen view — <code>pip install 'clauster[pty]'</code> on a package install, <code>clauster deps install pty</code> on the
 standalone binary (or <code>CLAUSTER_PYTE_PATH</code>; see <code>pty_screen_enabled</code> above). Without it, picking "Create a long-lived token"
-fails closed with a message pointing at subscription sign-in (<code>claude auth
-login</code>) instead, which stays on its original plain-pipe transport and needs no
+fails closed with a message pointing at subscription sign-in (<code>claude auth login</code>) instead, which stays on its original plain-pipe transport and needs no
 extra dependency.</p>
 <!-- BEGIN GEN: login_shepherd -->
 <table>
@@ -3130,8 +3128,7 @@ never starts egressing on upgrade alone. <code>task-limit</code> (the task limit
 bridge refused a process or thread start, see <code>instance_defaults.bridge_task_limit</code>)
 is also <strong>disabled</strong> when absent and sends the bridge-event body. An unsupported key
 is rejected at startup rather than silently ignored.</p>
-<p>Each bridge-event POST body is <code>{"event": "&lt;name&gt;", "project": ..., "label": ...,
-"status": ..., "resume_mode": ..., "spawn_mode": ..., "session_ref": ...}</code>.
+<p>Each bridge-event POST body is <code>{"event": "&lt;name&gt;", "project": ..., "label": ..., "status": ..., "resume_mode": ..., "spawn_mode": ..., "session_ref": ...}</code>.
 (The payload field <code>resume_mode</code> is the per-session bridge mode — <code>standard</code>/<code>pty</code>
 — distinct from the renamed <code>claude.launch_mode</code> config key above; the wire field
 keeps the older name.)

@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -53,7 +53,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1914,8 +1914,7 @@ body is returned:</p>
 <code>{"status": "ok"}</code> — Clauster deliberately does not leak the <code>claude</code> version or
 running-bridge count on a public reverse-proxy deploy.</p>
 <p>A simple container/systemd health probe only needs the <code>200</code> + <code>status: ok</code>; a
-monitoring system with credentials can additionally alert on <code>claude_login_ok:
-false</code> (logged out / credentials expired — the classic "bridge runs but is dead"
+monitoring system with credentials can additionally alert on <code>claude_login_ok: false</code> (logged out / credentials expired — the classic "bridge runs but is dead"
 mode) or an approaching <code>claude_login_expires_at</code>, on <code>claude_ok: false</code> (the
 bridge host has lost its <code>claude</code> CLI), or watch <code>instances_running</code>.</p>
 <p><code>/healthz</code> answers <code>503</code> with a <code>detail</code> message, for every caller, in one case:
@@ -2695,8 +2694,7 @@ to start):</p>
 <li><strong>Stop Clauster</strong> so nothing is writing.</li>
 <li>Running pty bridges survive a <code>KillMode=process</code> stop (see above), so this
      is safe to do.</li>
-<li><strong>Restore from a backup</strong> — <code>clauster restore &lt;archive&gt; --state-dir
-   ~/.clauster</code> (the <code>--state-dir</code> target is required — use your configured
+<li><strong>Restore from a backup</strong> — <code>clauster restore &lt;archive&gt; --state-dir ~/.clauster</code> (the <code>--state-dir</code> target is required — use your configured
    <code>state_dir</code>; add <code>--config-out PATH</code> to also restore the config, <code>--force</code> to
    overwrite a non-empty target). If you have no backup, <strong>move the bad database
    aside</strong> and let Clauster start with empty state:</li>

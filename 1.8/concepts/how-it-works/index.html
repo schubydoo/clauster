@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -53,7 +53,7 @@
       
     
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1727,8 +1727,7 @@ prior conversation — see
 <p>A Direct Session's conversation is streamed live and held in Clauster's memory,
 so a restart used to leave the reattached session's View pane empty even though
 the agent itself was still there. On reattach Clauster now rebuilds the pane
-from <code>claude</code>'s own transcript on disk, marked with a <code>· restored N turns from
-transcript ·</code> line — <code>· restored N of M turns from transcript ·</code> when the cap
+from <code>claude</code>'s own transcript on disk, marked with a <code>· restored N turns from transcript ·</code> line — <code>· restored N of M turns from transcript ·</code> when the cap
 below trimmed it — and the live stream continues underneath it. The transcript
 is only ever <strong>read</strong> — Clauster never writes to it — and the restored turns go
 through the same <a href="../../security/#log-redaction">redaction</a> as the live stream.</p>
@@ -1767,8 +1766,7 @@ prompt stays saved, and the text comes back after each restart until you Resume,
 Kill or Forget the card, or until the agent exits. If the daemon no longer has
 the agent, the card names the prompt once and Clauster deletes the saved copy.
 That is also the case for an <code>orphan</code> card whose agent exits, and for a card
-that reads <code>claustrum connection dropped and the daemon no longer has this
-session</code> with no <code>orphan</code> badge. If the agent ended while Clauster was down, it waits on
+that reads <code>claustrum connection dropped and the daemon no longer has this session</code> with no <code>orphan</code> badge. If the agent ended while Clauster was down, it waits on
 nothing, and Clauster deletes the saved copy without a note.</p>
 <h3 id="when-the-daemon-connection-drops">When the daemon connection drops<a class="headerlink" href="#when-the-daemon-connection-drops" title="Permanent link">&para;</a></h3>
 <p>The claustrum daemon closes a connection that carries no traffic for 5 minutes.
@@ -1790,8 +1788,7 @@ has the process, the card shows the red <code>Error</code> badge with
 <code>claustrum connection dropped and the daemon no longer has this session</code>. If the
 reattach itself fails, Clauster ends the agent over the new connection and the
 card shows <code>claustrum connection lost; reattach failed</code>. If Clauster cannot
-reconnect at all, every running Direct Session shows <code>claustrum daemon
-connection lost and the reconnect failed</code>. In each case, a <code>claude</code> process that
+reconnect at all, every running Direct Session shows <code>claustrum daemon connection lost and the reconnect failed</code>. In each case, a <code>claude</code> process that
 is still alive is shown as an orphan with <strong>Kill</strong>, the same as after a daemon
 restart, so that <strong>Resume</strong> never starts a second agent beside it. While a
 dashboard is open, each refresh (every 4 seconds) checks each orphan again. When
@@ -1820,8 +1817,7 @@ comes depends on the case:</p>
 the old agent through the daemon and waits for the answer. If the daemon refuses
 or does not answer the kill, Resume refuses, so that two agents never run on one
 conversation. <strong>Forget</strong> on an <code>Error</code> card does the same: it ends the old agent
-through the daemon first, or it refuses with <code>cannot forget: the agent may still
-be running, and the claustrum daemon cannot be reached to end it</code> and leaves the
+through the daemon first, or it refuses with <code>cannot forget: the agent may still be running, and the claustrum daemon cannot be reached to end it</code> and leaves the
 card as it was. A Stop or Kill of an <code>Error</code> row through the API does the same,
 with <code>cannot stop</code> or <code>cannot kill</code>. <strong>Restart</strong> works only on a running session.
 On any other card it refuses and points you to Resume.</p>
@@ -1863,8 +1859,7 @@ process.
 A session of the other transport that crashed also shows the error, because
 Clauster cannot prove that its agent ended. Select its transport again to end or
 resume it. The stream
-keeper needs Linux or macOS. On Windows, an explicit <code>hosted.transport:
-stream-keeper</code> refuses every Direct Session, and <code>clauster doctor</code> reports a
+keeper needs Linux or macOS. On Windows, an explicit <code>hosted.transport: stream-keeper</code> refuses every Direct Session, and <code>clauster doctor</code> reports a
 <code>hosted-transport</code> failure.</p>
 <div class="admonition warning">
 <p class="admonition-title">systemd can undo all of this</p>

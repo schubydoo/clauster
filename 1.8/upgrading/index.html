@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -53,7 +53,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1909,8 +1909,7 @@ upgrade. To keep Direct Sessions on claustrum instead, skip them, and add
 <li>To continue a session, click <strong>Resume</strong> on its card.</li>
 </ol>
 <p>A session that still runs under claustrum after the switch is not reattached. Its
-card shows the red <code>Error</code> badge with <code>not reattached: this session's agent runs
-under the claustrum daemon</code>. Clauster cannot stop, kill, forget or resume that
+card shows the red <code>Error</code> badge with <code>not reattached: this session's agent runs under the claustrum daemon</code>. Clauster cannot stop, kill, forget or resume that
 card, because its <code>claude</code> process can still run under the daemon. To end it, set
 <code>hosted.transport: claustrum</code> in <code>clauster.yml</code>, restart Clauster, stop the
 session, then remove the key and restart again.</p>

@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -53,7 +53,7 @@
       
     
     
-    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1701,8 +1701,7 @@ stay visible on the card.</p>
     back with no session. Then start one from claude.ai.</li>
 </ul>
 <p>Each time Clauster keeps the pointer, its log has one line that gives the reason, for
-  example <code>kept the bridge-pointer anchor for &lt;folder&gt;: its environment has an open
-  session</code>. The line has no token, session id or environment id.</p>
+  example <code>kept the bridge-pointer anchor for &lt;folder&gt;: its environment has an open session</code>. The line has no token, session id or environment id.</p>
 <p>The check uses your <code>claude</code> login and can add about 20 seconds, or a little more,
   when the API is slow. A plain start and Force restart skip it. See <a href="../privacy/">Privacy</a>.</p>
 <p>Clauster checks the <code>claude</code> binary and the permission ceiling before the stop. If
