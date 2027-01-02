@@ -6,7 +6,7 @@
   outputs =
     { self, nixpkgs }:
     let
-      version = "1.8.1";
+      version = "1.8.3";
 
       # The published standalone binaries, keyed by Nix system. Windows is not a Nix
       # target (use the Scoop bucket there). Checksums are auto-bumped per release by
@@ -14,19 +14,19 @@
       assets = {
         "x86_64-linux" = {
           file = "clauster-${version}-linux-x86_64";
-          sha256 = "9ffae0c51acb0aa54929dc7c68ba376a5473581e2785a086d00e9fd213a28a99";
+          sha256 = "148687c72968065379cee36f271b087e00d4323ab0ab87f931173f15b0e5a085";
         };
         "aarch64-linux" = {
           file = "clauster-${version}-linux-arm64";
-          sha256 = "12704748ea57f9ff0d5d62e61c6c16a8dbc9ea9a40fede5c80d21806da8e3f37";
+          sha256 = "72724c49032ab06394d15c2d0dc323741d309313cec36178c8ed925d8f61d8f7";
         };
         "x86_64-darwin" = {
           file = "clauster-${version}-macos-x86_64";
-          sha256 = "dd8d3bc64c50f8dc9e6d66996370ef79a357a5c8cc5dff0dd51d7d7339c4779a";
+          sha256 = "cf3180baebb96d9046c361055056e0eb1db4cc91249a14a4338f7380d360c78f";
         };
         "aarch64-darwin" = {
           file = "clauster-${version}-macos-arm64";
-          sha256 = "667f7a8e8455aef389b01af1696b2d70657ae55af0a0169db7c966daa6c0518c";
+          sha256 = "b3f14423085481a6193e466bfe98afc3eba9162fcce8de5db8633a8747b0ea2f";
         };
       };
 
