@@ -13,7 +13,7 @@
   "overrides": {
     "markdown-it": "15.2.2",
     "smol-toml": "1.9.1",
-    "katex": "0.19.4",
+    "katex": "0.19.5",
     "re2js": "2.13.1"
   }
 }
